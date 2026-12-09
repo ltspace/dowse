@@ -86,10 +86,11 @@ fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
 }
 
 fn typeahead_prefix_token(query: &str) -> Option<String> {
-    if query.chars().last().is_some_and(char::is_whitespace) {
+    let normalized = query::normalize_tag_separators(query);
+    if normalized.chars().last().is_some_and(char::is_whitespace) {
         return None;
     }
-    match plain_typeahead_parts(query)?.pop()? {
+    match plain_typeahead_parts(&normalized)?.pop()? {
         TypeaheadPart::Cjk(chars) => Some(chars.concat()),
         TypeaheadPart::Word(word) => Some(word),
     }
@@ -562,13 +563,14 @@ impl Searcher {
     fn build_queries(&self, query_str: &str) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
         let parsed = query::parse(query_str)?;
         if !parsed.has_operators {
-            if let Some(parts) = plain_typeahead_parts(query_str) {
-                let prefix_last = !query_str.chars().last().is_some_and(char::is_whitespace);
-                return self.build_typeahead_queries(query_str, &parts, prefix_last);
+            let normalized = query::normalize_tag_separators(query_str);
+            if let Some(parts) = plain_typeahead_parts(&normalized) {
+                let prefix_last = !normalized.chars().last().is_some_and(char::is_whitespace);
+                return self.build_typeahead_queries(&normalized, &parts, prefix_last);
             }
             return Ok((
-                self.parser.parse_query(query_str)?,
-                self.parser.parse_query(query_str)?,
+                self.parser.parse_query(&normalized)?,
+                self.parser.parse_query(&normalized)?,
             ));
         }
         self.build_from_parsed(&parsed)
@@ -649,6 +651,11 @@ impl Searcher {
                 // 再解析一份进高亮集合——Box<dyn Query> 不能克隆，只能重解析一次。
                 content_only.push((Occur::Should, self.parser.parse_query(term)?));
             }
+            for text in &group.texts {
+                let (retrieval_q, snippet_q) = self.build_text_query(text)?;
+                clauses.push((Occur::Must, retrieval_q));
+                content_only.push((Occur::Should, snippet_q));
+            }
             for term in &group.excluded {
                 clauses.push((Occur::MustNot, self.parser.parse_query(term)?));
             }
@@ -687,6 +694,74 @@ impl Searcher {
         // term，SnippetGenerator 拿不到高亮词，摘要走"文档开头无高亮"兜底，符合预期。
         let snippet: Box<dyn Query> = Box::new(BooleanQuery::new(content_only));
         Ok((retrieval, snippet))
+    }
+
+    /// 把一条 `text:` / `content:` 操作数拼成仅检索正文 / OCR 文本的查询，
+    /// 不匹配文件名（Issue #61）。返回 `(检索查询, 摘要高亮查询)`。
+    fn build_text_query(&self, text: &query::TextTerm) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
+        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+        let mut stream = tokenizer.token_stream(&text.operand);
+        let mut terms: Vec<Term> = Vec::new();
+        while stream.advance() {
+            terms.push(Term::from_field_text(
+                self.fields.content,
+                &stream.token().text,
+            ));
+        }
+        if terms.is_empty() {
+            bail!(
+                "text: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
+                text.operand
+            );
+        }
+
+        let make_content_query = |terms: &[Term]| -> Box<dyn Query> {
+            if text.phrase && terms.len() >= 2 {
+                Box::new(PhraseQuery::new(terms.to_vec()))
+            } else if terms.len() == 1 {
+                Box::new(TermQuery::new(
+                    terms[0].clone(),
+                    IndexRecordOption::WithFreqs,
+                ))
+            } else {
+                let clauses = terms
+                    .iter()
+                    .map(|t| {
+                        (
+                            Occur::Must,
+                            Box::new(TermQuery::new(t.clone(), IndexRecordOption::WithFreqs))
+                                as Box<dyn Query>,
+                        )
+                    })
+                    .collect();
+                Box::new(BooleanQuery::new(clauses))
+            }
+        };
+
+        let snippet_query = make_content_query(&terms);
+
+        // 非短语且含连续汉字时，按 `content_chars` 逐字短语匹配 CJK 段，避免因 jieba
+        // 把“北极星”切成单 token 而漏掉 `text:北极`。
+        if !text.phrase
+            && let Some(parts) = plain_typeahead_parts(&text.operand)
+            && parts.iter().any(|p| matches!(p, TypeaheadPart::Cjk(_)))
+        {
+            let clauses: Vec<(Occur, Box<dyn Query>)> = parts
+                .into_iter()
+                .map(|part| {
+                    let q: Box<dyn Query> = match part {
+                        TypeaheadPart::Cjk(chars) => {
+                            cjk_phrase_query(self.fields.content_chars, &chars)
+                        }
+                        TypeaheadPart::Word(word) => term_query(self.fields.content, &word),
+                    };
+                    (Occur::Must, q)
+                })
+                .collect();
+            return Ok((Box::new(BooleanQuery::new(clauses)), snippet_query));
+        }
+
+        Ok((make_content_query(&terms), snippet_query))
     }
 
     /// 把一条 `path:` 操作数拼成 path_text 字段上的查询。
@@ -1987,6 +2062,74 @@ mod tests {
             "命中词在扫描窗口内，摘要应该正常高亮"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn issue_61_multi_tag_comma_and_text_body_only_search() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-tags-").tempdir()?;
+
+        // 模拟三类文件/截图：
+        // 1) 正文同时包含 dog 和 cat（但分布在不同位置，不相邻）；
+        // 2) 文件名含 dog，但正文只有 cat（测试 `text:` 严格排除文件名误命中）；
+        // 3) 正文同时包含中文子串“北极星”与“体验看板”。
+        std::fs::write(
+            target_dir.path().join("shot_both.txt"),
+            "Top banner shows a sleepy dog.\n\nFooter caption mentions a curious cat.",
+        )?;
+        std::fs::write(
+            target_dir.path().join("dog_only_in_name.txt"),
+            "This screenshot only talks about a curious cat in the body.",
+        )?;
+        std::fs::write(
+            target_dir.path().join("only_dog.txt"),
+            "A happy dog running outside.",
+        )?;
+        std::fs::write(
+            target_dir.path().join("cjk_shot.txt"),
+            "北极星计划路线图\n其他段落\n体验看板汇总",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // `"dog", "cat"`、`"dog","cat"`、`dog, cat` 均按多标签 AND 匹配。
+        for q in ["\"dog\", \"cat\"", "\"dog\",\"cat\"", "dog, cat"] {
+            let hits = searcher.search(q, 10)?;
+            let names: Vec<&str> = hits
+                .iter()
+                .map(|h| Path::new(&h.path).file_name().unwrap().to_str().unwrap())
+                .collect();
+            assert!(
+                names.contains(&"shot_both.txt"),
+                "查询 `{q}` 应命中同时含两词的文档: {names:?}"
+            );
+            assert!(
+                !names.contains(&"only_dog.txt"),
+                "查询 `{q}` 不应命中仅含单标签的文档: {names:?}"
+            );
+        }
+
+        // `text:` / `content:` 仅查正文/OCR 文本，严格排除“一个词在文件名、一个词在正文”的误命中。
+        for q in [
+            "text:dog text:cat",
+            "text:\"dog\", text:\"cat\"",
+            "content:dog, content:cat",
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert_eq!(hits.len(), 1, "查询 `{q}` 应只命中正文同时含两词的文件");
+            assert!(hits[0].path.ends_with("shot_both.txt"));
+            assert!(
+                !hits[0].highlighted.is_empty(),
+                "查询 `{q}` 的摘要应高亮正文命中词"
+            );
+        }
+
+        // 中文逗号 + `text:` 正文子串联合匹配。
+        let cjk_hits = searcher.search("text:北极，text:看板", 10)?;
+        assert_eq!(cjk_hits.len(), 1);
+        assert!(cjk_hits[0].path.ends_with("cjk_shot.txt"));
         Ok(())
     }
 }

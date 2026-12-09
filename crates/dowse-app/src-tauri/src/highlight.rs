@@ -68,9 +68,23 @@ pub fn segments_from_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<TextSegm
 /// 所以在 UI 层用查询词直接对文件名做子串定位，够用且实现成本低。
 pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
     let terms: Vec<String> = query_str
-        .split_whitespace()
-        .map(|t| t.trim_matches('"').to_lowercase())
-        .filter(|t| !t.is_empty())
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，'))
+        .filter_map(|raw| {
+            let raw = raw.trim();
+            if raw.is_empty() || raw == "OR" || raw == "NOT" || raw.starts_with('-') {
+                return None;
+            }
+            if let Some((field, _)) = raw.split_once(':')
+                && matches!(
+                    field.to_ascii_lowercase().as_str(),
+                    "text" | "content" | "mtime" | "size" | "path" | "ext"
+                )
+            {
+                return None;
+            }
+            let cleaned = raw.trim_matches('"').to_lowercase();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
         .collect();
 
     if terms.is_empty() {
@@ -188,5 +202,15 @@ mod tests {
                 highlighted: false
             }]
         );
+    }
+
+    #[test]
+    fn highlight_name_handles_comma_tags_and_skips_text_operator() {
+        let segs = highlight_name("dog_and_cat.png", "\"dog\", \"cat\"");
+        assert!(segs.iter().any(|s| s.text == "dog" && s.highlighted));
+        assert!(segs.iter().any(|s| s.text == "cat" && s.highlighted));
+
+        let body_only = highlight_name("dog_and_cat.png", "text:dog, content:cat");
+        assert!(body_only.iter().all(|s| !s.highlighted));
     }
 }

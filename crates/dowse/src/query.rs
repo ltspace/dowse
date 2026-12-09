@@ -75,6 +75,18 @@ pub(crate) struct PathTerm {
     pub phrase: bool,
 }
 
+/// 一条 `text:` / `content:` 正文限定过滤的操作数（Issue #61）。
+///
+/// 只在已索引正文 / 图片 OCR 文本（`content` / `content_chars`）里匹配，不把文件名
+/// 算作命中；多条组合时要求每个词都真正出现在文档内容或截图文字里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextTerm {
+    /// 剥掉引号后的正文关键词原文。
+    pub operand: String,
+    /// 是否带引号（短语 / 整体匹配）。
+    pub phrase: bool,
+}
+
 /// 一个 AND 分组：`OR` 把整串切成若干组，**同一组内**的所有条件是 AND（合取）。
 ///
 /// 这就落实了"AND 优先级高于 OR"——空格分隔的相邻条件先在组内 AND 到一起，
@@ -85,6 +97,8 @@ pub(crate) struct Group {
     /// 正内容词，**保留引号原样**：直接交给 tantivy 的 `QueryParser`，让它自己
     /// 决定是普通词还是 `"短语"`，不重复造一套短语解析。
     pub content: Vec<String>,
+    /// 仅匹配正文 / OCR 文本的词（`text:` / `content:`），排除文件名误命中。
+    pub texts: Vec<TextTerm>,
     /// 被排除的内容词（`-词` 或 `NOT 词`），同样保留引号原样交给 `QueryParser`，
     /// 建查询时挂到 `Occur::MustNot`。
     pub excluded: Vec<String>,
@@ -101,6 +115,7 @@ impl Group {
     /// 不能让它变成一个"匹配任意文档"的空 BooleanQuery 把结果放宽。
     fn is_empty(&self) -> bool {
         self.content.is_empty()
+            && self.texts.is_empty()
             && self.excluded.is_empty()
             && self.paths.is_empty()
             && self.mtimes.is_empty()
@@ -118,11 +133,35 @@ pub(crate) struct Parsed {
     pub groups: Vec<Group>,
 }
 
-/// 把查询串切成保留引号的顶层 token：空白分词，但一对双引号会把中间的空白保护起来
-/// 成为同一个 token（引号本身一并保留，好让上层区分"带引号的整体"和普通词）。
+fn is_tag_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ',' | '，')
+}
+
+/// 将引号外的逗号（`,` / `，`）归一化为空格，使 `"dog", "cat"`、`"dog","cat"`、
+/// `dog, cat`、`猫，狗` 都能作为多标签 AND 查询正常解析；双引号内部（如 `"hello, world"`）
+/// 原样保留（Issue #61）。
+pub(crate) fn normalize_tag_separators(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut in_quote = false;
+    for ch in query.chars() {
+        if ch == '"' {
+            in_quote = !in_quote;
+            out.push(ch);
+        } else if !in_quote && matches!(ch, ',' | '，') {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 把查询串切成保留引号的顶层 token：空白与引号外逗号（`,` / `，`）作分隔符，
+/// 但一对双引号会把中间的空白和逗号保护起来成为同一个 token（引号本身一并保留，
+/// 好让上层区分"带引号的整体"和普通词）。
 ///
 /// 这样 `path:"my docs"` 会整体成一个 token（引号在 `path:` 之后才打开，中间空格
-/// 被保护），`"unique marker"` 也是一个 token——分组和分类都在这个 token 粒度上做。
+/// 被保护），`"dog", "cat"` 会拆成 `["\"dog\"", "\"cat\""]`。
 fn tokenize(query: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -133,7 +172,7 @@ fn tokenize(query: &str) -> Vec<String> {
             in_quote = !in_quote;
             cur.push(ch);
             has = true;
-        } else if ch.is_whitespace() && !in_quote {
+        } else if is_tag_separator(ch) && !in_quote {
             if has {
                 out.push(std::mem::take(&mut cur));
                 has = false;
@@ -176,7 +215,8 @@ fn is_operator_token(token: &str) -> bool {
     }
     matches!(
         split_field(token),
-        Some((ref f, _)) if f == "path" || f == "mtime" || f == "size"
+        Some((ref f, _))
+            if f == "path" || f == "mtime" || f == "size" || f == "text" || f == "content"
     )
 }
 
@@ -271,6 +311,16 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                         bail!("path: 后面要跟路径关键词，例如 `path:报告` 或 `path:\"我的 文档\"`");
                     }
                     g.paths.push(PathTerm { operand, phrase });
+                    continue;
+                }
+                "text" | "content" => {
+                    let (operand, phrase) = unquote(rest);
+                    if operand.trim().is_empty() {
+                        bail!(
+                            "{field}: 后面要跟正文关键词，例如 `text:dog` 或 `text:\"dark mode\"`"
+                        );
+                    }
+                    g.texts.push(TextTerm { operand, phrase });
                     continue;
                 }
                 "mtime" => {
@@ -575,6 +625,46 @@ mod tests {
     fn empty_operand_errors() {
         assert!(parse("path:").is_err(), "path: 空操作数应报错");
         assert!(parse("path:\"\"").is_err(), "path 引号里为空应报错");
+        assert!(parse("text:").is_err(), "text: 空操作数应报错");
+        assert!(parse("content:\"\"").is_err(), "content 引号里为空应报错");
+    }
+
+    #[test]
+    fn comma_separated_tags_and_text_operator() {
+        assert_eq!(
+            normalize_tag_separators("\"dog\", \"cat\""),
+            "\"dog\"  \"cat\""
+        );
+        assert_eq!(
+            normalize_tag_separators("\"dog\",\"cat\""),
+            "\"dog\" \"cat\""
+        );
+        assert_eq!(normalize_tag_separators("\"猫\"，\"狗\""), "\"猫\" \"狗\"");
+        assert_eq!(
+            normalize_tag_separators("\"hello, world\", tag"),
+            "\"hello, world\"  tag"
+        );
+
+        let parsed = parse("text:dog, text:\"dark mode\", content:cat").unwrap();
+        assert!(parsed.has_operators);
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(
+            parsed.groups[0].texts,
+            vec![
+                TextTerm {
+                    operand: "dog".to_string(),
+                    phrase: false
+                },
+                TextTerm {
+                    operand: "dark mode".to_string(),
+                    phrase: true
+                },
+                TextTerm {
+                    operand: "cat".to_string(),
+                    phrase: false
+                },
+            ]
+        );
     }
 
     #[test]
