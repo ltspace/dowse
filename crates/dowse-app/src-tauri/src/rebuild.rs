@@ -223,6 +223,9 @@ pub fn perform_rebuild(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto
         }
     };
     app.state::<SearchState>().replace(new_searcher);
+    // 旧 Searcher 已释放其 mmap 句柄，此时再次清扫淘汰的旧索引代际，避免 Windows
+    // 下重建瞬间因旧只读句柄未释而残留上一代目录（Issue #52）。
+    let _ = dowse::cleanup_stale_generations(&index_dir);
     let _ = app.state::<ConfigState>().set_target_dir(target.clone());
 
     // 重建完盯住新索引根，重新挂上"对账 + 实时监听"（含 OCR 后台管线）。

@@ -50,10 +50,11 @@ pub struct IndexStatus {
 /// ```
 pub fn index_status(index_dir: &Path) -> Result<IndexStatus> {
     let roots = registered_roots(index_dir)?;
+    let data_dir = crate::meta::active_tantivy_dir(index_dir)?;
 
     let mut disk_size_bytes = 0u64;
     let mut last_updated: Option<SystemTime> = None;
-    for entry in WalkDir::new(index_dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(&data_dir).into_iter().filter_map(|e| e.ok()) {
         if !entry.file_type().is_file() {
             continue;
         }

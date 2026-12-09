@@ -318,6 +318,9 @@ pub fn watch_roots_auto(
     stop: Arc<AtomicBool>,
     on_progress: impl Fn(WatchProgress) + Send + Sync + 'static,
 ) -> Result<()> {
+    // 清理上次全量重建异常中断残留的暂存代际或旧代际目录（Issue #52）。
+    crate::meta::cleanup_stale_generations(index_dir);
+
     // 孤儿文档清理（多根索引，里程碑 7）：先于按根对账跑一次，兜底"添加根"/
     // "移除根"中途崩溃残留的、不属于当前任何注册根的文档（见
     // `reconcile::reconcile_orphans` 的文档）。用完整的 roots 列表（不区分

@@ -4,12 +4,19 @@
 //! 迁移。[`registered_roots`] 是对外读根列表的入口。
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::cursor::{UsnCursor, VolumeKey};
+
+/// 代际全量重建存放各代 tantivy 索引的子目录名（`<index_dir>/generations/<gen_id>`）。
+pub(crate) const GENERATIONS_SUBDIR: &str = "generations";
+
+static META_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// schema 版本号：字段定义每次不兼容变更就 +1。里程碑 3 给 schema 加了
 /// mtime/size 两个字段，从里程碑 1 的隐式 v1 升到 v2。v0.5.0 给 mtime/size
@@ -46,6 +53,13 @@ pub struct IndexMeta {
     pub roots: Vec<PathBuf>,
     #[serde(default)]
     pub usn_cursors: HashMap<VolumeKey, UsnCursor>,
+    /// 当前激活的索引代际 ID（位于 `<index_dir>/generations/<active_generation>`）。
+    ///
+    /// `None` 表示旧版平铺布局（tantivy 文件直接放在 `<index_dir>` 根目录），
+    /// 保持 100% 向后兼容；从 #52 起每次全量重建都在新代际目录内构建、校验通过后
+    /// 再借由原子替换 `meta.json` 一次性切换生效，不再先删旧索引再建。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_generation: Option<String>,
 }
 
 /// meta.json 放在索引目录的**兄弟**位置（`<index_dir>-meta.json`），不是塞进
@@ -75,8 +89,154 @@ pub(crate) fn save_meta(index_dir: &Path, meta: &IndexMeta) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(meta)?;
-    std::fs::write(&path, bytes).context("写索引元数据失败")?;
-    Ok(())
+    let seq = META_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp.{}.{seq}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("index-meta.json"),
+        std::process::id()
+    ));
+
+    // 先写同目录临时文件并 fsync，再同卷原子 rename 替换目标 meta.json：
+    // 崩溃发生在任意一行，磁盘上要么是旧版完整 meta，要么是新版完整 meta，绝不会出现
+    // 半截 JSON 或 active_generation 与 roots 不一致的撕裂状态（Issue #52）。
+    {
+        let mut f = std::fs::File::create(&tmp)
+            .with_context(|| format!("创建索引元数据临时文件失败: {}", tmp.display()))?;
+        f.write_all(&bytes)
+            .with_context(|| format!("写入索引元数据临时文件失败: {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("刷新索引元数据临时文件失败: {}", tmp.display()))?;
+    }
+
+    let mut delay = std::time::Duration::from_millis(25);
+    let mut last_err = None;
+    for _ in 0..5 {
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
+                ) || err.raw_os_error() == Some(32) =>
+            {
+                last_err = Some(err);
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err).context("原子替换索引元数据失败");
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.expect("重试循环至少记录一次错误")).context("原子替换索引元数据失败")
+}
+
+fn is_safe_generation_id(gen_id: &str) -> bool {
+    !gen_id.is_empty()
+        && gen_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// 返回某个代际 ID 对应的 tantivy 索引目录（`<index_dir>/generations/<gen_id>`）。
+pub(crate) fn generation_dir(index_dir: &Path, gen_id: &str) -> PathBuf {
+    index_dir.join(GENERATIONS_SUBDIR).join(gen_id)
+}
+
+/// 校验 schema 版本并返回当前激活代际的实际 tantivy 目录：
+/// - 若 `meta.active_generation` 有值，返回 `<index_dir>/generations/<gen_id>`；
+/// - 若为 `None`（旧版平铺索引），返回 `index_dir` 本身。
+pub(crate) fn active_tantivy_dir(index_dir: &Path) -> Result<PathBuf> {
+    let meta = ensure_schema_version(index_dir)?;
+    match meta.active_generation.as_deref() {
+        Some(gen_id) => {
+            if !is_safe_generation_id(gen_id) {
+                bail!("索引元数据中的代际标识无效: \"{gen_id}\"，请重建索引");
+            }
+            Ok(generation_dir(index_dir, gen_id))
+        }
+        None => Ok(index_dir.to_path_buf()),
+    }
+}
+
+/// 清理已淘汰的旧索引代际和异常中断遗留的暂存目录（Issue #52）。
+///
+/// 安全不变量：
+/// - 仅在成功读取有效 `index-meta.json` 时才执行清理；若元数据不可读或缺失，不做任何删除。
+/// - 永远跳过当前 `active_generation` 对应的目录。
+/// - 若某个旧代际目录仍被只读进程（如常驻 MCP / 旧 `Searcher`）占用而无法删除，
+///   记录日志并跳过，留待下次启动或重建再扫，绝不干扰当前可用索引。
+/// - 当索引已切换到代际布局（`active_generation.is_some()`）时，顺带清理旧版平铺
+///   遗留在 `<index_dir>` 根目录下的非 `generations` 文件/目录。
+///
+/// 返回本次成功移除的旧代际/旧平铺项数量。
+pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
+    let Ok(meta) = load_meta(index_dir) else {
+        return 0;
+    };
+    if meta.schema_version != SCHEMA_VERSION {
+        return 0;
+    }
+    let active_gen = meta.active_generation.as_deref();
+    if let Some(gen_id) = active_gen
+        && !is_safe_generation_id(gen_id)
+    {
+        return 0;
+    }
+
+    let mut removed = 0usize;
+    let gens_root = index_dir.join(GENERATIONS_SUBDIR);
+    if let Ok(entries) = std::fs::read_dir(&gens_root) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if active_gen.is_some_and(|active| active == name_str.as_ref()) {
+                continue;
+            }
+            let path = entry.path();
+            let res = if path.is_dir() {
+                crate::indexer::remove_dir_all_retrying(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            match res {
+                Ok(()) => removed += 1,
+                Err(err) => {
+                    eprintln!(
+                        "清理旧索引代际 {} 暂未成功（可能仍有读取句柄），稍后重试: {err}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    // 已切换至代际布局时，顺手清理旧版平铺遗留在 index_dir 根目录下的 tantivy 段文件。
+    if active_gen.is_some()
+        && let Ok(entries) = std::fs::read_dir(index_dir)
+    {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let name = entry.file_name();
+            if name.to_string_lossy() == GENERATIONS_SUBDIR {
+                continue;
+            }
+            let path = entry.path();
+            let res = if path.is_dir() {
+                crate::indexer::remove_dir_all_retrying(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if res.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    removed
 }
 
 /// 读出已注册的 USN 游标（里程碑 6，按卷）。纯粹是"能不能走快速追平"的
@@ -389,6 +549,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION + 1,
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
+                active_generation: None,
             },
         )?;
 
@@ -419,6 +580,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION - 1,
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
+                active_generation: None,
             },
         )?;
 
@@ -644,6 +806,7 @@ mod tests {
                 schema_version: SCHEMA_VERSION - 1,
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
+                active_generation: None,
             },
         )?;
         assert_eq!(

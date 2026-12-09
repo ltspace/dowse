@@ -251,7 +251,20 @@ fn is_tantivy_lock_file(name: &str) -> bool {
 }
 
 /// 递归复制索引目录，跳过 tantivy 的瞬态 `.tantivy-*.lock` 锁文件，返回累计复制字节数。
-fn copy_index_dir_recursive(src: &Path, dst: &Path) -> Result<u64> {
+/// 若提供了 `active_generation`，仅复制 `generations/<active_generation>`，自动跳过
+/// 未清理的旧代际或异常中断的暂存代际（Issue #52 + #71）。
+fn copy_index_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    active_generation: Option<&str>,
+) -> Result<u64> {
+    if let Some(gen_id) = active_generation {
+        let src_gen = crate::meta::generation_dir(src, gen_id);
+        if src_gen.is_dir() {
+            let dst_gen = crate::meta::generation_dir(dst, gen_id);
+            return copy_index_dir_recursive(&src_gen, &dst_gen, None);
+        }
+    }
     std::fs::create_dir_all(dst)
         .with_context(|| format!("创建目标索引暂存目录失败: {}", dst.display()))?;
     let mut copied = 0u64;
@@ -393,11 +406,14 @@ pub fn migrate_storage_files(
         );
     }
 
-    // 4. 采集源侧校验基线（在复制前先记录源索引是否有效、根列表与文档数）。
+    // 4. 采集源侧校验基线（在复制前先记录源索引是否有效、根列表、激活代际与文档数）。
     let old_valid_roots = match inspect_index_meta(old_index_dir) {
         Ok(IndexMetaState::Valid(roots)) => Some(roots),
         _ => None,
     };
+    let old_active_generation = crate::meta::load_meta(old_index_dir)
+        .ok()
+        .and_then(|m| m.active_generation);
     let old_doc_count = if old_valid_roots.is_some() {
         crate::Searcher::open(old_index_dir)
             .ok()
@@ -432,8 +448,11 @@ pub fn migrate_storage_files(
         let mut has_staged_index = false;
         if old_index_dir.is_dir() {
             created_dirs.push(stage_index.clone());
-            copied_bytes =
-                copied_bytes.saturating_add(copy_index_dir_recursive(old_index_dir, &stage_index)?);
+            copied_bytes = copied_bytes.saturating_add(copy_index_dir_recursive(
+                old_index_dir,
+                &stage_index,
+                old_active_generation.as_deref(),
+            )?);
             has_staged_index = true;
         }
 

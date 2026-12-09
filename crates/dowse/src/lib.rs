@@ -108,7 +108,9 @@ pub use indexer::{
     IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_progress,
     remove_dir_all_retrying,
 };
-pub use meta::{IndexMetaState, inspect_index_meta, registered_roots, same_root_path};
+pub use meta::{
+    IndexMetaState, cleanup_stale_generations, inspect_index_meta, registered_roots, same_root_path,
+};
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
 pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};

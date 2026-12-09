@@ -425,19 +425,10 @@ fn legacy_empty_ocr_cache_recovers_on_startup_without_rebuild() -> Result<()> {
     // 用 seed_index 造出"已建好图片占位文档（正文为空）"的磁盘索引。
     dowse::rebuild_index(&seed_index, target_dir.path())?;
 
-    // 复制到全新目录 upgraded_index（避开进程内 OcrQueue 单例缓存），
-    // 再手写一份 v1.2.1 遗留格式的脏缓存：pending 为空，processed 记了空 content。
-    std::fs::create_dir_all(&upgraded_index)?;
-    for entry in std::fs::read_dir(&seed_index)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), upgraded_index.join(entry.file_name()))?;
-        }
-    }
-    std::fs::copy(
-        sandbox.path().join("seed-index-meta.json"),
-        sandbox.path().join("upgraded-index-meta.json"),
-    )?;
+    // 迁移复制到全新目录 upgraded_index（避开进程内 OcrQueue 单例缓存，同时兼容
+    // 代际布局的 generations/ 子目录），再手写一份 v1.2.1 遗留格式的脏缓存：
+    // pending 为空，processed 记了空 content。
+    dowse::migrate_storage_files(&seed_index, &upgraded_index)?;
 
     let meta = std::fs::metadata(&img_path)?;
     let mtime = meta

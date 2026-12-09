@@ -194,11 +194,12 @@ pub fn run() {
             // 常驻监听：读索引里注册的根，先对账补齐停机期间的变更、再挂实时监听。
             // 索引不存在或 schema 需重建时读不到根，直接跳过——等用户重建后由
             // rebuild 流程把监听挂上。
-            if let Ok(index_dir) = config::index_dir()
-                && let Ok(roots) = dowse::registered_roots(&index_dir)
-            {
-                app.state::<WatchController>()
-                    .start(app.handle().clone(), index_dir, roots);
+            if let Ok(index_dir) = config::index_dir() {
+                let _ = dowse::cleanup_stale_generations(&index_dir);
+                if let Ok(roots) = dowse::registered_roots(&index_dir) {
+                    app.state::<WatchController>()
+                        .start(app.handle().clone(), index_dir, roots);
+                }
             }
 
             Ok(())

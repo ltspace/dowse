@@ -64,14 +64,14 @@ pub struct IndexUpdater {
 }
 
 impl IndexUpdater {
-    /// 打开已有索引的写入端。先校验 schema 版本，不匹配就报错提示重建。
+    /// 打开已有索引的写入端。先校验 schema 版本并解析当前激活代际目录，不匹配就报错提示重建。
     pub fn open(index_dir: &Path) -> Result<Self> {
-        crate::meta::ensure_schema_version(index_dir)?;
+        let data_dir = crate::meta::active_tantivy_dir(index_dir)?;
         // 把这个索引目录旁的规则加载为进程级当前生效规则：增量更新/启动对账都
         // 经由这个 updater，加载一次让运行期监听、对账整体尊重 rules.json
         // （无规则文件时加载到的就是默认值，行为不变）。
         crate::rules::load_active_rules(index_dir);
-        let index = Index::open_in_dir(index_dir).context("打不开索引目录，先建一次索引再监听")?;
+        let index = Index::open_in_dir(&data_dir).context("打不开索引目录，先建一次索引再监听")?;
         register_tokenizers(&index);
         let (_, fields) = build_schema();
         // 50MB 写缓冲：增量场景一批就几个到几千个文件，不用像全量重建那样开 200MB。

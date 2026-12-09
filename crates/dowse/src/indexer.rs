@@ -1,24 +1,39 @@
-//! 全量重建索引（[`rebuild_index`]/[`rebuild_index_with_progress`]）：删掉旧
-//! 索引目录、按卷能力选文件枚举方式（MFT 快速枚举或 walkdir 遍历）、逐个
-//! 文件抽取内容建文档。也提供文本/图片文档的建文档逻辑（[`add_file_document`]
-//! 等），供增量更新（`updater.rs`）复用，保证全量重建和增量更新写进索引的
-//! 字段完全一致。
+//! 全量重建索引（[`rebuild_index`]/[`rebuild_index_with_progress`]）：在独立的
+//! 暂存代际目录（`<index_dir>/generations/<gen_id>`）内构建新索引、校验可读后
+//! 借由原子替换 `meta.json` 一次性激活生效，不再先删现役索引目录（Issue #52）。
+//! 按卷能力选文件枚举方式（MFT 快速枚举或 walkdir 遍历）、逐个文件抽取内容建
+//! 文档；也提供文本/图片文档的建文档逻辑（[`add_file_document`] 等），供增量更新
+//! （`updater.rs`）复用，保证全量重建和增量更新写进索引的字段完全一致。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tantivy::{Index, IndexWriter, doc};
 use walkdir::WalkDir;
 
 use crate::cursor::{UsnCursor, VolumeKey};
 use crate::extract::{extract_text_with, is_extractable_with};
-use crate::meta::{IndexMeta, SCHEMA_VERSION, save_meta};
+use crate::meta::{
+    IndexMeta, SCHEMA_VERSION, cleanup_stale_generations, generation_dir, save_meta,
+};
 use crate::ocr;
 use crate::ocr_queue::OcrQueue;
 use crate::volume::{self, RootCapability};
 use crate::{Fields, build_schema, register_tokenizers};
+
+static GENERATION_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_generation_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = GENERATION_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("gen-{millis}-{}-{seq}", std::process::id())
+}
 
 /// 一次重建索引的统计结果，CLI 拿去打报告。
 #[derive(Debug, Clone, Copy)]
@@ -574,14 +589,71 @@ pub(crate) fn is_transient_writer_killed(err: &anyhow::Error) -> bool {
     )
 }
 
-/// 同 `rebuild_index`，多一个进度回调：每处理 `PROGRESS_INTERVAL` 个文件就报一次
-/// 累计处理数和当前文件路径。CLI 的 `dowse index` 和浮窗的"建索引"都走这个，
-/// 一份实现两处消费，避免两端各自维护一份遍历+回调逻辑。
+/// 确定性故障注入点（仅单测使用，验证全量重建在任意阶段中断都不会破坏现役索引）。
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebuildFault {
+    BeforeCommit,
+    AfterCommitBeforeValidate,
+    AfterValidateBeforeActivate,
+}
+
+#[cfg(test)]
+fn check_fault(fault: Option<RebuildFault>, point: RebuildFault) -> Result<()> {
+    if fault == Some(point) {
+        bail!("injected rebuild fault at {point:?}");
+    }
+    Ok(())
+}
+
+/// 激活前校验暂存代际目录：以独立只读句柄打开并核对文档总数，确保不会把半成品或
+/// 损坏段切为现役索引（Issue #52）。
+fn validate_staging_generation(staging_dir: &Path, expected_docs: usize) -> Result<()> {
+    let index = Index::open_in_dir(staging_dir)
+        .with_context(|| format!("暂存索引代际校验打开失败: {}", staging_dir.display()))?;
+    register_tokenizers(&index);
+    let reader = index.reader().context("暂存索引代际创建只读 reader 失败")?;
+    let actual = reader.searcher().num_docs();
+    if actual != expected_docs as u64 {
+        bail!(
+            "暂存索引代际文档数校验不一致（期望 {}，实际 {}）",
+            expected_docs,
+            actual
+        );
+    }
+    Ok(())
+}
+
+/// 同 `rebuild_index`，多一个进度回调：按阶段（Scanning / Indexing / Committing / Merging）
+/// 实时上报进度。CLI 的 `dowse index` 和浮窗的"建索引"都走这个，一份实现两处消费。
+///
+/// 崩溃安全保证（Issue #52）：每次重建都在新的暂存代际目录
+/// `<index_dir>/generations/<gen_id>` 内构建、提交、合并并只读校验，全部通过后
+/// 才先把 OCR 队列落盘、再原子替换 `index-meta.json` 指向新代际。任意步骤失败或
+/// 进程崩溃时，现役旧索引保持完好可读。
 pub fn rebuild_index_with_progress(
     index_dir: &Path,
     target_dir: &Path,
-    mut on_progress: impl FnMut(IndexProgress),
+    on_progress: impl FnMut(IndexProgress),
 ) -> Result<IndexStats> {
+    rebuild_index_inner(
+        index_dir,
+        target_dir,
+        on_progress,
+        #[cfg(test)]
+        None,
+    )
+}
+
+fn rebuild_index_inner(
+    index_dir: &Path,
+    target_dir: &Path,
+    mut on_progress: impl FnMut(IndexProgress),
+    #[cfg(test)] fault: Option<RebuildFault>,
+) -> Result<IndexStats> {
+    // 开工前先清扫上次异常中断可能残留的无效暂存代际（不动当前激活代际）。
+    let _ = cleanup_stale_generations(index_dir);
+
     // 开工前把这个索引目录旁的规则加载为进程级当前生效规则：底层的
     // walk_index_files/is_extractable/extract_text 都读全局，加载一次让本次
     // 重建整体尊重 rules.json（无规则文件时加载到的就是默认值，行为不变）。
@@ -592,67 +664,85 @@ pub fn rebuild_index_with_progress(
 
     for attempt in 1..=REBUILD_RETRIES {
         let writer_threads = writer_threads_for_attempt(attempt);
+        let gen_id = next_generation_id();
+        let staging_dir = generation_dir(index_dir, &gen_id);
         match rebuild_index_attempt(
             index_dir,
+            &staging_dir,
             target_dir,
             writer_threads,
             &rules,
             &mut on_progress,
+            #[cfg(test)]
+            fault,
         ) {
             Ok((indexed, skipped, skipped_oversize, usn_cursors)) => {
-                return finish_rebuild(
+                let activation = finish_rebuild(
                     index_dir,
+                    &staging_dir,
+                    &gen_id,
                     target_dir,
                     indexed,
                     skipped,
                     skipped_oversize,
                     usn_cursors,
                     start,
+                    #[cfg(test)]
+                    fault,
                 );
+                if activation.is_err() {
+                    let _ = remove_dir_all_retrying(&staging_dir);
+                    OcrQueue::evict(index_dir);
+                }
+                return activation;
             }
             Err(err) if attempt < REBUILD_RETRIES && is_transient_writer_killed(&err) => {
+                let _ = remove_dir_all_retrying(&staging_dir);
+                OcrQueue::evict(index_dir);
                 eprintln!(
                     "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR \
-                     软件实时扫描新建文件），等待 {delay:?} 后整次重试: {err}"
+                     软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
                 );
                 std::thread::sleep(delay);
                 delay = (delay * 2).min(REBUILD_RETRY_MAX_DELAY);
                 continue;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                let _ = remove_dir_all_retrying(&staging_dir);
+                OcrQueue::evict(index_dir);
+                return Err(err);
+            }
         }
     }
     unreachable!("循环要么在 Ok 分支返回，要么在最后一次尝试的 Err 分支返回")
 }
 
-/// 一次重建尝试：删旧目录、建新索引、把 `files` 全部写进去，返回收录/跳过计数
-/// 和 USN 游标基线，交给 `finish_rebuild` 收尾。失败时上层决定要不要整次重试。
+/// 一次代际重建尝试：在全新 `staging_dir` 中建索引、提交、合并并只读校验，**不碰**
+/// 现役索引目录与 `meta.json` / 落盘 OCR 队列。返回收录/跳过计数和 USN 游标基线，
+/// 交给 `finish_rebuild` 做原子激活。
 fn rebuild_index_attempt(
     index_dir: &Path,
+    staging_dir: &Path,
     target_dir: &Path,
     writer_threads: usize,
     rules: &std::sync::Arc<crate::rules::IndexRules>,
     on_progress: &mut impl FnMut(IndexProgress),
+    #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<(usize, usize, usize, HashMap<VolumeKey, UsnCursor>)> {
-    if index_dir.exists() {
-        remove_dir_all_retrying(index_dir).context("清理旧索引目录失败")?;
+    if staging_dir.exists() {
+        remove_dir_all_retrying(staging_dir).context("清理暂存索引目录失败")?;
     }
-    std::fs::create_dir_all(index_dir)?;
+    std::fs::create_dir_all(staging_dir)
+        .with_context(|| format!("创建暂存索引目录失败: {}", staging_dir.display()))?;
 
     let (schema, fields) = build_schema();
-    let index = Index::create_in_dir(index_dir, schema)?;
+    let index = Index::create_in_dir(staging_dir, schema)
+        .with_context(|| format!("初始化暂存索引失败: {}", staging_dir.display()))?;
     register_tokenizers(&index);
 
     // 200MB 的写入缓冲：攒满一批才刷盘，比逐篇写快一个量级。
-    //
-    // 线程数不用 tantivy 默认的 `index.writer(..)`（按 CPU 核数封顶 8）：
-    // 高核数机器默认会开满 8 个 worker 线程，在索引目录里高频并发建/删
-    // 文件（tantivy 每建一个段文件都要重写一次 `.managed.json`），这种
-    // "多线程短时间内在同一目录爆发式建删文件"的模式正好撞上杀毒/EDR
-    // 软件（尤其是带行为检测的，比如反勒索模块）的敏感区，实测默认 8
-    // 线程哪怕配上面的整次重试兜底也压不住。`writer_threads` 由上层的
-    // `writer_threads_for_attempt` 按重试次数递减传进来，第一次尝试给
-    // 4（吞吐折中），连续撞上就逐步收窄到 1。
+    // `writer_threads` 由上层的 `writer_threads_for_attempt` 按重试次数递减传进来，
+    // 第一次尝试给 4（吞吐折中），连续撞上杀软实时扫描就逐步收窄到 1。
     let mut writer: IndexWriter =
         index.writer_with_num_threads(writer_threads, 200 * 1024 * 1024)?;
 
@@ -661,8 +751,8 @@ fn rebuild_index_attempt(
     let mut skipped_oversize = 0usize;
 
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
-    // 两条路径产出的文件清单语义一致——下面的收录循环完全不用关心是哪条路径
-    // 来的，这正是"上层感知不到差别"要的效果。
+    // 快速路径会在枚举前拍下 USN 游标基线，保证重建期间发生的并发文件变更在激活后
+    // 能由 USN 回放补齐；慢速路径则由后续 `reconcile` 兜底补齐。
     let (files, usn_cursors) =
         collect_index_files_with_progress(target_dir, index_dir, rules.clone(), on_progress);
     let total = files.len();
@@ -695,12 +785,8 @@ fn rebuild_index_attempt(
         }
     }
 
-    let ocr_queue = OcrQueue::for_index_dir(index_dir);
-
-    // 全量重建的目标只有这一个根：把队列里不属于这个根、或者对应文件已经
-    // 不在磁盘上的历史条目裁掉，再落盘——不然进程级单例把旧目标目录的陈年
-    // pending/processed 全量存回，只增不减、永久堆积。
-    ocr_queue.compact(&[target_dir.to_path_buf()]);
+    #[cfg(test)]
+    check_fault(fault, RebuildFault::BeforeCommit)?;
 
     on_progress(IndexProgress {
         stage: IndexStage::Committing,
@@ -709,16 +795,7 @@ fn rebuild_index_attempt(
         path: PathBuf::new(),
     });
 
-    // 索引提交尾部的耐久性顺序不变量：先把 OCR 队列落盘，再提交 tantivy 写入。
-    // 顺序反过来的话，进程恰好在两步之间崩溃时，索引里已经落地的图片占位
-    // 文档（mtime/size 已经写对）会让下次启动对账判定"没有变化"，而队列里
-    // 记着的待处理状态却没能持久化——这张图片的文字就永远进不了索引。
-    // 重复识别一张 pending 图片是幂等无害的，方向反过来才会丢数据，见
-    // `commit_index_tail` 的文档。
-    commit_index_tail(
-        || ocr_queue.save().context("保存 OCR 队列状态失败"),
-        || writer.commit().map(|_| ()).context("索引提交失败"),
-    )?;
+    writer.commit().context("索引提交失败")?;
 
     on_progress(IndexProgress {
         stage: IndexStage::Merging,
@@ -728,39 +805,65 @@ fn rebuild_index_attempt(
     });
 
     // 合流线程的句柄要在这里 join 掉：commit 只是把变更写进段文件，后台
-    // 合并线程可能还在跑，不等它们退出，段文件的 mmap 句柄不会释放——
-    // Windows 下紧接着的 remove_dir_all（下次重建/测试收尾）就可能撞上
-    // PermissionDenied（P1 审查项：flaky 根因之一）。
+    // 合并线程可能还在跑，不等它们退出，段文件的 mmap 句柄不会释放。
     writer
         .wait_merging_threads()
         .context("等待索引合并线程退出失败")?;
 
+    #[cfg(test)]
+    check_fault(fault, RebuildFault::AfterCommitBeforeValidate)?;
+
+    // 激活前必须先在暂存目录做一次真实只读打开 + 文档数校验。
+    validate_staging_generation(staging_dir, indexed)?;
+
     Ok((indexed, skipped, skipped_oversize, usn_cursors))
 }
 
-/// 重建成功之后的收尾：写 meta.json、拼 `IndexStats`。这一步不碰 tantivy
-/// 的 `IndexWriter`，不会撞上 `rebuild_index_attempt` 那种瞬时竞争，
-/// 不需要包进重试循环。
+/// 代际重建校验通过后的原子激活收尾：
+/// 1. 遵循耐久性顺序不变量（[`commit_index_tail`]）：先裁剪并落盘 OCR 队列，再原子
+///    替换 `meta.json` 指向新代际 `gen_id`；
+/// 2. 激活成功后尽力清扫已被淘汰的旧代际与历史平铺文件（若旧读句柄尚未释放，留待
+///    `SearchState::replace` 后或下次启动自动清扫）。
+#[allow(clippy::too_many_arguments)]
 fn finish_rebuild(
     index_dir: &Path,
+    staging_dir: &Path,
+    gen_id: &str,
     target_dir: &Path,
     indexed: usize,
     skipped: usize,
     skipped_oversize: usize,
     usn_cursors: HashMap<VolumeKey, UsnCursor>,
     start: Instant,
+    #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<IndexStats> {
-    // 全量重建后重写 meta.json：记下当前 schema 版本、这次索引的根目录，
-    // 以及（如果走了快速路径）刚建好的 USN 游标基线——后面启动监听时读到它
-    // 就能从这一刻开始回放追平，不用退回 mtime 全扫对账（设计文档第四节）。
-    save_meta(
-        index_dir,
-        &IndexMeta {
-            schema_version: SCHEMA_VERSION,
-            roots: vec![target_dir.to_path_buf()],
-            usn_cursors,
+    #[cfg(test)]
+    check_fault(fault, RebuildFault::AfterValidateBeforeActivate)?;
+
+    let ocr_queue = OcrQueue::for_index_dir(index_dir);
+    let target_buf = target_dir.to_path_buf();
+    let meta = IndexMeta {
+        schema_version: SCHEMA_VERSION,
+        roots: vec![target_buf.clone()],
+        usn_cursors,
+        active_generation: Some(gen_id.to_string()),
+    };
+
+    // 耐久性顺序不变量：先将新根对应的 OCR 队列落盘，再原子切换 meta.json 激活新代际。
+    // 若在两步之间崩溃，meta.json 仍指向旧代际，staging_dir 会在下次启动被清扫。
+    commit_index_tail(
+        || {
+            ocr_queue.compact(std::slice::from_ref(&target_buf));
+            ocr_queue.save().context("保存 OCR 队列状态失败")
+        },
+        || {
+            save_meta(index_dir, &meta)
+                .with_context(|| format!("激活新索引代际失败: {}", staging_dir.display()))
         },
     )?;
+
+    // 尽力清扫已淘汰的旧代际；失败不影响本次成功结果。
+    let _ = cleanup_stale_generations(index_dir);
 
     Ok(IndexStats {
         indexed,
@@ -1093,5 +1196,195 @@ mod tests {
         let err =
             remove_dir_all_retrying(&missing).expect_err("目录不存在应该报错，不应该重试掩盖");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// Issue #52: 确定性故障注入覆盖提交前、校验前、激活前三个断点：
+    /// 任一阶段失败都绝不能破坏磁盘上已有的现役索引，且不遗留垃圾暂存目录。
+    #[test]
+    fn crash_safe_rebuild_preserves_last_known_good_index_across_all_fault_points() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let v1_docs = tempfile::Builder::new().prefix("dowse-v1-").tempdir()?;
+        let v2_docs = tempfile::Builder::new().prefix("dowse-v2-").tempdir()?;
+        std::fs::write(v1_docs.path().join("v1.md"), "last_known_good_token_v1")?;
+        std::fs::write(v2_docs.path().join("v2.md"), "uncommitted_token_v2")?;
+
+        rebuild_index(index_dir.path(), v1_docs.path())?;
+
+        for fault in [
+            RebuildFault::BeforeCommit,
+            RebuildFault::AfterCommitBeforeValidate,
+            RebuildFault::AfterValidateBeforeActivate,
+        ] {
+            let err = rebuild_index_inner(index_dir.path(), v2_docs.path(), |_| {}, Some(fault))
+                .expect_err("注入故障应让重建失败");
+            assert!(err.to_string().contains("injected rebuild fault"));
+
+            // 现役 v1 索引仍然完全可打开、可搜索，且根目录仍指向 v1_docs。
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.num_docs(), 1);
+            assert_eq!(searcher.search("last_known_good_token_v1", 10)?.len(), 1);
+            assert_eq!(searcher.search("uncommitted_token_v2", 10)?.len(), 0);
+            assert_eq!(
+                crate::registered_roots(index_dir.path())?,
+                vec![v1_docs.path().to_path_buf()]
+            );
+
+            // 失败的暂存目录已被及时清理，只保留唯一激活代际。
+            let gen_count =
+                std::fs::read_dir(index_dir.path().join(crate::meta::GENERATIONS_SUBDIR))?.count();
+            assert_eq!(gen_count, 1, "故障点 {fault:?} 不应遗留多个代际目录");
+        }
+        Ok(())
+    }
+
+    /// Issue #52: 模拟硬崩溃残留未清理的暂存代际目录；重启后读取现役索引不受影响，
+    /// 启动清理（`cleanup_stale_generations`）应精准清除废弃暂存而不碰现役代际。
+    #[test]
+    fn abandoned_staging_generation_is_cleaned_without_touching_active() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-stale-").tempdir()?;
+        std::fs::write(docs.path().join("live.md"), "active_generation_token")?;
+        rebuild_index(index_dir.path(), docs.path())?;
+
+        let abandoned = generation_dir(index_dir.path(), "gen-abandoned-crash-0");
+        std::fs::create_dir_all(&abandoned)?;
+        std::fs::write(abandoned.join("partial.seg"), b"half-written")?;
+
+        let removed = cleanup_stale_generations(index_dir.path());
+        assert_eq!(removed, 1);
+        assert!(!abandoned.exists());
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("active_generation_token", 10)?.len(), 1);
+        Ok(())
+    }
+
+    /// Issue #52: 旧只读 Searcher 仍打开着上一代 mmap 句柄时，全量重建照常完成激活、
+    /// 新 Searcher 立即读到新代际；释放旧句柄后清扫仅留唯一现役代际。
+    #[test]
+    fn rebuild_succeeds_while_previous_searcher_is_open_and_activates_single_generation()
+    -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let v1_docs = tempfile::Builder::new()
+            .prefix("dowse-live-v1-")
+            .tempdir()?;
+        let v2_docs = tempfile::Builder::new()
+            .prefix("dowse-live-v2-")
+            .tempdir()?;
+        std::fs::write(v1_docs.path().join("old.md"), "generation_one_marker")?;
+        std::fs::write(v2_docs.path().join("new.md"), "generation_two_marker")?;
+
+        rebuild_index(index_dir.path(), v1_docs.path())?;
+        let old_searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(old_searcher.search("generation_one_marker", 10)?.len(), 1);
+
+        // 旧 Searcher 保持打开（持有旧代际 mmap 句柄）期间完成全量重建。
+        let stats = rebuild_index(index_dir.path(), v2_docs.path())?;
+        assert_eq!(stats.indexed, 1);
+
+        // 旧 Searcher 仍可读旧快照不崩；新 Searcher 立即读到新代际。
+        assert_eq!(old_searcher.search("generation_one_marker", 10)?.len(), 1);
+        let new_searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(new_searcher.search("generation_two_marker", 10)?.len(), 1);
+        assert_eq!(new_searcher.search("generation_one_marker", 10)?.len(), 0);
+
+        drop(old_searcher);
+        let _ = cleanup_stale_generations(index_dir.path());
+        let gen_count =
+            std::fs::read_dir(index_dir.path().join(crate::meta::GENERATIONS_SUBDIR))?.count();
+        assert_eq!(gen_count, 1, "释放旧句柄清扫后应只保留唯一现役代际");
+        Ok(())
+    }
+
+    /// Issue #52: 旧版平铺索引（meta.active_generation == None）可无痛打开，重跑
+    /// 全量重建后平滑升级到代际布局并清扫根目录残留平铺文件。
+    #[test]
+    fn legacy_flat_index_remains_readable_and_upgrades_cleanly_on_rebuild() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-flat-").tempdir()?;
+        std::fs::write(docs.path().join("flat.md"), "legacy_flat_marker")?;
+
+        // 手工构造一份旧版平铺索引（tantivy 文件直接放在 index_dir 根，meta 无 active_generation）。
+        let (schema, fields) = build_schema();
+        let flat_idx = Index::create_in_dir(index_dir.path(), schema)?;
+        register_tokenizers(&flat_idx);
+        let mut writer = flat_idx.writer(50 * 1024 * 1024)?;
+        let rules = crate::rules::IndexRules::default();
+        add_file_document_with(
+            &writer,
+            &fields,
+            &docs.path().join("flat.md"),
+            index_dir.path(),
+            &rules,
+        )?;
+        writer.commit()?;
+        writer.wait_merging_threads()?;
+        save_meta(
+            index_dir.path(),
+            &IndexMeta {
+                schema_version: SCHEMA_VERSION,
+                roots: vec![docs.path().to_path_buf()],
+                usn_cursors: HashMap::new(),
+                active_generation: None,
+            },
+        )?;
+
+        let legacy_searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(legacy_searcher.search("legacy_flat_marker", 10)?.len(), 1);
+        drop(legacy_searcher);
+
+        // 全量重建升级到代际布局，根目录平铺文件被清扫，只保留 generations/。
+        std::fs::write(
+            docs.path().join("upgraded.md"),
+            "generational_upgraded_marker",
+        )?;
+        rebuild_index(index_dir.path(), docs.path())?;
+
+        let upgraded_searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(upgraded_searcher.num_docs(), 2);
+        assert_eq!(
+            upgraded_searcher
+                .search("generational_upgraded_marker", 10)?
+                .len(),
+            1
+        );
+        let top_entries: Vec<String> = std::fs::read_dir(index_dir.path())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(top_entries, vec![crate::meta::GENERATIONS_SUBDIR]);
+        Ok(())
+    }
+
+    /// Issue #52: 重建期间并发新增的文件在激活后经由 reconcile 补齐，不丢失变更。
+    #[test]
+    fn concurrent_file_created_during_rebuild_is_captured_by_post_activation_reconcile()
+    -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-conc-").tempdir()?;
+        std::fs::write(docs.path().join("initial.md"), "initial_rebuild_doc")?;
+
+        let late_file = docs.path().join("created_during_rebuild.md");
+        let created = std::cell::Cell::new(false);
+        rebuild_index_with_progress(index_dir.path(), docs.path(), |p| {
+            if p.stage == IndexStage::Indexing && !created.get() {
+                created.set(true);
+                let _ = std::fs::write(&late_file, "concurrent_edit_during_rebuild_token");
+            }
+        })?;
+
+        let mut updater = crate::IndexUpdater::open(index_dir.path())?;
+        let recon = crate::reconcile(docs.path(), &mut updater)?;
+        drop(updater);
+        assert!(recon.added >= 1, "并发新增文件应被激活后的对账捕获");
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(
+            searcher
+                .search("concurrent_edit_during_rebuild_token", 10)?
+                .len(),
+            1
+        );
+        Ok(())
     }
 }
