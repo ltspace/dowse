@@ -164,7 +164,7 @@ fn hicon_to_png(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option
 
         // BGRA -> RGBA，同时判断这批像素是不是带了真 alpha。
         let mut has_alpha = false;
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2); // B<->R
             if px[3] != 0 {
                 has_alpha = true;
@@ -227,7 +227,7 @@ fn apply_mask_alpha(
     };
     if ok == 0 {
         // 掩码也读不出来：宁可整张图不透明地显示，也不要留一张全透明的空白图。
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         return;
