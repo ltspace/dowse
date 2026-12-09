@@ -87,6 +87,16 @@ pub(crate) fn parse_usn_record_v2_bytes(record: &[u8]) -> Option<UsnRecord> {
     })
 }
 
+/// 从原始 `USN_RECORD_V2` 字节切片里单独读出 `FileAttributes`（偏移 52..56），
+/// 供 MFT 枚举零系统调用识别云盘占位文件/目录（Issue #81）。
+#[cfg(any(windows, test))]
+pub(crate) fn parse_usn_record_v2_file_attributes(record: &[u8]) -> Option<u32> {
+    if record.len() < 60 {
+        return None;
+    }
+    Some(u32::from_ne_bytes(record[52..56].try_into().ok()?))
+}
+
 /// 一条记录翻译后的结果。跟 [`crate::events::WatchEvent`] 的区别是多带了
 /// `is_dir`：USN/MFT 记录自带文件属性，不用像 notify 那样临时 stat 磁盘才知道
 /// 是不是目录。是不是目录决定了平台层要不要展开子树（见 usn.rs 的

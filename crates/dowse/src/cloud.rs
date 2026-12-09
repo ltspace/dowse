@@ -1,0 +1,205 @@
+//! 云盘占位文件状态判定（Issue #81）：在遍历、增量监听、文本抽取和 OCR 打开文件前，
+//! 仅通过 Win32 文件属性位判断目标是否属于"尚未下载到本地的云端占位文件/目录"，
+//! 绝不打开文件句柄、绝不跟随重解析点，避免触发 OneDrive / iCloud / 群晖 NAS Drive 等
+//! 云盘客户端批量弹窗下载文件。
+//!
+//! 非 Windows 平台没有 Windows Cloud Files API 属性概念，全部走无副作用的桩实现
+//! （判定为非云盘占位文件、用 `symlink_metadata` 不跟随符号链接），确保跨平台检查通过。
+
+use std::path::Path;
+
+use crate::rules::IndexRules;
+
+/// Win32 `FILE_ATTRIBUTE_OFFLINE`：文件数据当前不在本地（脱机/归档/老式网盘占位）。
+pub(crate) const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+/// Win32 `FILE_ATTRIBUTE_RECALL_ON_OPEN`：文件或目录本地无物理实体，连打开/枚举都会触发下载。
+pub(crate) const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+/// Win32 `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`：现代 CFAPI（OneDrive / iCloud / 群晖 Drive）
+/// 脱水占位文件，元数据在本地，读取内容即触发云盘自动下载。
+pub(crate) const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+/// 只要命中这三位中的任意一位，就说明条目内容不在本地、打开或读取会触发云端下载。
+///
+/// 刻意**不**把 `FILE_ATTRIBUTE_REPARSE_POINT`（0x400）或 `FILE_ATTRIBUTE_UNPINNED`（0x10_0000）
+/// 单独视为云端占位：
+/// - 已经下载到本地的 OneDrive/iCloud/群晖文件仍带 `REPARSE_POINT`，但不会带上面三个脱机/召回位；
+/// - `UNPINNED` 仅表示"允许云盘将来释放空间"，只要当前仍在本地缓存、未置召回位，即可安全索引；
+///   一旦云盘实际释放空间脱水，系统会自动置上 `RECALL_ON_DATA_ACCESS`，立刻会被此掩码拦住。
+const CLOUD_PLACEHOLDER_ATTR_MASK: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// 纯函数：给定 Win32 `FileAttributes` 位掩码，判断是否属于尚未下载到本地的云端占位项。
+pub(crate) const fn is_cloud_placeholder_attrs(attrs: u32) -> bool {
+    (attrs & CLOUD_PLACEHOLDER_ATTR_MASK) != 0
+}
+
+/// 读取路径的 Win32 文件属性位（纯元数据查询，不打开句柄、不跟随重解析点、不触发云盘下载）。
+///
+/// 为什么不走 `std::fs::metadata`：Rust 标准库在 Windows 上见到 `FILE_ATTRIBUTE_REPARSE_POINT`
+/// （所有 CFAPI 云盘占位项都带这一位）时会回退调 `CreateFileW` 跟随重解析点，对
+/// `RECALL_ON_OPEN` 目录/文件可能直接触发云盘下载。直接用 `GetFileAttributesW` 彻底规避。
+#[cfg(windows)]
+pub(crate) fn win32_file_attributes(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        None
+    } else {
+        Some(attrs)
+    }
+}
+
+/// 判断给定磁盘路径当前是否为未下载到本地的云端占位文件/目录（不触发下载）。
+#[cfg(windows)]
+pub(crate) fn is_cloud_placeholder_path(path: &Path) -> bool {
+    win32_file_attributes(path).is_some_and(is_cloud_placeholder_attrs)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_cloud_placeholder_path(_path: &Path) -> bool {
+    false
+}
+
+/// 根据生效规则判断是否应跳过该路径（仅在 `rules.skip_cloud_placeholders` 开启时查询属性）。
+pub(crate) fn should_skip_path(path: &Path, rules: &IndexRules) -> bool {
+    rules.skip_cloud_placeholders && is_cloud_placeholder_path(path)
+}
+
+/// walkdir 遍历条目专用：在 Windows 上优先读取 `DirEntry::metadata()` 缓存的 `WIN32_FIND_DATA`
+/// 属性位（零额外系统调用、不打开文件、不跟随重解析点），拿不到时再回退 `GetFileAttributesW`。
+#[cfg(windows)]
+pub(crate) fn dir_entry_is_cloud_placeholder(entry: &walkdir::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    if let Ok(meta) = entry.metadata() {
+        return is_cloud_placeholder_attrs(meta.file_attributes());
+    }
+    is_cloud_placeholder_path(entry.path())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dir_entry_is_cloud_placeholder(_entry: &walkdir::DirEntry) -> bool {
+    false
+}
+
+/// 不跟随重解析点判断路径是否存在（替代会跟随重解析点的 `Path::exists()`）。
+#[cfg(windows)]
+pub(crate) fn path_exists_no_follow(path: &Path) -> bool {
+    win32_file_attributes(path).is_some()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn path_exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// 不跟随重解析点判断路径是否为目录（替代会跟随重解析点的 `Path::is_dir()`）。
+#[cfg(windows)]
+pub(crate) fn is_dir_no_follow(path: &Path) -> bool {
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    win32_file_attributes(path).is_some_and(|attrs| (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_dir_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_ATTRIBUTE_PINNED: u32 = 0x0008_0000;
+    const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
+
+    #[test]
+    fn placeholder_attr_mask_identifies_all_dehydrated_cloud_states() {
+        assert!(is_cloud_placeholder_attrs(FILE_ATTRIBUTE_OFFLINE));
+        assert!(is_cloud_placeholder_attrs(FILE_ATTRIBUTE_RECALL_ON_OPEN));
+        assert!(is_cloud_placeholder_attrs(
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        ));
+        // 典型 OneDrive / iCloud / 群晖 Drive 云端占位属性组合。
+        assert!(is_cloud_placeholder_attrs(
+            FILE_ATTRIBUTE_ARCHIVE
+                | FILE_ATTRIBUTE_REPARSE_POINT
+                | FILE_ATTRIBUTE_UNPINNED
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        ));
+        // 典型 iCloud / 群晖云端未展开目录属性组合。
+        assert!(is_cloud_placeholder_attrs(
+            0x10 | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        ));
+    }
+
+    #[test]
+    fn placeholder_attr_mask_allows_normal_and_locally_hydrated_cloud_files() {
+        // 普通本地文件。
+        assert!(!is_cloud_placeholder_attrs(FILE_ATTRIBUTE_ARCHIVE));
+        // 已下载到本地且"始终保留"的云盘文件（带 REPARSE_POINT + PINNED，无召回位）。
+        assert!(!is_cloud_placeholder_attrs(
+            FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_PINNED
+        ));
+        // 已在本地缓存但标记 UNPINNED 的云盘文件（尚未脱水，不含召回位）。
+        assert!(!is_cloud_placeholder_attrs(
+            FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_UNPINNED
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_attribute_on_real_file_and_dir_is_detected_without_opening() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE as WIN_OFFLINE, SetFileAttributesW,
+        };
+        use windows::core::HSTRING;
+
+        let dir = tempfile::tempdir().unwrap();
+        let local_file = dir.path().join("local.txt");
+        let cloud_file = dir.path().join("cloud.txt");
+        let cloud_dir = dir.path().join("cloud-folder");
+        std::fs::write(&local_file, "local").unwrap();
+        std::fs::write(&cloud_file, "cloud").unwrap();
+        std::fs::create_dir_all(&cloud_dir).unwrap();
+
+        unsafe {
+            SetFileAttributesW(&HSTRING::from(cloud_file.as_os_str()), WIN_OFFLINE).unwrap();
+            SetFileAttributesW(&HSTRING::from(cloud_dir.as_os_str()), WIN_OFFLINE).unwrap();
+        }
+
+        let skip_on = IndexRules::default();
+        let skip_off = IndexRules {
+            skip_cloud_placeholders: false,
+            ..IndexRules::default()
+        };
+
+        assert!(!should_skip_path(&local_file, &skip_on));
+        assert!(should_skip_path(&cloud_file, &skip_on));
+        assert!(should_skip_path(&cloud_dir, &skip_on));
+        assert!(is_dir_no_follow(&cloud_dir));
+        assert!(!is_dir_no_follow(&cloud_file));
+        assert!(path_exists_no_follow(&cloud_file));
+        assert!(!should_skip_path(&cloud_file, &skip_off));
+
+        // 模拟"用户把云盘文件下载到本地"（清除 OFFLINE 属性）：立刻恢复可索引。
+        unsafe {
+            SetFileAttributesW(
+                &HSTRING::from(cloud_file.as_os_str()),
+                FILE_ATTRIBUTE_NORMAL,
+            )
+            .unwrap();
+        }
+        assert!(!should_skip_path(&cloud_file, &skip_on));
+    }
+}

@@ -73,6 +73,7 @@
 //! ```
 #![warn(missing_docs)]
 
+mod cloud;
 mod cursor;
 mod events;
 mod ext_groups;
@@ -114,7 +115,7 @@ pub use roots::{
     AddRootStats, RemoveRootStats, add_root, add_root_with_progress, index_root_incremental,
     index_root_incremental_with_progress, rebuild_root, rebuild_root_with_progress, remove_root,
 };
-pub use rules::{IndexRules, load_rules, save_rules};
+pub use rules::{IndexRules, load_rules, reload_active_rules, save_rules};
 pub use searcher::{
     IndexedContentChunk, PreviewHit, SearchHit, SearchPage, Searcher, SortMode, normalize_ranges,
 };

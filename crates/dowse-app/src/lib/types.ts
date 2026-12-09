@@ -49,6 +49,8 @@ export interface IndexRules {
 	extra_text_exts: string[];
 	/** 单文件体积上限（MB），超过则不抽取、跳过。 */
 	max_file_mb: number;
+	/** 是否跳过未下载到本地的云盘占位文件/目录（默认开启，防止触发云盘自动下载）。 */
+	skip_cloud_placeholders: boolean;
 }
 
 /** `dowse://rebuild-progress` 事件载荷——建索引期间每处理若干文件推一次。 */

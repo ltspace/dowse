@@ -129,6 +129,27 @@ impl FrnTable {
     pub fn iter(&self) -> impl Iterator<Item = (&u64, &FrnEntry)> {
         self.entries.iter()
     }
+
+    /// 检查 `frn` 自身或其在监听根之下的任一祖先 FRN 是否满足给定条件。
+    /// 给 MFT 枚举跳过"云端占位文件及云端占位目录整棵子树"用，纯内存查表、零系统调用。
+    #[cfg(any(windows, test))]
+    pub fn any_in_chain_matches(&self, frn: u64, pred: impl Fn(u64) -> bool) -> bool {
+        const MAX_DEPTH: usize = 512;
+        let mut current = frn;
+        for _ in 0..MAX_DEPTH {
+            if self.roots.contains_key(&current) {
+                return false;
+            }
+            if pred(current) {
+                return true;
+            }
+            let Some(entry) = self.entries.get(&current) else {
+                return false;
+            };
+            current = entry.parent_frn;
+        }
+        false
+    }
 }
 
 /// 从一个绝对路径的各层组件推导出"如果要把它挂进 FrnTable，各层叫什么"——
@@ -158,6 +179,32 @@ mod tests {
         let mut table = FrnTable::new();
         table.register_root(1, root_path());
         assert_eq!(table.reconstruct_path(1), Some(root_path()));
+    }
+
+    #[test]
+    fn any_in_chain_matches_detects_self_and_ancestors_without_matching_root() {
+        let mut table = FrnTable::new();
+        table.register_root(1, root_path());
+        table.upsert(
+            2,
+            FrnEntry {
+                parent_frn: 1,
+                name: "cloud_dir".into(),
+                is_dir: true,
+            },
+        );
+        table.upsert(
+            3,
+            FrnEntry {
+                parent_frn: 2,
+                name: "doc.md".into(),
+                is_dir: false,
+            },
+        );
+        assert!(table.any_in_chain_matches(3, |frn| frn == 2));
+        assert!(table.any_in_chain_matches(3, |frn| frn == 3));
+        assert!(!table.any_in_chain_matches(3, |frn| frn == 1));
+        assert!(!table.any_in_chain_matches(3, |frn| frn == 99));
     }
 
     #[test]

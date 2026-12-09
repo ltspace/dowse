@@ -293,15 +293,18 @@ pub fn set_rules(
     exclude_dirs: Vec<String>,
     extra_text_exts: Vec<String>,
     max_file_mb: u64,
+    skip_cloud_placeholders: Option<bool>,
 ) -> Result<dowse::IndexRules, String> {
     let dir = crate::config::index_dir().map_err(|e| e.to_string())?;
     let mut rules = dowse::IndexRules {
         exclude_dirs,
         extra_text_exts,
         max_file_mb: max_file_mb.max(1),
+        skip_cloud_placeholders: skip_cloud_placeholders.unwrap_or(true),
     };
     rules.normalize();
     dowse::save_rules(&dir, &rules).map_err(|e| e.to_string())?;
+    dowse::reload_active_rules(&dir);
     Ok(rules)
 }
 

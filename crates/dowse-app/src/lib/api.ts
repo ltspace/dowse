@@ -116,12 +116,14 @@ export function getRules(): Promise<IndexRules> {
 export function setRules(
 	excludeDirs: string[],
 	extraTextExts: string[],
-	maxFileMb: number
+	maxFileMb: number,
+	skipCloudPlaceholders: boolean
 ): Promise<IndexRules> {
 	return invoke('set_rules', {
 		excludeDirs,
 		extraTextExts,
-		maxFileMb
+		maxFileMb,
+		skipCloudPlaceholders
 	});
 }
 

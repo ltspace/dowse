@@ -97,6 +97,7 @@
 	let excludeDirsText = $state('');
 	let extraExtsText = $state('');
 	let maxFileMbText = $state('20');
+	let skipCloudPlaceholders = $state(true);
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -111,6 +112,7 @@
 		excludeDirsText = rules.exclude_dirs.join('\n');
 		extraExtsText = rules.extra_text_exts.join(', ');
 		maxFileMbText = String(rules.max_file_mb);
+		skipCloudPlaceholders = rules.skip_cloud_placeholders ?? true;
 	}
 
 	async function save(): Promise<boolean> {
@@ -120,7 +122,12 @@
 		try {
 			const raw = Number(maxFileMbText);
 			const mb = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
-			const rules = await api.setRules(splitList(excludeDirsText), splitList(extraExtsText), mb);
+			const rules = await api.setRules(
+				splitList(excludeDirsText),
+				splitList(extraExtsText),
+				mb,
+				skipCloudPlaceholders
+			);
 			applyRules(rules);
 			saved = true;
 			return true;
@@ -476,6 +483,22 @@
 				/>
 			</div>
 
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.rpSkipCloudLabel}</span>
+					{@render segmented(
+						ONOFF_OPTIONS,
+						skipCloudPlaceholders ? 'on' : 'off',
+						(v) => {
+							skipCloudPlaceholders = v === 'on';
+							saved = false;
+						},
+						loading
+					)}
+				</div>
+				<p class="field-hint">{t.rpSkipCloudHint}</p>
+			</div>
+
 			{#if loadError}
 				<p class="status error">{loadError}</p>
 			{/if}
@@ -528,6 +551,8 @@
 		flex-direction: column;
 		gap: 14px;
 		width: min(440px, calc(100% - 48px));
+		max-height: calc(100% - 36px);
+		overflow-y: auto;
 		padding: 18px 22px 20px;
 		text-align: left;
 		background: var(--panel-bg);

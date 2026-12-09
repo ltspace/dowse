@@ -87,6 +87,9 @@ enum RulesAction {
         /// 单文件体积上限（MB）
         #[arg(long = "max-file-mb")]
         max_file_mb: Option<u64>,
+        /// 是否跳过未下载到本地的云盘占位文件（true/false）
+        #[arg(long = "skip-cloud")]
+        skip_cloud: Option<bool>,
     },
 }
 
@@ -309,6 +312,7 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             exclude,
             add_ext,
             max_file_mb,
+            skip_cloud,
         } => {
             // 在现有规则的基础上改：只覆盖显式给出的项，未给出的保持原值。
             let mut rules = load_rules(&dir);
@@ -320,6 +324,9 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             }
             if let Some(max_file_mb) = max_file_mb {
                 rules.max_file_mb = max_file_mb;
+            }
+            if let Some(skip_cloud) = skip_cloud {
+                rules.skip_cloud_placeholders = skip_cloud;
             }
             // save_rules 内部会 normalize；这里也 normalize 一份用于即时回显，
             // 让打印出来的就是最终落盘的样子（去空白/去点/小写/去重）。
@@ -348,6 +355,14 @@ fn print_rules(rules: &IndexRules) {
     println!("  排除目录: {}", fmt_list(&rules.exclude_dirs));
     println!("  追加文本扩展名: {}", fmt_list(&rules.extra_text_exts));
     println!("  单文件体积上限: {} MB", rules.max_file_mb);
+    println!(
+        "  跳过云盘未下载文件: {}",
+        if rules.skip_cloud_placeholders {
+            "开启"
+        } else {
+            "关闭"
+        }
+    );
 }
 
 /// 把字节数格式化成人类可读的 B/KB/MB/GB（1024 进制）。

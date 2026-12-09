@@ -102,7 +102,7 @@ fn translate_event(event: &Event, tx: &Sender<WatchEvent>) {
 /// 的内核缓冲区，容量有限）来不及被消费而溢出丢事件。真正的展开挪到消费侧
 /// 线程（`IndexUpdater::apply` 处理 `PendingOp::UpsertTree` 时）去做。
 fn emit_upsert(path: &Path, tx: &Sender<WatchEvent>) {
-    if path.is_dir() {
+    if crate::cloud::is_dir_no_follow(path) {
         let _ = tx.send(WatchEvent::UpsertDir(path.to_path_buf()));
     } else {
         // 文件已不在（建了又秒删）也照发 Upsert：更新器会先删后发现无内容可加，
@@ -132,7 +132,7 @@ fn translate_rename(mode: RenameMode, paths: &[PathBuf], tx: &Sender<WatchEvent>
     match mode {
         RenameMode::Both if paths.len() == 2 => {
             let (from, to) = (&paths[0], &paths[1]);
-            if to.is_dir() {
+            if crate::cloud::is_dir_no_follow(to) {
                 // 目录改名：旧路径整棵前缀删，新路径下钻重新收录。
                 let _ = tx.send(WatchEvent::RemoveDir(from.to_path_buf()));
                 emit_upsert(to, tx);
@@ -171,7 +171,7 @@ fn translate_rename(mode: RenameMode, paths: &[PathBuf], tx: &Sender<WatchEvent>
 
 /// 分不清事件类型时的兜底：路径还在就当 upsert，没了就当删除（文件+子树都删）。
 fn emit_best_effort(path: &Path, tx: &Sender<WatchEvent>) {
-    if path.exists() {
+    if crate::cloud::path_exists_no_follow(path) {
         emit_upsert(path, tx);
     } else {
         // 一条 RemoveDir 覆盖文件+目录两种情形（见 emit_remove 的说明）。

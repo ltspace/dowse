@@ -49,6 +49,11 @@ pub struct IndexRules {
     /// 单文件体积上限（MB）。超过上限的文件不抽取、跳过。
     #[serde(default = "default_max_file_mb")]
     pub max_file_mb: u64,
+    /// 是否跳过尚未下载到本地的云盘占位文件/目录（OneDrive、iCloud、群晖 NAS Drive 等
+    /// 带 `OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS` 属性的占位项）。
+    /// 默认开启，避免建索引或后台监听时触发云盘自动批量下载（Issue #81）。
+    #[serde(default = "default_skip_cloud_placeholders")]
+    pub skip_cloud_placeholders: bool,
 }
 
 fn default_exclude_dirs() -> Vec<String> {
@@ -59,15 +64,19 @@ fn default_max_file_mb() -> u64 {
     DEFAULT_MAX_FILE_MB
 }
 
+fn default_skip_cloud_placeholders() -> bool {
+    true
+}
+
 impl Default for IndexRules {
-    /// 默认规则 = 抽出前的硬编码行为，逐字节一致：排除
-    /// node_modules/target/.git/.venv/__pycache__、不追加任何扩展名、单文件
-    /// 上限 20MB。
+    /// 默认规则：排除 node_modules/target/.git/.venv/__pycache__、不追加扩展名、
+    /// 单文件上限 20MB、跳过未下载的云端占位文件。
     fn default() -> Self {
         Self {
             exclude_dirs: default_exclude_dirs(),
             extra_text_exts: Vec::new(),
             max_file_mb: DEFAULT_MAX_FILE_MB,
+            skip_cloud_placeholders: default_skip_cloud_placeholders(),
         }
     }
 }
@@ -274,6 +283,15 @@ pub(crate) fn load_active_rules(index_dir: &Path) -> IndexRules {
     rules
 }
 
+/// 重新从索引目录加载 `rules.json` 并立即更新当前进程生效规则。
+///
+/// 给桌面端设置面板在 `save_rules` 之后调用，让常驻监听与后台 OCR 无需重启进程就能
+/// 立刻尊重新的过滤开关（例如刚开启的 `skip_cloud_placeholders`）；不直接放进
+/// `save_rules` 是为了避免并行单测在不同 tempdir 上写规则时污染进程级全局状态。
+pub fn reload_active_rules(index_dir: &Path) -> IndexRules {
+    load_active_rules(index_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +305,7 @@ mod tests {
         );
         assert!(rules.extra_text_exts.is_empty());
         assert_eq!(rules.max_file_mb, 20);
+        assert!(rules.skip_cloud_placeholders);
         // 逐字节等于抽出前 extract.rs 的 MAX_FILE_BYTES。
         assert_eq!(rules.max_file_bytes(), 20 * 1024 * 1024);
     }
@@ -306,6 +325,7 @@ mod tests {
             exclude_dirs: vec!["node_modules".into(), "dist".into()],
             extra_text_exts: vec!["rst".into(), "adoc".into()],
             max_file_mb: 64,
+            skip_cloud_placeholders: false,
         };
         save_rules(&index_dir, &rules).unwrap();
         assert_eq!(load_rules(&index_dir), rules);
@@ -316,7 +336,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let index_dir = dir.path().join("idx");
         std::fs::create_dir_all(&index_dir).unwrap();
-        // 只写了 max_file_mb，另两个字段缺失——应各自补默认值，而不是整份失败。
+        // 只写了 max_file_mb，另几个字段缺失——应各自补默认值，而不是整份失败。
         let path = rules_path(&index_dir);
         std::fs::write(&path, r#"{"max_file_mb": 7}"#).unwrap();
 
@@ -324,6 +344,10 @@ mod tests {
         assert_eq!(rules.max_file_mb, 7);
         assert_eq!(rules.exclude_dirs, default_exclude_dirs());
         assert!(rules.extra_text_exts.is_empty());
+        assert!(
+            rules.skip_cloud_placeholders,
+            "旧版 rules.json 缺省 skip_cloud_placeholders 时应默认开启保护"
+        );
     }
 
     #[test]
@@ -347,6 +371,7 @@ mod tests {
             ],
             extra_text_exts: vec![".RST".into(), "adoc".into(), "ADOC".into(), " ".into()],
             max_file_mb: 10,
+            skip_cloud_placeholders: true,
         };
         rules.normalize();
         assert_eq!(rules.exclude_dirs, vec!["node_modules", "dist"]);
@@ -359,6 +384,7 @@ mod tests {
             exclude_dirs: vec!["build".into()],
             extra_text_exts: vec![],
             max_file_mb: 20,
+            skip_cloud_placeholders: true,
         };
         assert!(rules.is_dir_excluded("build"));
         assert!(rules.is_dir_excluded(".git"), "点开头的隐藏目录始终排除");
@@ -373,6 +399,7 @@ mod tests {
             exclude_dirs: vec!["node_modules".into()],
             extra_text_exts: vec![],
             max_file_mb: 20,
+            skip_cloud_placeholders: true,
         };
         let root = Path::new("/proj");
         assert!(rules.path_under_excluded_dir(Path::new("/proj/node_modules/x/a.js"), root));

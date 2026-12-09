@@ -224,7 +224,12 @@ export function installMockRuntime(lang, mode) {
 				case 'get_config':
 					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang };
 				case 'get_rules':
-					return { exclude_dirs: ['node_modules', 'target', '.git'], extra_text_exts: ['rst', 'adoc'], max_file_mb: 20 };
+					return {
+						exclude_dirs: ['node_modules', 'target', '.git'],
+						extra_text_exts: ['rst', 'adoc'],
+						max_file_mb: 20,
+						skip_cloud_placeholders: true
+					};
 				case 'file_icon':
 					return null;
 				case 'search': {

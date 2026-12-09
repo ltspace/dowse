@@ -132,7 +132,9 @@ impl IndexUpdater {
                         );
                     }
                     PendingOp::UpsertTree => {
-                        if Self::event_path_is_excluded(&change.path, &roots, &rules, true) {
+                        if Self::event_path_is_excluded(&change.path, &roots, &rules, true)
+                            || crate::cloud::should_skip_path(&change.path, &rules)
+                        {
                             outcome.removed += this.delete_tree(&change.path)?;
                             outcome.skipped += 1;
                             continue;
@@ -212,7 +214,9 @@ impl IndexUpdater {
         rules: &crate::IndexRules,
         touched_image: &mut bool,
     ) -> Result<AddOutcome> {
-        if Self::event_path_is_excluded(path, roots, rules, false) {
+        if Self::event_path_is_excluded(path, roots, rules, false)
+            || crate::cloud::should_skip_path(path, rules)
+        {
             self.delete_exact(path);
             return Ok(AddOutcome::Skipped);
         }
@@ -539,6 +543,65 @@ mod tests {
 
         let searcher = crate::Searcher::open(index_dir.path())?;
         assert!(searcher.search("forbiddenmarker", 10)?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cloud_placeholder_dehydration_and_rehydration_sync_incrementally() -> Result<()> {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW,
+        };
+        use windows::core::HSTRING;
+
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let doc = root.path().join("synced.md");
+        std::fs::write(&doc, "cloud_live_sync_token")?;
+        rebuild_index(index_dir.path(), root.path())?;
+
+        // 初始为本地文件，应可搜到。
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.search("cloud_live_sync_token", 10)?.len(), 1);
+        }
+
+        // 模拟用户在云盘点击"释放空间"（文件被置为 OFFLINE 占位符）后收到监听事件：
+        // 不读取内容、并从索引里移除过期条目。
+        unsafe {
+            SetFileAttributesW(&HSTRING::from(doc.as_os_str()), FILE_ATTRIBUTE_OFFLINE)?;
+        }
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let outcome = updater.apply(&[PendingChange {
+            path: doc.clone(),
+            op: PendingOp::Upsert,
+        }])?;
+        assert_eq!(outcome.upserted, 0);
+        assert_eq!(outcome.skipped, 1);
+        drop(updater);
+
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert!(
+                searcher.search("cloud_live_sync_token", 10)?.is_empty(),
+                "释放空间变为云端占位后应从索引中移除，避免后续触发下载"
+            );
+        }
+
+        // 模拟用户把该文件重新下载到本地（清除 OFFLINE 属性）：监听事件自动补回索引。
+        unsafe {
+            SetFileAttributesW(&HSTRING::from(doc.as_os_str()), FILE_ATTRIBUTE_NORMAL)?;
+        }
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let outcome = updater.apply(&[PendingChange {
+            path: doc.clone(),
+            op: PendingOp::Upsert,
+        }])?;
+        assert_eq!(outcome.upserted, 1);
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("cloud_live_sync_token", 10)?.len(), 1);
         Ok(())
     }
 }

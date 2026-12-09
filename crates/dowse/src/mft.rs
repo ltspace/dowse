@@ -6,6 +6,7 @@
 //! 限定，这里不用重复标注）：调用方（indexer.rs 的 fast-path 分支）也是
 //! `#[cfg(windows)]` 限定的，不需要跨平台桩实现（对照 volume.rs 的说明）。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -20,7 +21,7 @@ use windows::core::PCWSTR;
 
 use crate::cursor::VolumeKey;
 use crate::frn_table::{FrnEntry, FrnTable};
-use crate::usn_translate::parse_usn_record_v2_bytes;
+use crate::usn_translate::{parse_usn_record_v2_bytes, parse_usn_record_v2_file_attributes};
 
 /// 一次 MFT 枚举的统计，给日志/性能预算验收用。
 pub(crate) struct MftEnumerationStats {
@@ -60,6 +61,18 @@ pub(crate) fn enumerate(
     volume: &VolumeKey,
     roots: &[PathBuf],
 ) -> Result<(FrnTable, Vec<PathBuf>, MftEnumerationStats)> {
+    enumerate_with_skip_cloud(
+        volume,
+        roots,
+        crate::rules::active_rules().skip_cloud_placeholders,
+    )
+}
+
+pub(crate) fn enumerate_with_skip_cloud(
+    volume: &VolumeKey,
+    roots: &[PathBuf],
+    skip_cloud: bool,
+) -> Result<(FrnTable, Vec<PathBuf>, MftEnumerationStats)> {
     let handle = crate::volume::open_volume_handle(volume)
         .map_err(|e| anyhow::anyhow!("打开卷句柄失败: {e}"))?;
     let _guard = VolumeHandleGuard(handle);
@@ -74,6 +87,10 @@ pub(crate) fn enumerate(
     let mut scanned = 0usize;
     let mut start_frn: u64 = 0;
     let mut buf = vec![0u8; ENUM_BUFFER_SIZE];
+    // 记录所有带云盘占位属性（OFFLINE / RECALL_ON_OPEN / RECALL_ON_DATA_ACCESS）的 FRN：
+    // FrnTable 仍保留它们（用户日后把云盘文件下载到本地时 USN 事件要靠它拼路径），
+    // 但返回给全量建索引的文件清单会在开启 `skip_cloud_placeholders` 时跳过它们及其子树。
+    let mut cloud_frns: HashSet<u64> = HashSet::new();
 
     loop {
         let input = MFT_ENUM_DATA_V0 {
@@ -116,7 +133,13 @@ pub(crate) fn enumerate(
             if record_length == 0 || offset + record_length > end {
                 break;
             }
-            if let Some(record) = parse_usn_record_v2_bytes(&buf[offset..offset + record_length]) {
+            let slice = &buf[offset..offset + record_length];
+            if let Some(record) = parse_usn_record_v2_bytes(slice) {
+                if parse_usn_record_v2_file_attributes(slice)
+                    .is_some_and(crate::cloud::is_cloud_placeholder_attrs)
+                {
+                    cloud_frns.insert(record.frn);
+                }
                 table.upsert(
                     record.frn,
                     FrnEntry {
@@ -137,6 +160,12 @@ pub(crate) fn enumerate(
     let mut files = Vec::with_capacity(matched);
     for (frn, entry) in table.iter() {
         if entry.is_dir {
+            continue;
+        }
+        if skip_cloud
+            && !cloud_frns.is_empty()
+            && table.any_in_chain_matches(*frn, |id| cloud_frns.contains(&id))
+        {
             continue;
         }
         if let Some(path) = table.reconstruct_path(*frn) {

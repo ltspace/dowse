@@ -100,13 +100,17 @@ pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
 /// 调用方只需要知道"这个文件没有文本"，跳过即可。
 ///
 /// 体积上限和追加文本扩展名取自进程级当前生效规则（见 `rules` 模块）。
+#[cfg(test)]
 pub fn extract_text(path: &Path) -> Option<String> {
     extract_text_with(path, &crate::rules::active_rules())
 }
 
-/// [`extract_text`] 的纯函数版：体积上限、追加扩展名都从显式规则读，不碰进程级
-/// 全局，便于单测。零参的 `extract_text` 只是用当前生效规则调它。
-fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
+/// 抽取文件可索引纯文本的纯函数版：体积上限、追加扩展名、云端占位过滤都从显式规则读，
+/// 不碰进程级全局，便于单测和并行重建。
+pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
+    if crate::cloud::should_skip_path(path, rules) {
+        return None;
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
 
     let meta = fs::metadata(path).ok()?;

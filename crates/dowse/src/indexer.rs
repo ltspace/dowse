@@ -13,7 +13,7 @@ use tantivy::{Index, IndexWriter, doc};
 use walkdir::WalkDir;
 
 use crate::cursor::{UsnCursor, VolumeKey};
-use crate::extract::{extract_text, is_extractable};
+use crate::extract::{extract_text_with, is_extractable_with};
 use crate::meta::{IndexMeta, SCHEMA_VERSION, save_meta};
 use crate::ocr;
 use crate::ocr_queue::OcrQueue;
@@ -114,7 +114,12 @@ pub(crate) fn walk_index_files_with(
     WalkDir::new(root)
         .into_iter()
         .filter_entry(move |e| {
-            // 根目录是显式指定的扫描起点，跳过规则不适用于它——否则 filter_entry
+            // 云盘占位目录/文件（OneDrive / iCloud / 群晖 Drive 未下载到本地的占位项）
+            // 在进入目录或交出文件路径前就剪掉，绝不触发云盘自动下载（Issue #81）。
+            if rules.skip_cloud_placeholders && crate::cloud::dir_entry_is_cloud_placeholder(e) {
+                return false;
+            }
+            // 根目录是显式指定的扫描起点，目录名排除规则不适用于它——否则 filter_entry
             // 会让 walkdir 连根都不下钻，整棵树静默扫出 0 个文件。
             if e.depth() == 0 {
                 return true;
@@ -140,18 +145,29 @@ pub(crate) fn walk_index_files_with(
 pub(crate) fn collect_index_files(
     target_dir: &Path,
 ) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
+    collect_index_files_with(target_dir, crate::rules::active_rules())
+}
+
+fn collect_index_files_with(
+    target_dir: &Path,
+    rules: std::sync::Arc<crate::rules::IndexRules>,
+) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
     if let RootCapability::Fast { volume } = volume::probe_root_capability(target_dir)
-        && let Some(result) = collect_via_mft(&volume, target_dir)
+        && let Some(result) = collect_via_mft(&volume, target_dir, &rules)
     {
         return result;
     }
-    (walk_index_files(target_dir).collect(), HashMap::new())
+    (
+        walk_index_files_with(target_dir, rules).collect(),
+        HashMap::new(),
+    )
 }
 
 #[cfg(windows)]
 fn collect_via_mft(
     volume: &VolumeKey,
     target_dir: &Path,
+    rules: &crate::rules::IndexRules,
 ) -> Option<(Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>)> {
     // 先拍游标快照、再枚举——顺序很关键：枚举期间如果有并发改动写进了
     // USN Journal，只要它们的 usn >= 这个快照的 next_usn，后续补账/live
@@ -163,14 +179,17 @@ fn collect_via_mft(
             return None;
         }
     };
-    let (_table, files, stats) =
-        match crate::mft::enumerate(volume, std::slice::from_ref(&target_dir.to_path_buf())) {
-            Ok(result) => result,
-            Err(err) => {
-                eprintln!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err}");
-                return None;
-            }
-        };
+    let (_table, files, stats) = match crate::mft::enumerate_with_skip_cloud(
+        volume,
+        std::slice::from_ref(&target_dir.to_path_buf()),
+        rules.skip_cloud_placeholders,
+    ) {
+        Ok(result) => result,
+        Err(err) => {
+            eprintln!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err}");
+            return None;
+        }
+    };
     eprintln!(
         "MFT 快速枚举（{volume}）：整卷扫到 {} 条记录，落在监听根内 {} 条",
         stats.scanned, stats.matched
@@ -178,7 +197,6 @@ fn collect_via_mft(
     // MFT 枚举本身不像 walkdir 那样能按目录下钻剪枝，只能拿到重建好的完整路径
     // 再逐条筛掉穿过排除目录的文件，让快车道跟 `walk_index_files` 的排除口径
     // 一致（否则 node_modules/target 等会在快车道照进索引）。
-    let rules = crate::rules::active_rules();
     let files: Vec<PathBuf> = files
         .into_iter()
         .filter(|p| !rules.path_under_excluded_dir(p, target_dir))
@@ -192,6 +210,7 @@ fn collect_via_mft(
 fn collect_via_mft(
     _volume: &VolumeKey,
     _target_dir: &Path,
+    _rules: &crate::rules::IndexRules,
 ) -> Option<(Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>)> {
     None
 }
@@ -222,6 +241,20 @@ pub(crate) fn add_file_document(
     path: &Path,
     index_dir: &Path,
 ) -> Result<AddOutcome> {
+    let rules = crate::rules::active_rules();
+    add_file_document_with(writer, fields, path, index_dir, &rules)
+}
+
+fn add_file_document_with(
+    writer: &IndexWriter,
+    fields: &Fields,
+    path: &Path,
+    index_dir: &Path,
+    rules: &crate::rules::IndexRules,
+) -> Result<AddOutcome> {
+    if crate::cloud::should_skip_path(path, rules) {
+        return Ok(AddOutcome::Skipped);
+    }
     if ocr::is_image(path) {
         // 图片走 OCR，体积上限是另一套（ocr::MAX_IMAGE_BYTES），超限按普通跳过
         // 计，不并进文本抽取的"因体积超限跳过"统计。
@@ -232,13 +265,13 @@ pub(crate) fn add_file_document(
         });
     }
 
-    let Some(content) = extract_text(path) else {
+    let Some(content) = extract_text_with(path, rules) else {
         // 抽不出文本可能只是不支持的格式/损坏，也可能是本应可抽取但体积超限。
         // 只对"本应可抽取的类型"再查一次体积，把超限跳过跟其它跳过区分开——
         // 普通不可抽取类型（.exe 等）不做这次多余的 stat。
-        if is_extractable(path)
+        if is_extractable_with(path, rules)
             && let Some((_, size)) = file_stat(path)
-            && size > crate::rules::active_rules().max_file_bytes()
+            && size > rules.max_file_bytes()
         {
             return Ok(AddOutcome::SkippedOversize);
         }
@@ -462,14 +495,20 @@ pub fn rebuild_index_with_progress(
     // 开工前把这个索引目录旁的规则加载为进程级当前生效规则：底层的
     // walk_index_files/is_extractable/extract_text 都读全局，加载一次让本次
     // 重建整体尊重 rules.json（无规则文件时加载到的就是默认值，行为不变）。
-    crate::rules::load_active_rules(index_dir);
+    let rules = std::sync::Arc::new(crate::rules::load_active_rules(index_dir));
 
     let start = Instant::now();
     let mut delay = REBUILD_RETRY_BASE_DELAY;
 
     for attempt in 1..=REBUILD_RETRIES {
         let writer_threads = writer_threads_for_attempt(attempt);
-        match rebuild_index_attempt(index_dir, target_dir, writer_threads, &mut on_progress) {
+        match rebuild_index_attempt(
+            index_dir,
+            target_dir,
+            writer_threads,
+            &rules,
+            &mut on_progress,
+        ) {
             Ok((indexed, skipped, skipped_oversize, usn_cursors)) => {
                 return finish_rebuild(
                     index_dir,
@@ -502,6 +541,7 @@ fn rebuild_index_attempt(
     index_dir: &Path,
     target_dir: &Path,
     writer_threads: usize,
+    rules: &std::sync::Arc<crate::rules::IndexRules>,
     on_progress: &mut impl FnMut(IndexProgress),
 ) -> Result<(usize, usize, usize, HashMap<VolumeKey, UsnCursor>)> {
     if index_dir.exists() {
@@ -533,10 +573,10 @@ fn rebuild_index_attempt(
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
     // 两条路径产出的文件清单语义一致——下面的收录循环完全不用关心是哪条路径
     // 来的，这正是"上层感知不到差别"要的效果。
-    let (files, usn_cursors) = collect_index_files(target_dir);
+    let (files, usn_cursors) = collect_index_files_with(target_dir, rules.clone());
 
     for path in files {
-        match add_file_document(&writer, &fields, &path, index_dir)? {
+        match add_file_document_with(&writer, &fields, &path, index_dir, rules)? {
             AddOutcome::Indexed => indexed += 1,
             // 超限跳过既计入总跳过数，也单独累加一份明细。
             AddOutcome::Skipped => skipped += 1,
@@ -756,12 +796,80 @@ mod tests {
             exclude_dirs: vec!["build".into()],
             extra_text_exts: vec![],
             max_file_mb: 20,
+            skip_cloud_placeholders: true,
         });
         let mut files: Vec<String> = walk_index_files_with(root.path(), rules)
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         files.sort();
         assert_eq!(files, vec!["keep.txt", "kept.txt"]);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn walk_and_rebuild_skip_offline_cloud_placeholders_when_enabled() -> Result<()> {
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+        use windows::core::HSTRING;
+
+        let root = tempfile::Builder::new().prefix("dowse-cloud-").tempdir()?;
+        let index_dir = tempfile::tempdir()?;
+        let local_doc = root.path().join("local.md");
+        let cloud_doc = root.path().join("cloud_only.md");
+        let cloud_dir = root.path().join("cloud_dir");
+        let nested_in_cloud = cloud_dir.join("nested.md");
+        std::fs::create_dir_all(&cloud_dir)?;
+        std::fs::write(&local_doc, "local_only_token_alpha")?;
+        std::fs::write(&cloud_doc, "cloud_only_token_beta")?;
+        std::fs::write(&nested_in_cloud, "cloud_nested_token_gamma")?;
+
+        unsafe {
+            SetFileAttributesW(
+                &HSTRING::from(cloud_doc.as_os_str()),
+                FILE_ATTRIBUTE_OFFLINE,
+            )?;
+            SetFileAttributesW(
+                &HSTRING::from(cloud_dir.as_os_str()),
+                FILE_ATTRIBUTE_OFFLINE,
+            )?;
+        }
+
+        let skip_on = std::sync::Arc::new(crate::rules::IndexRules::default());
+        let walked_on: Vec<String> = walk_index_files_with(root.path(), skip_on)
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(walked_on, vec!["local.md"]);
+
+        let skip_off = std::sync::Arc::new(crate::rules::IndexRules {
+            skip_cloud_placeholders: false,
+            ..crate::rules::IndexRules::default()
+        });
+        let mut walked_off: Vec<String> = walk_index_files_with(root.path(), skip_off)
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        walked_off.sort();
+        assert_eq!(walked_off, vec!["cloud_only.md", "local.md", "nested.md"]);
+
+        let stats = rebuild_index(index_dir.path(), root.path())?;
+        assert_eq!(stats.indexed, 1);
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("local_only_token_alpha", 10)?.len(), 1);
+        assert_eq!(searcher.search("cloud_only_token_beta", 10)?.len(), 0);
+        assert_eq!(searcher.search("cloud_nested_token_gamma", 10)?.len(), 0);
+
+        crate::rules::save_rules(
+            index_dir.path(),
+            &crate::rules::IndexRules {
+                skip_cloud_placeholders: false,
+                ..crate::rules::IndexRules::default()
+            },
+        )?;
+        drop(searcher);
+        let stats_all = rebuild_index(index_dir.path(), root.path())?;
+        assert_eq!(stats_all.indexed, 3);
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("cloud_only_token_beta", 10)?.len(), 1);
+        assert_eq!(searcher.search("cloud_nested_token_gamma", 10)?.len(), 1);
         Ok(())
     }
 

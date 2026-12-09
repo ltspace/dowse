@@ -227,7 +227,7 @@ impl OcrQueue {
         let mut state = self.state.lock().expect("ocr queue mutex poisoned");
         let keep = |key: &String| -> bool {
             let path = Path::new(key);
-            roots.iter().any(|r| path.starts_with(r)) && path.exists()
+            roots.iter().any(|r| path.starts_with(r)) && crate::cloud::path_exists_no_follow(path)
         };
         state.pending.retain(|key, _| keep(key));
         state.processed.retain(|key, _| keep(key));
@@ -256,7 +256,10 @@ fn migrate_legacy_state(state: &mut QueueState) {
             entry.outcome = OcrOutcome::Ok;
             true
         } else {
-            if Path::new(key).exists() {
+            let path = Path::new(key);
+            if crate::cloud::path_exists_no_follow(path)
+                && !crate::cloud::is_cloud_placeholder_path(path)
+            {
                 requeue.push((
                     key.clone(),
                     Stat {

@@ -153,6 +153,8 @@ interface Strings {
 	rpExtraExtsLabel: string;
 	rpExtraExtsHint: string;
 	rpMaxFileMbLabel: string;
+	rpSkipCloudLabel: string;
+	rpSkipCloudHint: string;
 	rpSave: string;
 	rpSaving: string;
 	rpSaved: string;
@@ -276,6 +278,8 @@ const zh: Strings = {
 	rpExtraExtsLabel: '追加文本扩展名',
 	rpExtraExtsHint: '不含点，逗号分隔（如 rst, adoc）。在内建白名单之外追加，不是覆盖。',
 	rpMaxFileMbLabel: '单文件体积上限（MB）',
+	rpSkipCloudLabel: '跳过云盘未下载文件',
+	rpSkipCloudHint: '跳过 OneDrive、iCloud、群晖 NAS 等云端占位文件，避免建索引或监听时触发自动下载。',
 	rpSave: '保存',
 	rpSaving: '保存中…',
 	rpSaved: '已保存，重建索引后完全生效。',
@@ -400,6 +404,8 @@ const en: Strings = {
 	rpExtraExtsLabel: 'Extra text extensions',
 	rpExtraExtsHint: 'No leading dot, comma-separated (e.g. rst, adoc). Adds to the built-in list, does not replace it.',
 	rpMaxFileMbLabel: 'Max file size (MB)',
+	rpSkipCloudLabel: 'Skip cloud-only files',
+	rpSkipCloudHint: 'Skip online-only placeholders from OneDrive, iCloud, or Synology Drive so indexing does not trigger downloads.',
 	rpSave: 'Save',
 	rpSaving: 'Saving…',
 	rpSaved: 'Saved. Rebuild the index for this to fully take effect.',

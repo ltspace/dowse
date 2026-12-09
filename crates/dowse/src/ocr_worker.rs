@@ -145,34 +145,48 @@ fn worker_loop(
 
     let mut batch: Vec<(PathBuf, i64, u64, String)> = Vec::with_capacity(OCR_BATCH_MAX);
     let mut batch_started: Option<Instant> = None;
-    let mut failed_since_save: usize = 0;
+    let mut dirty_queue_since_save: usize = 0;
 
     loop {
         match queue.pop_pending() {
             Some((path, mtime, size)) => {
-                // 识别过程本身不持有 updater 的锁——这是"低优先级、不阻塞搜索"的
-                // 关键：慢的是这一步（百毫秒级），写回索引只是攒批之后偶尔一次的
-                // delete+add+commit。
-                match ocr::recognize(&engine, &path) {
-                    Ok(raw) => {
-                        let content = ocr::dual_form_content(&raw);
-                        if batch_started.is_none() {
-                            batch_started = Some(Instant::now());
-                        }
-                        batch.push((path, mtime, size, content));
+                // 图片入队后、真正识别前若已被云盘释放空间脱水为云端占位文件，直接跳过，
+                // 绝不打开文件触发自动下载（Issue #81）。
+                if crate::cloud::should_skip_path(&path, &crate::rules::active_rules()) {
+                    eprintln!(
+                        "跳过云端占位图片（未下载到本地，不触发自动下载）: {}",
+                        path.display()
+                    );
+                    dirty_queue_since_save += 1;
+                    if batch_started.is_none() {
+                        batch_started = Some(Instant::now());
                     }
-                    Err(err) => {
-                        eprintln!(
-                            "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err}",
-                            path.display()
-                        );
-                        queue.mark_failed(path, mtime, size);
-                        counters.failed.fetch_add(1, Ordering::Relaxed);
-                        failed_since_save += 1;
-                        if batch_started.is_none() {
-                            batch_started = Some(Instant::now());
+                    on_progress(queue.pending_len());
+                } else {
+                    // 识别过程本身不持有 updater 的锁——这是"低优先级、不阻塞搜索"的
+                    // 关键：慢的是这一步（百毫秒级），写回索引只是攒批之后偶尔一次的
+                    // delete+add+commit。
+                    match ocr::recognize(&engine, &path) {
+                        Ok(raw) => {
+                            let content = ocr::dual_form_content(&raw);
+                            if batch_started.is_none() {
+                                batch_started = Some(Instant::now());
+                            }
+                            batch.push((path, mtime, size, content));
                         }
-                        on_progress(queue.pending_len());
+                        Err(err) => {
+                            eprintln!(
+                                "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err}",
+                                path.display()
+                            );
+                            queue.mark_failed(path, mtime, size);
+                            counters.failed.fetch_add(1, Ordering::Relaxed);
+                            dirty_queue_since_save += 1;
+                            if batch_started.is_none() {
+                                batch_started = Some(Instant::now());
+                            }
+                            on_progress(queue.pending_len());
+                        }
                     }
                 }
 
@@ -181,15 +195,15 @@ fn worker_loop(
                     .unwrap_or(false);
                 if batch.len() >= OCR_BATCH_MAX || (window_elapsed && !batch.is_empty()) {
                     flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
-                    failed_since_save = 0;
+                    dirty_queue_since_save = 0;
                     batch_started = None;
-                } else if failed_since_save >= OCR_BATCH_MAX
-                    || (window_elapsed && failed_since_save > 0)
+                } else if dirty_queue_since_save >= OCR_BATCH_MAX
+                    || (window_elapsed && dirty_queue_since_save > 0)
                 {
                     if let Err(err) = queue.save() {
                         eprintln!("OCR 队列进度落盘失败: {err}");
                     }
-                    failed_since_save = 0;
+                    dirty_queue_since_save = 0;
                     batch_started = None;
                 }
             }
@@ -198,13 +212,13 @@ fn worker_loop(
                 // 在内存里干等（可能一等就是很久，取决于下一张图片什么时候被发现入队）。
                 if !batch.is_empty() {
                     flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
-                    failed_since_save = 0;
+                    dirty_queue_since_save = 0;
                     batch_started = None;
-                } else if failed_since_save > 0 {
+                } else if dirty_queue_since_save > 0 {
                     if let Err(err) = queue.save() {
                         eprintln!("OCR 队列进度落盘失败: {err}");
                     }
-                    failed_since_save = 0;
+                    dirty_queue_since_save = 0;
                     batch_started = None;
                 }
                 if stop.load(Ordering::Relaxed) {
@@ -219,7 +233,7 @@ fn worker_loop(
             // 停止前把手头还没提交的结果和失败记录落盘，不要留着半批白白丢掉成果。
             if !batch.is_empty() {
                 flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
-            } else if failed_since_save > 0
+            } else if dirty_queue_since_save > 0
                 && let Err(err) = queue.save()
             {
                 eprintln!("OCR 队列进度落盘失败: {err}");
