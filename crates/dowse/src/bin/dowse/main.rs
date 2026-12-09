@@ -136,13 +136,7 @@ fn main() -> Result<()> {
             // 命令，用户期望它退出时索引就是完整状态，而不是留一堆图片"回头再说"
             // （常驻的托盘程序不需要这一步，图片交给后台 worker 池慢慢消化）。
             let ocr_stats = drain_ocr_queue(&index_dir()?, DEFAULT_WORKERS)?;
-            if !ocr_stats.available {
-                println!(
-                    "未检测到可用的 OCR 语言包，跳过图片文字识别（截图/图片文字不会被索引）。"
-                );
-            } else if ocr_stats.processed > 0 {
-                println!("OCR 完成: 识别 {} 张图片", ocr_stats.processed);
-            }
+            print_ocr_stats(ocr_stats);
         }
         Command::Search {
             query,
@@ -232,12 +226,21 @@ fn add_root_cmd(dir: PathBuf) -> Result<()> {
     // 跟 `dowse index` 一样，把新根名下图片的 OCR 同步跑完，让命令退出时索引就是
     // 完整状态（常驻托盘程序才把图片交给后台 worker 池慢慢消化）。
     let ocr_stats = drain_ocr_queue(&index, DEFAULT_WORKERS)?;
+    print_ocr_stats(ocr_stats);
+    Ok(())
+}
+
+fn print_ocr_stats(ocr_stats: dowse::OcrDrainStats) {
     if !ocr_stats.available {
         println!("未检测到可用的 OCR 语言包，跳过图片文字识别（截图/图片文字不会被索引）。");
+    } else if ocr_stats.failed > 0 {
+        println!(
+            "OCR 完成: 识别 {} 张图片，{} 张失败",
+            ocr_stats.processed, ocr_stats.failed
+        );
     } else if ocr_stats.processed > 0 {
         println!("OCR 完成: 识别 {} 张图片", ocr_stats.processed);
     }
-    Ok(())
 }
 
 /// `dowse mcp`：只读 MCP server 是这个二进制里唯一需要异步运行时的子命令，

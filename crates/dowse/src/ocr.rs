@@ -72,21 +72,21 @@ pub(crate) fn dual_form_content(raw: &str) -> String {
 
 #[cfg(windows)]
 mod engine_impl {
-    use std::path::{Path, PathBuf};
+    use std::io::Read;
+    use std::path::Path;
 
+    use anyhow::Context;
     use windows::Graphics::Imaging::{BitmapDecoder, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
-    use windows::Storage::{FileAccessMode, StorageFile};
-    use windows::core::{HSTRING, RuntimeType};
-    use windows_future::IAsyncOperation;
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
-    /// 用 pollster 驱动 WinRT 的 IAsyncOperation，不用 spike 里验证过的 busy-poll。
-    /// windows-future 0.3 给 IAsyncOperation<T> 实现了可以直接喂给 pollster::block_on
-    /// 的 Future——已经在独立 spike 里验证过这个调用链能跑通并识别出正确文字。
-    fn block_on<T: RuntimeType + 'static>(
-        op: windows::core::Result<IAsyncOperation<T>>,
-    ) -> windows::core::Result<T> {
-        pollster::block_on(op?)
+    /// 用 pollster 驱动 WinRT 异步操作（`IAsyncOperation<T>`、`DataWriterStoreOperation` 等）。
+    /// `windows-future` 0.3 为这些异步句柄实现了 `IntoFuture`，可以直接喂给 `pollster::block_on`。
+    fn block_on<Op, T>(op: windows::core::Result<Op>) -> windows::core::Result<T>
+    where
+        Op: std::future::IntoFuture<Output = windows::core::Result<T>>,
+    {
+        pollster::block_on(op?.into_future())
     }
 
     /// 探测系统是否有任何可用的 OCR 语言包。管线启动前调一次；没有就整体停用，
@@ -107,32 +107,55 @@ mod engine_impl {
             .map_err(|e| anyhow::anyhow!("创建 OCR 引擎失败（可能没有任何语言包）: {e}"))
     }
 
-    /// `StorageFile::GetFileFromPathAsync` 不认 `\\?\` 扩展长度前缀路径——
-    /// `Path::canonicalize()` 在 Windows 上产出的正是这种前缀路径（dowse 命令行
-    /// 的 `Command::Index` 就这么调），传给它会报"指定的路径过长"，其实不是真的
-    /// 路径太长，是 WinRT 的路径解析根本不接受这种 Win32 扩展前缀语法。真机验证
-    /// 时用 `dowse index` 建索引直接踩中了这个坑（三张图全部识别失败），这里剥掉
-    /// 前缀、退回普通 Win32 路径语法再喂给它。
+    /// 用标准 Win32 文件 I/O 读取图片字节（上限 `MAX_IMAGE_BYTES`），避开
+    /// `StorageFile::GetFileFromPathAsync` 的两个限制：
+    /// 1. `StorageFile` 拒绝带 `FILE_ATTRIBUTE_HIDDEN` / `SYSTEM` 属性的图片
+    ///    （`0x80070005 / UNABLE_TO_MASK_PATH`，Issue #72）；
+    /// 2. `StorageFile` 不认 `\\?\` 扩展长度路径前缀。
     ///
-    /// 剥前缀的规则跟 `lib.rs::display_path` 完全一样（那边是给展示层用），
-    /// 这里直接委托过去，不重复一份同样的字符串处理逻辑。
-    fn strip_extended_prefix(path: &Path) -> PathBuf {
-        PathBuf::from(crate::display_path(&path.to_string_lossy()))
+    /// 读完即关闭文件句柄，解码和 OCR 期间不占用原图文件锁。
+    fn read_image_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("打开图片失败 {}", path.display()))?;
+        let len = file
+            .metadata()
+            .with_context(|| format!("读取图片元数据失败 {}", path.display()))?
+            .len();
+        if len > super::MAX_IMAGE_BYTES {
+            anyhow::bail!("图片体积超过上限 {} ({len} bytes)", path.display());
+        }
+        let mut buf = Vec::with_capacity(len as usize);
+        file.take(super::MAX_IMAGE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .with_context(|| format!("读取图片字节失败 {}", path.display()))?;
+        if buf.len() as u64 > super::MAX_IMAGE_BYTES {
+            anyhow::bail!("图片体积超过上限 {}", path.display());
+        }
+        Ok(buf)
     }
 
-    fn load_software_bitmap(path: &Path) -> windows::core::Result<SoftwareBitmap> {
-        let normalized = strip_extended_prefix(path);
-        let hpath = HSTRING::from(normalized.as_os_str());
-        let file = block_on(StorageFile::GetFileFromPathAsync(&hpath))?;
-        let stream = block_on(file.OpenAsync(FileAccessMode::Read))?;
+    fn decode_software_bitmap(bytes: &[u8]) -> windows::core::Result<SoftwareBitmap> {
+        let stream = InMemoryRandomAccessStream::new()?;
+        let writer = DataWriter::CreateDataWriter(&stream)?;
+        writer.WriteBytes(bytes)?;
+        let _ = block_on(writer.StoreAsync())?;
+        let _ = block_on(writer.FlushAsync())?;
+        // DetachStream 防止 DataWriter drop 时把底层 InMemoryRandomAccessStream 一并关掉。
+        let _ = writer.DetachStream()?;
+        stream.Seek(0)?;
         let decoder = block_on(BitmapDecoder::CreateAsync(&stream))?;
         block_on(decoder.GetSoftwareBitmapAsync())
     }
 
+    fn load_software_bitmap(path: &Path) -> anyhow::Result<SoftwareBitmap> {
+        let bytes = read_image_bytes(path)?;
+        decode_software_bitmap(&bytes)
+            .map_err(|e| anyhow::anyhow!("加载图片失败 {}: {e}", path.display()))
+    }
+
     /// 对一张图片跑 OCR，返回原始识别文本（未清洗，调用方自己过 dual_form_content）。
     pub fn recognize(engine: &Engine, path: &Path) -> anyhow::Result<String> {
-        let bitmap = load_software_bitmap(path)
-            .map_err(|e| anyhow::anyhow!("加载图片失败 {}: {e}", path.display()))?;
+        let bitmap = load_software_bitmap(path)?;
         let result = block_on(engine.0.RecognizeAsync(&bitmap))
             .map_err(|e| anyhow::anyhow!("OCR 识别失败 {}: {e}", path.display()))?;
         Ok(result.Text()?.to_string())
@@ -141,29 +164,32 @@ mod engine_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+        use windows::core::HSTRING;
 
         #[test]
-        fn strip_extended_prefix_removes_drive_prefix() {
-            assert_eq!(
-                strip_extended_prefix(Path::new(r"\\?\C:\a\b.png")),
-                PathBuf::from(r"C:\a\b.png")
-            );
-        }
+        fn read_image_bytes_reads_hidden_file_in_hidden_directory() {
+            let root = tempfile::tempdir().unwrap();
+            let hidden_dir = root.path().join("hidden-folder");
+            std::fs::create_dir_all(&hidden_dir).unwrap();
+            let file = hidden_dir.join("hidden-shot.png");
+            let payload = b"not-a-real-png-but-readable";
+            std::fs::write(&file, payload).unwrap();
 
-        #[test]
-        fn strip_extended_prefix_converts_unc_form() {
-            assert_eq!(
-                strip_extended_prefix(Path::new(r"\\?\UNC\server\share\a.png")),
-                PathBuf::from(r"\\server\share\a.png")
-            );
-        }
+            unsafe {
+                SetFileAttributesW(
+                    &HSTRING::from(hidden_dir.as_os_str()),
+                    FILE_ATTRIBUTE_HIDDEN,
+                )
+                .unwrap();
+                SetFileAttributesW(&HSTRING::from(file.as_os_str()), FILE_ATTRIBUTE_HIDDEN)
+                    .unwrap();
+            }
 
-        #[test]
-        fn strip_extended_prefix_leaves_normal_paths_untouched() {
-            assert_eq!(
-                strip_extended_prefix(Path::new(r"C:\a\b.png")),
-                PathBuf::from(r"C:\a\b.png")
-            );
+            assert_eq!(read_image_bytes(&file).unwrap(), payload);
+            // 也验证 canonicalize 产出的 \\?\ 扩展长度路径可以直接读。
+            let canonical = file.canonicalize().unwrap();
+            assert_eq!(read_image_bytes(&canonical).unwrap(), payload);
         }
     }
 }

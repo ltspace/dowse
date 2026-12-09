@@ -250,3 +250,227 @@ fn ocr_restart_recognized_sentinels_are_searchable() -> Result<()> {
     common::close_tempdir_retrying(target_dir);
     Ok(())
 }
+
+/// Issue #72 回归：隐藏目录 + 带 Windows `FILE_ATTRIBUTE_HIDDEN` 属性的图片必须能完成 OCR，
+/// 且识别出的正文可搜（旧版 `StorageFile::GetFileFromPathAsync` 会报 0x80070005）。
+#[cfg(windows)]
+#[test]
+fn hidden_image_in_hidden_folder_is_ocr_indexed() -> Result<()> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+    use windows::core::HSTRING;
+
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!("跳过 hidden_image_in_hidden_folder_is_ocr_indexed：本机没有可用的 OCR 语言包");
+        return Ok(());
+    }
+
+    let index_dir = tempfile::tempdir()?;
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-ocr-hidden-")
+        .tempdir()?;
+    let hidden_dir = target_dir.path().join("hidden-folder");
+    std::fs::create_dir_all(&hidden_dir)?;
+    let img_path = hidden_dir.join("hidden-shot.png");
+    generate_test_image(&img_path, SENTINEL)?;
+
+    unsafe {
+        SetFileAttributesW(
+            &HSTRING::from(hidden_dir.as_os_str()),
+            FILE_ATTRIBUTE_HIDDEN,
+        )?;
+        SetFileAttributesW(&HSTRING::from(img_path.as_os_str()), FILE_ATTRIBUTE_HIDDEN)?;
+    }
+
+    dowse::rebuild_index(index_dir.path(), target_dir.path())?;
+    let drain_stats = dowse::drain_ocr_queue(index_dir.path(), 2)?;
+    assert_eq!(drain_stats.processed, 1, "隐藏图片应成功完成 OCR");
+    assert_eq!(drain_stats.failed, 0, "隐藏图片不应记为失败");
+
+    assert!(
+        wait_until_searchable(index_dir.path(), SENTINEL, |n| n > 0),
+        "隐藏目录内的隐藏图片应能按 OCR 文字搜到"
+    );
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}
+
+/// Issue #72 回归：OCR 读取/解码失败不应记成"成功空文本"封死后续重建；
+/// 当次排空不会死循环，修复后重建应能重新识别并搜到正文。
+#[test]
+fn failed_ocr_does_not_poison_rebuild_cache() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!("跳过 failed_ocr_does_not_poison_rebuild_cache：本机没有可用的 OCR 语言包");
+        return Ok(());
+    }
+
+    let index_dir = tempfile::tempdir()?;
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-ocr-failed-cache-")
+        .tempdir()?;
+    let img_path = target_dir.path().join("recoverable.png");
+    std::fs::write(&img_path, b"corrupt-png-bytes")?;
+
+    dowse::rebuild_index(index_dir.path(), target_dir.path())?;
+    let first_drain = dowse::drain_ocr_queue(index_dir.path(), 2)?;
+    assert_eq!(first_drain.processed, 0, "损坏图片不应计为识别成功");
+    assert_eq!(first_drain.failed, 1, "损坏图片应计为识别失败");
+
+    // 紧接着再 drain 一次：失败图片不能被放回 pending 造成死循环。
+    let immediate_retry = dowse::drain_ocr_queue(index_dir.path(), 2)?;
+    assert_eq!(immediate_retry.processed, 0);
+    assert_eq!(immediate_retry.failed, 0);
+
+    // 换成合法图片后再重建（即使不换路径），必须重新进入 OCR 并搜到哨兵词。
+    generate_test_image(&img_path, SENTINEL)?;
+    dowse::rebuild_index(index_dir.path(), target_dir.path())?;
+    let second_drain = dowse::drain_ocr_queue(index_dir.path(), 2)?;
+    assert_eq!(second_drain.processed, 1, "修复后重建应重新 OCR 并成功");
+    assert_eq!(second_drain.failed, 0);
+
+    assert!(
+        wait_until_searchable(index_dir.path(), SENTINEL, |n| n > 0),
+        "修复后重建的图片应可按 OCR 正文搜到"
+    );
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}
+
+/// Issue #72 回归：升级前 v1.2.1 遗留的空内容缓存（无 cache_version）在加载时应自动失效，
+/// 即使图片 mtime/size 与旧缓存完全一致，重建/排空后也能恢复搜索。
+#[test]
+fn legacy_empty_ocr_cache_recovers_without_stat_change() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!(
+            "跳过 legacy_empty_ocr_cache_recovers_without_stat_change：本机没有可用的 OCR 语言包"
+        );
+        return Ok(());
+    }
+
+    let sandbox = tempfile::tempdir()?;
+    let index_dir = sandbox.path().join("index");
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-ocr-legacy-")
+        .tempdir()?;
+    let img_path = target_dir.path().join("legacy-poisoned.png");
+    generate_test_image(&img_path, SENTINEL)?;
+
+    // 先手动写入一份 v1.2.1 格式的脏缓存：mtime/size 与磁盘文件完全一致，content 为 ""。
+    let meta = std::fs::metadata(&img_path)?;
+    let mtime = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    let size = meta.len();
+    let legacy_queue_path = sandbox.path().join("index-ocr-queue.json");
+    let legacy_json = serde_json::json!({
+        "pending": {},
+        "processed": {
+            img_path.to_string_lossy().to_string(): {
+                "mtime": mtime,
+                "size": size,
+                "content": ""
+            }
+        }
+    });
+    std::fs::write(&legacy_queue_path, serde_json::to_vec(&legacy_json)?)?;
+
+    // 在该索引目录首次加载 OcrQueue 时，旧版空缓存必须失效并允许重新识别。
+    dowse::rebuild_index(&index_dir, target_dir.path())?;
+    let drain_stats = dowse::drain_ocr_queue(&index_dir, 2)?;
+    assert_eq!(drain_stats.processed, 1, "旧版空缓存应失效并重新识别");
+    assert_eq!(drain_stats.failed, 0);
+
+    assert!(
+        wait_until_searchable(&index_dir, SENTINEL, |n| n > 0),
+        "旧版脏缓存恢复后应能按正文搜到哨兵词"
+    );
+
+    common::close_tempdir_retrying(sandbox);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}
+
+/// Issue #72 回归：升级前 v1.2.1 已经建好占位文档但写入了脏空缓存（`pending: {}`），
+/// 升级后哪怕用户不手动重建、仅正常启动跑 OCR 队列，也能自动把旧空缓存重排并恢复正文检索。
+#[test]
+fn legacy_empty_ocr_cache_recovers_on_startup_without_rebuild() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!(
+            "跳过 legacy_empty_ocr_cache_recovers_on_startup_without_rebuild：本机没有可用的 OCR 语言包"
+        );
+        return Ok(());
+    }
+
+    let sandbox = tempfile::tempdir()?;
+    let seed_index = sandbox.path().join("seed-index");
+    let upgraded_index = sandbox.path().join("upgraded-index");
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-ocr-upgrade-")
+        .tempdir()?;
+    let img_path = target_dir.path().join("already-indexed-placeholder.png");
+    generate_test_image(&img_path, SENTINEL)?;
+
+    // 用 seed_index 造出"已建好图片占位文档（正文为空）"的磁盘索引。
+    dowse::rebuild_index(&seed_index, target_dir.path())?;
+
+    // 复制到全新目录 upgraded_index（避开进程内 OcrQueue 单例缓存），
+    // 再手写一份 v1.2.1 遗留格式的脏缓存：pending 为空，processed 记了空 content。
+    std::fs::create_dir_all(&upgraded_index)?;
+    for entry in std::fs::read_dir(&seed_index)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), upgraded_index.join(entry.file_name()))?;
+        }
+    }
+    std::fs::copy(
+        sandbox.path().join("seed-index-meta.json"),
+        sandbox.path().join("upgraded-index-meta.json"),
+    )?;
+
+    let meta = std::fs::metadata(&img_path)?;
+    let mtime = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    let size = meta.len();
+    let legacy_json = serde_json::json!({
+        "pending": {},
+        "processed": {
+            img_path.to_string_lossy().to_string(): {
+                "mtime": mtime,
+                "size": size,
+                "content": ""
+            }
+        }
+    });
+    std::fs::write(
+        sandbox.path().join("upgraded-index-ocr-queue.json"),
+        serde_json::to_vec(&legacy_json)?,
+    )?;
+
+    // 不调 rebuild_index，直接跑队列（等价于升级后正常启动 WatchController / OcrPipeline）。
+    let drain_stats = dowse::drain_ocr_queue(&upgraded_index, 2)?;
+    assert_eq!(drain_stats.processed, 1, "不重建也应自动把旧空缓存重新 OCR");
+    assert_eq!(drain_stats.failed, 0);
+
+    assert!(
+        wait_until_searchable(&upgraded_index, SENTINEL, |n| n > 0),
+        "不重建恢复后应能直接搜到图片内文字"
+    );
+
+    common::close_tempdir_retrying(sandbox);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}

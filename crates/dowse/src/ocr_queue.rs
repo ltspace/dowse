@@ -19,6 +19,29 @@ struct Stat {
     size: u64,
 }
 
+/// OCR 队列缓存格式版本：
+/// - `0`（缺省，v1.2.1 及之前）：不区分"识别成功但图片确实无文字"与"读取/识别出错"，
+///   旧版空内容条目可能是隐藏文件读取失败造成的脏缓存（Issue #72），加载时自动失效，
+///   文件仍在磁盘上则重新入队验证一次。
+/// - `1`：每条 `processed` 显式带 `outcome`（`Ok` / `Failed`），仅 `Ok` 命中缓存；
+///   `Failed` 在当次队列中不会死循环重试，但下次重建/补扫时会自动重试。
+const OCR_CACHE_VERSION: u32 = 1;
+
+/// 一条已处理记录的结果类型：把"真无文字"与"读取/识别出错"彻底分开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OcrOutcome {
+    /// OCR 引擎成功返回（即便识别结果为空字符串，也表示图片确实没有文字）。
+    Ok,
+    /// 图片打开/解码/识别出错。当次不再放回 pending 以防损坏文件死循环，
+    /// 但不命中 `cached_content`，重建/补扫时会自动重新尝试。
+    Failed,
+}
+
+fn default_outcome_ok() -> OcrOutcome {
+    OcrOutcome::Ok
+}
+
 /// 一条已处理记录：连同识别结果（双形态清洗后的 content）一起缓存。全量重建索引会
 /// 把 tantivy 索引整个删掉重建，如果没有这份缓存，每次重建都要把所有图片重新 OCR
 /// 一遍——量级上完全不可接受，所以"已处理"不只是个布尔标记，要把内容也存住。
@@ -27,16 +50,32 @@ struct Processed {
     mtime: i64,
     size: u64,
     content: String,
+    #[serde(default = "default_outcome_ok")]
+    outcome: OcrOutcome,
 }
 
 /// 落盘/加载的完整状态。用 String 而不是 PathBuf 做 map key——PathBuf 在 Windows
 /// 上含反斜杠，直接当 serde_json 的 map key类型没问题，但 String 是这个代码库
 /// 一贯的路径序列化方式（tantivy 的 path 字段也是存 to_string_lossy 的结果），
 /// 保持一致，也省得依赖 PathBuf 的 Serialize 在 map key 位置的实现细节。
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct QueueState {
+    #[serde(default)]
+    cache_version: u32,
+    #[serde(default)]
     pending: HashMap<String, Stat>,
+    #[serde(default)]
     processed: HashMap<String, Processed>,
+}
+
+impl Default for QueueState {
+    fn default() -> Self {
+        Self {
+            cache_version: OCR_CACHE_VERSION,
+            pending: HashMap::new(),
+            processed: HashMap::new(),
+        }
+    }
 }
 
 fn key_of(path: &Path) -> String {
@@ -92,22 +131,34 @@ impl OcrQueue {
         queue
     }
 
-    /// 若该路径在给定 (mtime,size) 下已经识别过，返回缓存的双形态 content，
+    /// 若该路径在给定 (mtime,size) 下已经**成功**识别过，返回缓存的双形态 content，
     /// 免去重新 OCR——全量重建索引时最常走到这条路径。
+    ///
+    /// 上次出错记为 `OcrOutcome::Failed` 的条目**不会**命中缓存，保证文件恢复可读
+    /// 或程序升级后重建/补扫能自动重试。
     pub(crate) fn cached_content(&self, path: &Path, mtime: i64, size: u64) -> Option<String> {
         let state = self.state.lock().expect("ocr queue mutex poisoned");
         state
             .processed
             .get(&key_of(path))
-            .filter(|p| p.mtime == mtime && p.size == size)
+            .filter(|p| p.outcome == OcrOutcome::Ok && p.mtime == mtime && p.size == size)
             .map(|p| p.content.clone())
     }
 
     /// 把一张图片放进待处理队列（worker 池后台消化）。已经在 pending 里的同路径
     /// 会被新的 (mtime,size) 覆盖——文件在排队等待期间又变了，以最新状态为准。
+    /// 若该路径之前记过 `Failed`，一并清掉旧失败记录，等待本次重新识别覆盖。
     pub(crate) fn enqueue(&self, path: PathBuf, mtime: i64, size: u64) {
         let mut state = self.state.lock().expect("ocr queue mutex poisoned");
-        state.pending.insert(key_of(&path), Stat { mtime, size });
+        let key = key_of(&path);
+        if state
+            .processed
+            .get(&key)
+            .is_some_and(|p| p.outcome == OcrOutcome::Failed)
+        {
+            state.processed.remove(&key);
+        }
+        state.pending.insert(key, Stat { mtime, size });
     }
 
     /// worker 取一项待处理。空队列返回 None，调用方自己决定要不要小睡。
@@ -127,8 +178,8 @@ impl OcrQueue {
             .len()
     }
 
-    /// worker 识别完一张图片后回填：写进 processed 缓存（空字符串代表"已处理但无
-    /// 文字"，同样不再重试，见设计文档"范围"一节）。
+    /// worker **成功**识别完一张图片后回填：写进 processed 缓存（空字符串代表
+    /// "识别成功但确实无文字"，同样不再重复 OCR）。
     pub(crate) fn mark_processed(&self, path: PathBuf, mtime: i64, size: u64, content: String) {
         let mut state = self.state.lock().expect("ocr queue mutex poisoned");
         state.processed.insert(
@@ -137,6 +188,22 @@ impl OcrQueue {
                 mtime,
                 size,
                 content,
+                outcome: OcrOutcome::Ok,
+            },
+        );
+    }
+
+    /// worker 打开/解码/识别出错时记录失败态：不会立即重新入队（防损坏图片死循环），
+    /// 但 `cached_content` 不会命中它，下次重建或重新补扫会自动重试（Issue #72）。
+    pub(crate) fn mark_failed(&self, path: PathBuf, mtime: i64, size: u64) {
+        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
+        state.processed.insert(
+            key_of(&path),
+            Processed {
+                mtime,
+                size,
+                content: String::new(),
+                outcome: OcrOutcome::Failed,
             },
         );
     }
@@ -175,18 +242,56 @@ fn queue_path(index_dir: &Path) -> PathBuf {
     index_dir.with_file_name(format!("{stem}-ocr-queue.json"))
 }
 
+/// 升级旧版（`cache_version < OCR_CACHE_VERSION`）OCR 缓存：
+/// - 非空识别结果保留并标为 `OcrOutcome::Ok`（避免升级后重跑全量已识别截图）；
+/// - 空内容条目在旧版里无法区分"真无字"与"读取/识别失败"，统一从 `processed` 清除，
+///   若磁盘上仍存在该文件则重新放入 `pending`，让新版本后台自动复验一次。
+fn migrate_legacy_state(state: &mut QueueState) {
+    if state.cache_version >= OCR_CACHE_VERSION {
+        return;
+    }
+    let mut requeue = Vec::new();
+    state.processed.retain(|key, entry| {
+        if !entry.content.is_empty() {
+            entry.outcome = OcrOutcome::Ok;
+            true
+        } else {
+            if Path::new(key).exists() {
+                requeue.push((
+                    key.clone(),
+                    Stat {
+                        mtime: entry.mtime,
+                        size: entry.size,
+                    },
+                ));
+            }
+            false
+        }
+    });
+    for (key, stat) in requeue {
+        state.pending.entry(key).or_insert(stat);
+    }
+    state.cache_version = OCR_CACHE_VERSION;
+}
+
 /// 读取失败（文件不存在/损坏）一律按空队列处理，不往外传错误——OCR 队列状态
 /// 只是个"能省则省"的进度缓存，丢了大不了重新识别一遍，不该拖累索引整体可用性。
 fn load_state(index_dir: &Path) -> QueueState {
     let path = queue_path(index_dir);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
-            eprintln!(
-                "OCR 队列状态解析失败，按空队列处理 {}: {err}",
-                path.display()
-            );
-            QueueState::default()
-        }),
+        Ok(bytes) => match serde_json::from_slice::<QueueState>(&bytes) {
+            Ok(mut state) => {
+                migrate_legacy_state(&mut state);
+                state
+            }
+            Err(err) => {
+                eprintln!(
+                    "OCR 队列状态解析失败，按空队列处理 {}: {err}",
+                    path.display()
+                );
+                QueueState::default()
+            }
+        },
         Err(_) => QueueState::default(),
     }
 }
@@ -220,6 +325,7 @@ mod tests {
                 mtime: 3,
                 size: 4,
                 content: "识别到的文字".to_string(),
+                outcome: OcrOutcome::Ok,
             },
         );
         save_state(&index_dir, &state).unwrap();
@@ -382,6 +488,97 @@ mod tests {
         assert!(
             queue.cached_content(&outside, 1, 2).is_none(),
             "root 之外应丢弃缓存"
+        );
+    }
+
+    #[test]
+    fn failed_ocr_does_not_hit_cache_while_confirmed_empty_text_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("index");
+        let queue = OcrQueue::for_index_dir(&index_dir);
+
+        let failed_img = dir.path().join("failed.png");
+        let blank_img = dir.path().join("blank.png");
+
+        queue.mark_failed(failed_img.clone(), 10, 20);
+        queue.mark_processed(blank_img.clone(), 10, 20, String::new());
+        queue.save().unwrap();
+
+        assert!(
+            queue.cached_content(&failed_img, 10, 20).is_none(),
+            "识别失败的条目不该命中缓存，重建时应能重新尝试"
+        );
+        assert_eq!(
+            queue.cached_content(&blank_img, 10, 20).as_deref(),
+            Some(""),
+            "确认识别成功但确实无文字的图片仍应命中空内容缓存"
+        );
+
+        // 重新从磁盘加载（v1 格式）：两种状态都必须保留，不把确认无字的图重排进 pending。
+        let reloaded = load_state(&index_dir);
+        assert_eq!(reloaded.cache_version, OCR_CACHE_VERSION);
+        assert!(reloaded.pending.is_empty());
+        assert_eq!(
+            reloaded.processed[&key_of(&failed_img)].outcome,
+            OcrOutcome::Failed
+        );
+        assert_eq!(
+            reloaded.processed[&key_of(&blank_img)].outcome,
+            OcrOutcome::Ok
+        );
+    }
+
+    #[test]
+    fn legacy_v0_empty_entries_invalidate_and_requeue_existing_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("index");
+
+        let existing_empty = dir.path().join("hidden-poisoned.png");
+        let existing_text = dir.path().join("recognized.png");
+        let deleted_empty = dir.path().join("deleted.png");
+        std::fs::write(&existing_empty, b"img").unwrap();
+        std::fs::write(&existing_text, b"img").unwrap();
+
+        // 构造 v1.2.1 遗留格式（无 cache_version、无 outcome）。
+        let legacy_json = serde_json::json!({
+            "pending": {},
+            "processed": {
+                key_of(&existing_empty): { "mtime": 100, "size": 3, "content": "" },
+                key_of(&existing_text): { "mtime": 200, "size": 3, "content": "已有识别文本" },
+                key_of(&deleted_empty): { "mtime": 300, "size": 3, "content": "" },
+            }
+        });
+        std::fs::write(
+            queue_path(&index_dir),
+            serde_json::to_vec(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_state(&index_dir);
+        assert_eq!(loaded.cache_version, OCR_CACHE_VERSION);
+        assert_eq!(
+            loaded
+                .processed
+                .get(&key_of(&existing_text))
+                .map(|p| p.content.as_str()),
+            Some("已有识别文本"),
+            "旧版非空识别缓存应完整保留"
+        );
+        assert!(
+            !loaded.processed.contains_key(&key_of(&existing_empty)),
+            "旧版空缓存应失效，不再阻断重新 OCR"
+        );
+        assert!(
+            !loaded.processed.contains_key(&key_of(&deleted_empty)),
+            "已删除文件的旧版空缓存也应清掉"
+        );
+        assert!(
+            loaded.pending.contains_key(&key_of(&existing_empty)),
+            "磁盘上仍在的旧版空缓存图片应自动重新入队复验"
+        );
+        assert!(
+            !loaded.pending.contains_key(&key_of(&deleted_empty)),
+            "磁盘上已不存在的图片不应重新入队"
         );
     }
 }

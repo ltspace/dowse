@@ -4,7 +4,7 @@
 //! 处理完当前排队图片的薄封装，给 CLI 等不需要常驻后台线程的场景用。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -47,6 +47,13 @@ pub struct OcrPipeline {
     handles: Vec<JoinHandle<()>>,
 }
 
+/// 单个 OCR 管线运行期间的成功/失败计数器（主要给 `drain_ocr_queue` 返回准确统计）。
+#[derive(Default)]
+struct WorkerCounters {
+    succeeded: AtomicUsize,
+    failed: AtomicUsize,
+}
+
 impl OcrPipeline {
     /// 启动 worker 池。系统没有任何 OCR 语言包时返回 None（打印一行日志，管线
     /// 整体不启动、不崩溃）——调用方据此可以让托盘/浮窗提示用户，而不是硬报错
@@ -61,6 +68,22 @@ impl OcrPipeline {
         updater: Arc<Mutex<IndexUpdater>>,
         index_dir: PathBuf,
         worker_count: usize,
+        on_progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        Self::start_with_counters(
+            updater,
+            index_dir,
+            worker_count,
+            Arc::new(WorkerCounters::default()),
+            on_progress,
+        )
+    }
+
+    fn start_with_counters(
+        updater: Arc<Mutex<IndexUpdater>>,
+        index_dir: PathBuf,
+        worker_count: usize,
+        counters: Arc<WorkerCounters>,
         on_progress: impl Fn(usize) + Send + Sync + 'static,
     ) -> Option<Self> {
         if !ocr::is_available() {
@@ -78,8 +101,9 @@ impl OcrPipeline {
                 let updater = updater.clone();
                 let queue = queue.clone();
                 let stop = stop.clone();
+                let counters = counters.clone();
                 let on_progress = on_progress.clone();
-                std::thread::spawn(move || worker_loop(queue, updater, stop, on_progress))
+                std::thread::spawn(move || worker_loop(queue, updater, stop, counters, on_progress))
             })
             .collect();
 
@@ -105,6 +129,7 @@ fn worker_loop(
     queue: Arc<OcrQueue>,
     updater: Arc<Mutex<IndexUpdater>>,
     stop: Arc<AtomicBool>,
+    counters: Arc<WorkerCounters>,
     on_progress: Arc<dyn Fn(usize) + Send + Sync>,
 ) {
     let engine = match ocr::create_engine() {
@@ -120,6 +145,7 @@ fn worker_loop(
 
     let mut batch: Vec<(PathBuf, i64, u64, String)> = Vec::with_capacity(OCR_BATCH_MAX);
     let mut batch_started: Option<Instant> = None;
+    let mut failed_since_save: usize = 0;
 
     loop {
         match queue.pop_pending() {
@@ -127,35 +153,58 @@ fn worker_loop(
                 // 识别过程本身不持有 updater 的锁——这是"低优先级、不阻塞搜索"的
                 // 关键：慢的是这一步（百毫秒级），写回索引只是攒批之后偶尔一次的
                 // delete+add+commit。
-                let content = match ocr::recognize(&engine, &path) {
-                    Ok(raw) => ocr::dual_form_content(&raw),
+                match ocr::recognize(&engine, &path) {
+                    Ok(raw) => {
+                        let content = ocr::dual_form_content(&raw);
+                        if batch_started.is_none() {
+                            batch_started = Some(Instant::now());
+                        }
+                        batch.push((path, mtime, size, content));
+                    }
                     Err(err) => {
                         eprintln!(
-                            "OCR 识别出错，记为已处理（不重试，避免损坏图片反复卡住队列）{}: {err}",
+                            "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err}",
                             path.display()
                         );
-                        String::new()
+                        queue.mark_failed(path, mtime, size);
+                        counters.failed.fetch_add(1, Ordering::Relaxed);
+                        failed_since_save += 1;
+                        if batch_started.is_none() {
+                            batch_started = Some(Instant::now());
+                        }
+                        on_progress(queue.pending_len());
                     }
-                };
-
-                if batch_started.is_none() {
-                    batch_started = Some(Instant::now());
                 }
-                batch.push((path, mtime, size, content));
 
                 let window_elapsed = batch_started
                     .map(|t| t.elapsed() >= OCR_BATCH_WINDOW)
                     .unwrap_or(false);
-                if batch.len() >= OCR_BATCH_MAX || window_elapsed {
-                    flush_batch(&mut batch, &queue, &updater, &on_progress);
+                if batch.len() >= OCR_BATCH_MAX || (window_elapsed && !batch.is_empty()) {
+                    flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
+                    failed_since_save = 0;
+                    batch_started = None;
+                } else if failed_since_save >= OCR_BATCH_MAX
+                    || (window_elapsed && failed_since_save > 0)
+                {
+                    if let Err(err) = queue.save() {
+                        eprintln!("OCR 队列进度落盘失败: {err}");
+                    }
+                    failed_since_save = 0;
                     batch_started = None;
                 }
             }
             None => {
-                // 队列暂时空了：先把手头的半批落盘，不要让已识别完的结果在内存里
-                // 干等（可能一等就是很久，取决于下一张图片什么时候被发现入队）。
+                // 队列暂时空了：先把手头的半批/失败记录落盘，不要让已识别完的结果
+                // 在内存里干等（可能一等就是很久，取决于下一张图片什么时候被发现入队）。
                 if !batch.is_empty() {
-                    flush_batch(&mut batch, &queue, &updater, &on_progress);
+                    flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
+                    failed_since_save = 0;
+                    batch_started = None;
+                } else if failed_since_save > 0 {
+                    if let Err(err) = queue.save() {
+                        eprintln!("OCR 队列进度落盘失败: {err}");
+                    }
+                    failed_since_save = 0;
                     batch_started = None;
                 }
                 if stop.load(Ordering::Relaxed) {
@@ -167,9 +216,13 @@ fn worker_loop(
         }
 
         if stop.load(Ordering::Relaxed) {
-            // 停止前把手头还没提交的结果落盘，不要留着半批白白丢掉识别成果。
+            // 停止前把手头还没提交的结果和失败记录落盘，不要留着半批白白丢掉成果。
             if !batch.is_empty() {
-                flush_batch(&mut batch, &queue, &updater, &on_progress);
+                flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
+            } else if failed_since_save > 0
+                && let Err(err) = queue.save()
+            {
+                eprintln!("OCR 队列进度落盘失败: {err}");
             }
             return;
         }
@@ -188,6 +241,7 @@ fn flush_batch(
     batch: &mut Vec<(PathBuf, i64, u64, String)>,
     queue: &Arc<OcrQueue>,
     updater: &Mutex<IndexUpdater>,
+    counters: &WorkerCounters,
     on_progress: &Arc<dyn Fn(usize) + Send + Sync>,
 ) {
     let items = std::mem::take(batch);
@@ -202,9 +256,11 @@ fn flush_batch(
 
     match commit_result {
         Ok(()) => {
+            let count = items.len();
             for (path, mtime, size, content) in items {
                 queue.mark_processed(path, mtime, size, content);
             }
+            counters.succeeded.fetch_add(count, Ordering::Relaxed);
         }
         Err(err) => {
             eprintln!(
@@ -227,10 +283,12 @@ fn flush_batch(
 /// `drain_ocr_queue` 一次运行的统计结果。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OcrDrainStats {
-    /// 系统是否有可用的 OCR 语言包；false 时下面的 processed 恒为 0，不算错误。
+    /// 系统是否有可用的 OCR 语言包；false 时下面的计数恒为 0，不算错误。
     pub available: bool,
-    /// 本次实际处理掉的图片数。
+    /// 本次成功识别并写回索引的图片数（不含读取/识别失败的条目）。
     pub processed: usize,
+    /// 本次读取、解码或识别失败的图片数（记为失败态，下次重建时会自动重试）。
+    pub failed: usize,
 }
 
 /// 单次调用最多等这么久：避免一张损坏图片卡住识别、把 `dowse index` 挂死。
@@ -263,6 +321,7 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
         return Ok(OcrDrainStats {
             available: false,
             processed: 0,
+            failed: 0,
         });
     }
 
@@ -272,15 +331,23 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
         return Ok(OcrDrainStats {
             available: true,
             processed: 0,
+            failed: 0,
         });
     }
 
+    let counters = Arc::new(WorkerCounters::default());
     let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir)?));
-    let Some(pipeline) = OcrPipeline::start(updater, index_dir.to_path_buf(), worker_count, |_| {})
-    else {
+    let Some(pipeline) = OcrPipeline::start_with_counters(
+        updater,
+        index_dir.to_path_buf(),
+        worker_count,
+        counters.clone(),
+        |_| {},
+    ) else {
         return Ok(OcrDrainStats {
             available: false,
             processed: 0,
+            failed: 0,
         });
     };
 
@@ -288,11 +355,11 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
     while queue.pending_len() > 0 && start.elapsed() < DRAIN_TIMEOUT {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let remaining = queue.pending_len();
     pipeline.stop();
 
     Ok(OcrDrainStats {
         available: true,
-        processed: before.saturating_sub(remaining),
+        processed: counters.succeeded.load(Ordering::Relaxed),
+        failed: counters.failed.load(Ordering::Relaxed),
     })
 }
