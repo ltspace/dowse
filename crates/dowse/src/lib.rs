@@ -101,10 +101,11 @@ mod watch;
 
 pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
+pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};
 pub use indexer::{
     IndexProgress, IndexStats, rebuild_index, rebuild_index_with_progress, remove_dir_all_retrying,
 };
-pub use meta::registered_roots;
+pub use meta::{IndexMetaState, inspect_index_meta, registered_roots, same_root_path};
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
 pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};

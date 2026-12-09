@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { idleIndexingView, reduceIndexingView } from '../src/lib/indexingState.js';
+import {
+	idleIndexingView,
+	reduceIndexingView,
+	resolveErrorRecovery
+} from '../src/lib/indexingState.js';
 
 test('终态快照覆盖 invoke 返回后迟到的文本进度', () => {
 	let state = idleIndexingView;
@@ -53,4 +57,30 @@ test('终态快照可以从文本阶段交接到 OCR 进度条', () => {
 		ocrProcessed: 3,
 		ocrTotal: 9
 	});
+});
+
+test('Issue #80: 已有索引时添加文件夹失败绝不提供覆盖全量重建按钮', () => {
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: true, rootCount: 4, failedAction: 'add-root' }),
+		{ primary: 'add-root', canDismiss: true }
+	);
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: true, rootCount: 4, failedAction: 'rebuild' }),
+		{ primary: 'dismiss-only', canDismiss: true }
+	);
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: true, rootCount: 1, failedAction: 'rebuild' }),
+		{ primary: 'retry-rebuild', canDismiss: true }
+	);
+});
+
+test('Issue #80: 尚无索引时首次建索引失败仍允许重新选择目录', () => {
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: false, rootCount: 0, failedAction: 'rebuild' }),
+		{ primary: 'pick-rebuild', canDismiss: false }
+	);
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: false, rootCount: 0, failedAction: 'add-root' }),
+		{ primary: 'pick-rebuild', canDismiss: false }
+	);
 });

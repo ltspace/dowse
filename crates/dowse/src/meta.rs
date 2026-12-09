@@ -120,6 +120,68 @@ pub(crate) fn ensure_schema_version(index_dir: &Path) -> Result<IndexMeta> {
     Ok(meta)
 }
 
+/// 索引目录旁元数据文件的状态分类：区分"从未建过/需要重建"与"已有可用索引"，
+/// 避免把读取 `meta.json` 时的瞬时 I/O 错误（如杀软短暂占锁）误判成"还没有索引"
+/// 进而触发全量覆盖重建。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexMetaState {
+    /// 元数据文件不存在（尚未建过索引）。
+    Missing,
+    /// 元数据解析失败或 schema 版本与当前程序不匹配，需要重建。
+    NeedsRebuild,
+    /// 元数据有效且 schema 版本匹配，返回当前已注册的根目录列表。
+    Valid(Vec<PathBuf>),
+}
+
+/// 检查索引目录的元数据状态。
+///
+/// 仅在文件确实不存在时返回 [`IndexMetaState::Missing`]；遇到权限拒绝、共享冲突等
+/// 其它 I/O 错误时返回 `Err`，让调用方中止并报错，绝不误走全量重建路径。
+pub fn inspect_index_meta(index_dir: &Path) -> Result<IndexMetaState> {
+    let path = meta_path(index_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(IndexMetaState::Missing);
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "读取索引元数据失败 {}（为避免覆盖已有索引，操作已中止）",
+                    path.display()
+                )
+            });
+        }
+    };
+    let Ok(meta) = serde_json::from_slice::<IndexMeta>(&bytes) else {
+        return Ok(IndexMetaState::NeedsRebuild);
+    };
+    if meta.schema_version != SCHEMA_VERSION {
+        return Ok(IndexMetaState::NeedsRebuild);
+    }
+    Ok(IndexMetaState::Valid(meta.roots))
+}
+
+/// 判断两个根目录路径在归一后是否指向同一个目录。
+///
+/// 两端统一先走 `best_effort_normalize`（展开 Windows 8.3 短名、剥除 `\\?\`
+/// 扩展前缀），Windows 下再按 ASCII 大小写不敏感比对，避免 `D:\Docs` 与 `\\?\d:\docs`
+/// 被误判成两个不同根目录。
+pub fn same_root_path(a: &Path, b: &Path) -> bool {
+    let norm_a = best_effort_normalize(a);
+    let norm_b = best_effort_normalize(b);
+    #[cfg(windows)]
+    {
+        norm_a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&norm_b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        norm_a == norm_b
+    }
+}
+
 /// 已注册的索引根目录列表，供启动对账和文件监听使用。
 /// 顺带校验 schema 版本——版本不对时直接报错，不返回一份不可信的根列表。
 pub fn registered_roots(index_dir: &Path) -> Result<Vec<PathBuf>> {
@@ -556,6 +618,55 @@ mod tests {
 
         let unrelated = tempfile::tempdir()?;
         assert!(remove_root_from_meta(index_dir.path(), unrelated.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_index_meta_distinguishes_missing_needs_rebuild_and_valid() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::Missing
+        );
+
+        let target_dir = tempfile::Builder::new().prefix("dowse-test-").tempdir()?;
+        std::fs::write(target_dir.path().join("note.md"), "内容")?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::Valid(vec![target_dir.path().to_path_buf()])
+        );
+
+        save_meta(
+            index_dir.path(),
+            &IndexMeta {
+                schema_version: SCHEMA_VERSION - 1,
+                roots: vec![target_dir.path().to_path_buf()],
+                usn_cursors: HashMap::new(),
+            },
+        )?;
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::NeedsRebuild
+        );
+
+        std::fs::write(meta_path(index_dir.path()), b"{not json")?;
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::NeedsRebuild
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_root_path_matches_extended_prefix_and_canonical_form() -> Result<()> {
+        let dir = tempfile::Builder::new().prefix("dowse-same-").tempdir()?;
+        let canonical = dir.path().canonicalize()?;
+        let displayed = PathBuf::from(crate::display_path(&canonical.to_string_lossy()));
+        assert!(same_root_path(&canonical, &displayed));
+        let other = tempfile::Builder::new().prefix("dowse-other-").tempdir()?;
+        assert!(!same_root_path(&canonical, other.path()));
         Ok(())
     }
 }

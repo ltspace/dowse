@@ -241,6 +241,8 @@ pub async fn rebuild_index(app: tauri::AppHandle, dir: String) -> Result<IndexSt
             let target = PathBuf::from(&dir)
                 .canonicalize()
                 .map_err(|_| "目录不存在".to_string())?;
+            let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+            crate::rebuild::ensure_rebuild_target_allowed(&index_dir, &target)?;
             crate::rebuild::perform_rebuild(&app, target)
         })
         .await

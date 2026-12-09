@@ -90,6 +90,9 @@ interface Strings {
 	esErrorTitle: string;
 	esUnknownError: string;
 	esRepick: string;
+	esRetryAddFolder: string;
+	esRetryRebuild: string;
+	esBackToSearch: string;
 	esNoMatch: (numDocs: number) => string;
 	esNoMatchSub: string;
 	// 建索引报告里"因体积超限跳过"的补充说明（有才展示）
@@ -220,6 +223,9 @@ const zh: Strings = {
 	esErrorTitle: '索引操作失败。',
 	esUnknownError: '未知错误。',
 	esRepick: '重新选择目录',
+	esRetryAddFolder: '重新添加文件夹',
+	esRetryRebuild: '重试重建',
+	esBackToSearch: '返回搜索',
 	esNoMatch: (numDocs) => `没有匹配的结果。索引包含 ${numDocs} 篇文档。`,
 	esNoMatchSub: '换一个查询词，或确认文件在已建索引的目录中。',
 	esSkippedOversize: (n) => `其中 ${n} 个因体积超限跳过。`,
@@ -340,6 +346,9 @@ const en: Strings = {
 	esErrorTitle: 'Indexing failed.',
 	esUnknownError: 'Unknown error.',
 	esRepick: 'Pick another folder',
+	esRetryAddFolder: 'Add another folder',
+	esRetryRebuild: 'Retry rebuild',
+	esBackToSearch: 'Back to search',
 	esNoMatch: (numDocs) => `No matches. The index holds ${numDocs} documents.`,
 	esNoMatchSub: 'Try another query, or check the file is in an indexed folder.',
 	esSkippedOversize: (n) => `${n} skipped for exceeding the size limit.`,

@@ -24,6 +24,8 @@
 		query,
 		numDocs,
 		errorMessage,
+		errorPrimaryAction = 'pick-rebuild',
+		canDismissError = false,
 		indexingProcessed = 0,
 		indexingCurrentFile = '',
 		indexingReport = null,
@@ -32,6 +34,8 @@
 		historyIndex = 0,
 		onpick,
 		onaddfolder,
+		onretryrebuild,
+		ondismisserror,
 		onselecthistory,
 		onhoverhistory,
 		onclearhistory
@@ -40,6 +44,8 @@
 		query: string;
 		numDocs: number;
 		errorMessage?: string;
+		errorPrimaryAction?: 'pick-rebuild' | 'add-root' | 'retry-rebuild' | 'dismiss-only';
+		canDismissError?: boolean;
 		indexingProcessed?: number;
 		indexingCurrentFile?: string;
 		indexingReport?: IndexReport | null;
@@ -50,6 +56,8 @@
 		historyIndex?: number;
 		onpick: () => void;
 		onaddfolder?: () => void;
+		onretryrebuild?: () => void;
+		ondismisserror?: () => void;
 		onselecthistory?: (query: string) => void;
 		onhoverhistory?: (index: number) => void;
 		onclearhistory?: () => void;
@@ -136,7 +144,18 @@
 	{:else if kind === 'error'}
 		<p class="title">{t.esErrorTitle}</p>
 		<p class="sub">{errorMessage ?? t.esUnknownError}</p>
-		<button type="button" class="pick" onclick={onpick}>{t.esRepick}</button>
+		{#if errorPrimaryAction === 'add-root' && onaddfolder}
+			<button type="button" class="pick" onclick={onaddfolder}>{t.esRetryAddFolder}</button>
+		{:else if errorPrimaryAction === 'retry-rebuild' && onretryrebuild}
+			<button type="button" class="pick" onclick={onretryrebuild}>{t.esRetryRebuild}</button>
+		{:else if errorPrimaryAction === 'dismiss-only' && ondismisserror}
+			<button type="button" class="pick" onclick={ondismisserror}>{t.esBackToSearch}</button>
+		{:else}
+			<button type="button" class="pick" onclick={onpick}>{t.esRepick}</button>
+		{/if}
+		{#if canDismissError && errorPrimaryAction !== 'dismiss-only' && ondismisserror}
+			<button type="button" class="link" onclick={ondismisserror}>{t.esBackToSearch}</button>
+		{/if}
 	{:else}
 		<p class="title">{t.esNoMatch(numDocs)}</p>
 		<p class="sub">{t.esNoMatchSub}</p>
@@ -145,6 +164,8 @@
 
 <style>
 	.empty {
+		flex: 1;
+		width: 100%;
 		height: 100%;
 		display: flex;
 		flex-direction: column;

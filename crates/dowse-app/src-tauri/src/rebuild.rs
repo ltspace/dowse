@@ -125,6 +125,34 @@ pub fn format_count(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+/// 校验一次全量重建（`rebuild_index`）是否允许执行，防止在已有索引根的情况下
+/// 误走全量覆盖路径把用户其它已建好的目录整批抹掉（Issue #80）。
+///
+/// 允许全量重建的合法前提只有四类：
+/// - 还没有索引元数据（首次建索引）；
+/// - 元数据损坏或 schema 版本落后（必须重建）；
+/// - 当前已注册根列表为空（没有可被误删的已有目录）；
+/// - 当前恰好只有 1 个已注册根，且目标目录就是它自己（设置面板"立即重建"）。
+///
+/// 其余情况（已有多个根，或已有单根但目标换成另一目录，或读取元数据本身遇到
+/// 权限/锁占用等 I/O 错误）一律拒绝全量覆盖。
+pub fn ensure_rebuild_target_allowed(index_dir: &Path, target: &Path) -> Result<(), String> {
+    match dowse::inspect_index_meta(index_dir) {
+        Ok(dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild) => Ok(()),
+        Ok(dowse::IndexMetaState::Valid(roots)) => {
+            if roots.is_empty() || (roots.len() == 1 && dowse::same_root_path(&roots[0], target)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "当前已有 {} 个索引目录，全量重建会清空已有索引。新增目录请使用「添加文件夹」，如需重建单个目录请在托盘菜单操作。",
+                    roots.len()
+                ))
+            }
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// 全量重建的完整流程：停旧监听 → 建索引（文本阶段，进度实时推给前端/托盘）
 /// → 换新 Searcher → 记住目标目录 → 重新挂监听（含 OCR 后台管线，OCR 阶段
 /// 进度接续推送）。调用方负责 `RebuildGuard` 的独占权（本函数不重入判断），
@@ -499,5 +527,63 @@ mod tests {
         }));
         assert!(panic.unwrap_err().contains("索引后台任务异常"));
         assert!(tauri::async_runtime::block_on(guard.run(|| Ok(()))).is_ok());
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::AtomicU64;
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dowse-rebuild-guard-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn rebuild_target_guard_protects_existing_roots_from_wipe() {
+        let sandbox = TempDirGuard::new("wipe-guard");
+        let index_dir = sandbox.0.join("index");
+        let root_a = sandbox.0.join("root-a");
+        let root_b = sandbox.0.join("root-b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::write(root_a.join("a.md"), "alpha").unwrap();
+        std::fs::write(root_b.join("b.md"), "beta").unwrap();
+
+        // 尚无索引时允许首次全量建索引。
+        assert!(ensure_rebuild_target_allowed(&index_dir, &root_a).is_ok());
+
+        dowse::rebuild_index(&index_dir, &root_a).unwrap();
+
+        // 单根且指向同一个目录时（如设置面板"立即重建"）允许。
+        let root_a_canonical = root_a.canonicalize().unwrap();
+        assert!(ensure_rebuild_target_allowed(&index_dir, &root_a_canonical).is_ok());
+
+        // 单根但换了别的目录时拒绝，防止误替换现有根。
+        let err = ensure_rebuild_target_allowed(&index_dir, &root_b)
+            .expect_err("指向其它目录的全量重建应被拒绝");
+        assert!(err.contains("添加文件夹"));
+
+        // 多根时即便是其中一个已有根，全量重建也会抹掉其余根，必须拒绝。
+        let mut updater = dowse::IndexUpdater::open(&index_dir).unwrap();
+        dowse::add_root(&index_dir, &root_b, &mut updater).unwrap();
+        drop(updater);
+
+        let multi_err = ensure_rebuild_target_allowed(&index_dir, &root_a_canonical)
+            .expect_err("多根索引下全量重建应被拒绝");
+        assert!(multi_err.contains("2"));
     }
 }

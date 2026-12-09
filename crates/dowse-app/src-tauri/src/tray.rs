@@ -439,21 +439,18 @@ fn add_folder(app: &AppHandle) {
         });
 }
 
-fn has_existing_index() -> bool {
-    crate::config::index_dir()
-        .ok()
-        .and_then(|dir| dowse::registered_roots(&dir).ok())
-        .is_some()
-}
-
 fn spawn_add_or_bootstrap(app: &AppHandle, target: PathBuf) {
-    let bootstrap = !has_existing_index();
     let app = app.clone();
     std::thread::spawn(move || {
-        let result = if bootstrap {
-            crate::rebuild::perform_rebuild(&app, target)
-        } else {
-            crate::rebuild::perform_add_root(&app, target)
+        let meta_state = crate::config::index_dir()
+            .and_then(|dir| dowse::inspect_index_meta(&dir))
+            .map_err(|err| err.to_string());
+        let result = match meta_state {
+            Ok(dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild) => {
+                crate::rebuild::perform_rebuild(&app, target)
+            }
+            Ok(dowse::IndexMetaState::Valid(_)) => crate::rebuild::perform_add_root(&app, target),
+            Err(err) => Err(err),
         };
         app.state::<RebuildGuard>().end();
         match result {

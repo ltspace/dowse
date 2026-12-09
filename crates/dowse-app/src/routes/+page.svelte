@@ -29,7 +29,7 @@
 	import { formatHotkey } from '$lib/hotkey';
 	import { t } from '$lib/i18n';
 	import { loadHistory, recordHistory, removeHistoryEntry, clearHistory } from '$lib/searchHistory';
-	import { reduceIndexingView } from '$lib/indexingState';
+	import { reduceIndexingView, resolveErrorRecovery } from '$lib/indexingState';
 	import {
 		SEARCH_PAGE_SIZE,
 		clampPageIndex,
@@ -74,6 +74,7 @@
 	let previewLoading = $state(false);
 	let rebuildState = $state<'idle' | 'rebuilding' | 'error'>('idle');
 	let rebuildError = $state('');
+	let failedAction = $state<'rebuild' | 'add-root' | null>(null);
 	let toast = $state('');
 
 	// 建索引"实时直播"：processed/currentFile 在整个重建期间随
@@ -82,7 +83,14 @@
 	// pickDirectoryAndRebuild）。
 	let indexingProcessed = $state(0);
 	let indexingCurrentFile = $state('');
-	let indexingReport = $state<{ indexed: number; seconds: number } | null>(null);
+	let indexingReport = $state<{
+		indexed: number;
+		seconds: number;
+		skippedOversize?: number | null;
+	} | null>(null);
+	// Svelte 5 的 `$state` 会把普通对象包成 Proxy，不能用 `indexingReport !== report`
+	// 比引用相等（永远为 true，会导致完成报告 1.8s 后永远收不回）；改用递增 token。
+	let indexingReportToken = 0;
 
 	// 建索引进度的"活的"状态：`indexingPhase` 是单一事实来源，决定要不要展示
 	// 文本阶段的全屏引导层（'text'）、OCR 阶段的常驻进度条（'ocr'，不遮挡
@@ -173,6 +181,13 @@
 		return 'idle';
 	});
 	let showGuidance = $derived(guidanceKind !== 'idle' || query.trim().length === 0);
+	let errorRecovery = $derived(
+		resolveErrorRecovery({
+			hasIndex,
+			rootCount: roots.length,
+			failedAction
+		})
+	);
 
 	async function refreshIndexStatus() {
 		try {
@@ -250,6 +265,11 @@
 			lastSearchMs = null;
 			searchPending = false;
 			return;
+		}
+		if (rebuildState === 'error' && hasIndex === true) {
+			rebuildState = 'idle';
+			rebuildError = '';
+			failedAction = null;
 		}
 		const timer = setTimeout(async () => {
 			// 计时窗口：从这里"发起请求"到下面结果赋值"上屏"，不含防抖等待——
@@ -358,10 +378,12 @@
 	/// 后续改动漏改一处。
 	async function rebuildWithDir(dir: string) {
 		rebuildState = 'rebuilding';
+		failedAction = null;
 		indexingPhase = 'text';
 		indexingProcessed = 0;
 		indexingCurrentFile = '';
 		indexingReport = null;
+		const reportToken = ++indexingReportToken;
 		try {
 			const stats = await api.rebuildIndex(dir);
 			hasIndex = true;
@@ -372,22 +394,31 @@
 			applyOcrPending(stats.ocr_pending);
 			// 冷报告替换掉实时计数，停留片刻后收回整个引导层——用户看得见
 			// "完成了"，不需要再点一下才能回到搜索态。
-			const report = {
+			indexingReport = {
 				indexed: stats.indexed,
 				seconds: stats.seconds,
 				skippedOversize: stats.skipped_oversize
 			};
-			indexingReport = report;
 			setTimeout(() => {
-				if (indexingReport !== report) return;
+				if (reportToken !== indexingReportToken) return;
 				rebuildState = 'idle';
 				indexingReport = null;
 			}, 1800);
 		} catch (err) {
+			failedAction = 'rebuild';
 			rebuildState = 'error';
 			rebuildError = String(err);
 			indexingPhase = 'idle';
+			void refreshIndexStatus();
 		}
+	}
+
+	function dismissRebuildError() {
+		++indexingReportToken;
+		rebuildState = 'idle';
+		rebuildError = '';
+		failedAction = null;
+		inputEl?.focus();
 	}
 
 	async function pickDirectoryAndRebuild() {
@@ -455,29 +486,32 @@
 		if (!dir || Array.isArray(dir)) return;
 
 		rebuildState = 'rebuilding';
+		failedAction = null;
 		indexingPhase = 'text';
 		indexingProcessed = 0;
 		indexingCurrentFile = '';
 		indexingReport = null;
+		const reportToken = ++indexingReportToken;
 		try {
 			const stats = await api.addRoot(dir);
 			refreshIndexStatus();
 			applyOcrPending(stats.ocr_pending);
-			const report = {
+			indexingReport = {
 				indexed: stats.indexed,
 				seconds: stats.seconds,
 				skippedOversize: stats.skipped_oversize
 			};
-			indexingReport = report;
 			setTimeout(() => {
-				if (indexingReport !== report) return;
+				if (reportToken !== indexingReportToken) return;
 				rebuildState = 'idle';
 				indexingReport = null;
 			}, 1800);
 		} catch (err) {
+			failedAction = 'add-root';
 			rebuildState = 'error';
 			rebuildError = String(err);
 			indexingPhase = 'idle';
+			void refreshIndexStatus();
 		}
 	}
 
@@ -886,6 +920,11 @@
 		});
 		const unlistenOpenSettings = listen('dowse://open-settings', openSettingsPanel);
 		const unlistenRebuildDone = listen<number>('dowse://rebuild-done', (evt) => {
+			if (rebuildState === 'error') {
+				rebuildState = 'idle';
+				rebuildError = '';
+				failedAction = null;
+			}
 			refreshIndexStatus();
 			// 托盘触发的重建（"重建索引"/"更改索引文件夹…"）没有走本地的
 			// pickDirectoryAndRebuild，指望这里补一次快照拉取，好在窗口这时
@@ -901,6 +940,11 @@
 		// 复用 dowse://rebuild-done（那个的 toast 文案是"收录 N 个文件"，套用
 		// 到移除操作上语义是反的）。
 		const unlistenRootRemoved = listen<number>('dowse://root-removed', (evt) => {
+			if (rebuildState === 'error') {
+				rebuildState = 'idle';
+				rebuildError = '';
+				failedAction = null;
+			}
 			refreshIndexStatus();
 			showToast(t.toastFolderRemoved(evt.payload));
 		});
@@ -1022,6 +1066,8 @@
 				{query}
 				{numDocs}
 				errorMessage={rebuildError}
+				errorPrimaryAction={errorRecovery.primary}
+				canDismissError={errorRecovery.canDismiss}
 				{indexingProcessed}
 				{indexingCurrentFile}
 				{indexingReport}
@@ -1030,6 +1076,8 @@
 				{historyIndex}
 				onpick={pickDirectoryAndRebuild}
 				onaddfolder={pickDirectoryAndAddRoot}
+				onretryrebuild={rebuildCurrentIndex}
+				ondismisserror={dismissRebuildError}
 				onselecthistory={selectHistoryEntry}
 				onhoverhistory={(i) => (historyIndex = i)}
 				onclearhistory={clearAllHistory}

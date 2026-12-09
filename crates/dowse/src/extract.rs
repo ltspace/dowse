@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -6,6 +7,60 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::rules::IndexRules;
+
+std::thread_local! {
+    /// 当前线程是否处于 `extract_text` 的 `catch_unwind` 保护区内（支持嵌套计数）。
+    /// 用线程局部标记而不是进程全局开关，确保其它线程上真实发生的 panic 仍会被
+    /// panic hook 原样落盘，零跨线程竞争。
+    static SUPPRESS_EXTRACT_PANIC: Cell<usize> = const { Cell::new(0) };
+}
+
+struct ExtractPanicGuard;
+
+impl ExtractPanicGuard {
+    fn enter() -> Self {
+        SUPPRESS_EXTRACT_PANIC.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for ExtractPanicGuard {
+    fn drop(&mut self) {
+        SUPPRESS_EXTRACT_PANIC.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// 当前线程是否正处于文本抽取（如 `pdf-extract` / Office zip 解析）的
+/// `catch_unwind` 保护区内。
+///
+/// Rust 的 `catch_unwind` 仍会先调用进程级 panic hook 再开始栈展开；GUI 日志钩子
+/// 或 CLI 钩子可据此跳过这类已被捕获并安全跳过的单文件解析 panic，避免畸形 PDF
+/// 把日志文件或 stderr 刷爆，同时不影响其它任何位置的真实崩溃记录。
+pub fn is_extract_panic_suppressed() -> bool {
+    SUPPRESS_EXTRACT_PANIC.with(|depth| depth.get() > 0)
+}
+
+/// 包装进程当前 panic hook，仅静默 [`is_extract_panic_suppressed`] 为 true 时的
+/// 已被 `extract_text` 捕获的解析 panic，其余 panic 原样交给原 hook 处理。
+pub fn install_quiet_extract_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if is_extract_panic_suppressed() {
+            return;
+        }
+        prev(info);
+    }));
+}
+
+fn run_caught_extract<F>(f: F) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let _guard = ExtractPanicGuard::enter();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()
+        .flatten()
+}
 
 /// 按扩展名白名单认定的纯文本文件。
 const TEXT_EXTS: &[&str] = &[
@@ -75,7 +130,7 @@ fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
     // 若畸形输入触发深度递归把线程栈撑爆，那是栈溢出，走的是 SIGABRT/进程 abort，
     // `catch_unwind` 接不住，进程仍会整体退出——这一类只能靠上游解析库自身的
     // 递归深度限制来防，不在本函数的兜底范围内。
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ext.as_str() {
+    run_caught_extract(|| match ext.as_str() {
         "pdf" => extract_pdf(path),
         "docx" => extract_docx(path),
         "xlsx" => extract_xlsx(path),
@@ -84,9 +139,7 @@ fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
         // 追加白名单里的扩展名当纯文本读（自动探测编码），跟内建文本类型同路。
         e if rules.is_extra_text_ext(e) => read_text_smart(path),
         _ => None,
-    }))
-    .ok()
-    .flatten()
+    })
 }
 
 /// 从 PDF 抽文本。畸形 PDF 触发的 panic 由 `extract_text` 那层统一的
@@ -571,6 +624,27 @@ mod tests {
         assert!(
             !text.contains("CORRUPTME_SHEET1_UNIQUE"),
             "坏掉的 sheet 内容不应出现在结果里"
+        );
+    }
+
+    #[test]
+    fn caught_extract_panic_suppresses_only_during_current_thread_extraction() {
+        assert!(!is_extract_panic_suppressed());
+
+        let result = run_caught_extract(|| {
+            assert!(is_extract_panic_suppressed());
+            // 其它线程上的真实 panic 不受当前线程的抽取抑制影响。
+            let other_thread_suppressed = std::thread::spawn(is_extract_panic_suppressed)
+                .join()
+                .unwrap();
+            assert!(!other_thread_suppressed);
+            panic!("simulated pdf-extract unsupported encoding UniGB-UCS2-H");
+        });
+
+        assert!(result.is_none());
+        assert!(
+            !is_extract_panic_suppressed(),
+            "unwind 结束后线程局部抑制标记必须自动恢复"
         );
     }
 }

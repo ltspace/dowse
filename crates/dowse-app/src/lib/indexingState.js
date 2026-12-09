@@ -56,3 +56,32 @@ export function reduceIndexingView(state, event) {
 		ocrTotal: snapshot.phase === 'ocr' ? snapshot.ocr_total : 0
 	};
 }
+
+/**
+ * @typedef {'rebuild' | 'add-root' | null} FailedIndexingAction
+ * @typedef {'pick-rebuild' | 'add-root' | 'retry-rebuild' | 'dismiss-only'} ErrorPrimaryAction
+ */
+
+/**
+ * 根据当前是否已有完好索引和失败的操作类型，决定错误页上允许哪些恢复按钮。
+ *
+ * 核心安全不变量（Issue #80）：只要磁盘上仍有已注册的索引目录
+ * （`hasIndex === true && rootCount > 0`），绝不返回破坏性的 `pick-rebuild`
+ * （调用 `rebuild_index` 会清空整个索引目录并抹掉其它根）。
+ *
+ * @param {{ hasIndex: boolean | null, rootCount: number, failedAction: FailedIndexingAction }} params
+ * @returns {{ primary: ErrorPrimaryAction, canDismiss: boolean }}
+ */
+export function resolveErrorRecovery({ hasIndex, rootCount, failedAction }) {
+	const hasExistingRoots = hasIndex === true && rootCount > 0;
+	if (failedAction === 'add-root' && hasIndex !== false) {
+		return { primary: 'add-root', canDismiss: hasIndex === true };
+	}
+	if (hasExistingRoots) {
+		if (failedAction === 'rebuild' && rootCount === 1) {
+			return { primary: 'retry-rebuild', canDismiss: true };
+		}
+		return { primary: 'dismiss-only', canDismiss: true };
+	}
+	return { primary: 'pick-rebuild', canDismiss: hasIndex === true };
+}

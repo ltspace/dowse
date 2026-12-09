@@ -93,12 +93,23 @@ fn redirect_std_handles(file: &std::fs::File) {
     }
 }
 
+fn should_log_panic() -> bool {
+    !dowse::is_extract_panic_suppressed()
+}
+
 /// 挂 panic hook：崩溃时把线程名、位置、payload 落一行日志（走的是上面
 /// 重定向过的 stderr），再链到系统默认 hook——开发时 `cargo tauri dev`
 /// 带控制台，原有的默认崩溃输出照样能看到，不丢失。
+///
+/// 文本抽取层（如 `pdf-extract`）已被 `catch_unwind` 兜底的单文件解析 panic
+/// 会置位线程局部抑制标记，这里直接返回，既不写 `[panic]` 也不调默认 hook，
+/// 避免畸形 PDF 把日志刷满、误导排障。
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if !should_log_panic() {
+            return;
+        }
         let thread = std::thread::current();
         let thread_name = thread.name().unwrap_or("<unnamed>");
         let location = info
@@ -174,5 +185,10 @@ mod tests {
     fn civil_from_days_known_date() {
         // 2024-01-01 是 epoch 之后第 19723 天。
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+    }
+
+    #[test]
+    fn should_log_panic_is_true_outside_caught_extraction() {
+        assert!(should_log_panic());
     }
 }

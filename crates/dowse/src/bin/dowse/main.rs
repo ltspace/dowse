@@ -105,6 +105,7 @@ fn index_dir() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    dowse::install_quiet_extract_panic_hook();
     let cli = Cli::parse();
 
     match cli.command {
