@@ -478,3 +478,33 @@ pub fn open_storage_dir(app: tauri::AppHandle) -> Result<(), String> {
         .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|e| e.to_string())
 }
+
+/// 切换主窗口最大化/还原，返回切换后的最大化状态（Issue #64）。
+#[tauri::command]
+pub fn toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window_fx::toggle_maximize(&window).map_err(|e| e.to_string())
+}
+
+/// 查询主窗口当前是否处于最大化状态。
+#[tauri::command]
+pub fn is_maximized(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window.is_maximized().map_err(|e| e.to_string())
+}
+
+/// 持久化当前普通态（非最大化）窗口的逻辑尺寸，供下次启动恢复。
+#[tauri::command]
+pub fn save_window_size(
+    window: tauri::WebviewWindow,
+    config: State<ConfigState>,
+) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return Ok(());
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let logical_w = (size.width as f64 / scale).round() as u32;
+    let logical_h = (size.height as f64 / scale).round() as u32;
+    config
+        .set_window_size(logical_w, logical_h)
+        .map_err(|e| e.to_string())
+}

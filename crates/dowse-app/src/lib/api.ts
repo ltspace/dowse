@@ -166,3 +166,18 @@ export function migrateStorage(targetDir: string | null): Promise<MigrateStorage
 export function openStorageDir(): Promise<void> {
 	return invoke('open_storage_dir');
 }
+
+/// 切换主窗口最大化/还原，返回切换后的最大化状态（Issue #64）。
+export function toggleMaximize(): Promise<boolean> {
+	return invoke('toggle_maximize');
+}
+
+/// 查询主窗口当前是否处于最大化状态。
+export function isMaximized(): Promise<boolean> {
+	return invoke('is_maximized');
+}
+
+/// 持久化当前普通态（非最大化）窗口逻辑尺寸。
+export function saveWindowSize(): Promise<void> {
+	return invoke('save_window_size');
+}

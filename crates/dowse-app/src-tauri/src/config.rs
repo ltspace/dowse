@@ -34,6 +34,10 @@ pub struct AppConfig {
     /// 作为桌面端、CLI、MCP 共用的位置真源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_dir: Option<PathBuf>,
+    /// 用户拖大/缩小后的窗口逻辑尺寸 `(width, height)`（Issue #64）。
+    /// 不记录最大化时的尺寸，保证重启或取消最大化后回到用户习惯的窗口大小。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<(u32, u32)>,
 }
 
 fn default_hotkey() -> String {
@@ -52,6 +56,7 @@ impl Default for AppConfig {
             hotkey: default_hotkey(),
             lang: default_lang(),
             storage_dir: None,
+            window_size: None,
         }
     }
 }
@@ -163,6 +168,20 @@ impl ConfigState {
         guard.storage_dir = normalized;
         save(&guard)
     }
+
+    /// 持久化用户拖拽调整后的窗口逻辑尺寸（小于最小尺寸时拒绝写入，相同尺寸不重复落盘）。
+    pub fn set_window_size(&self, width: u32, height: u32) -> Result<()> {
+        let clamped = (
+            width.max(crate::window_fx::MIN_WINDOW_WIDTH),
+            height.max(crate::window_fx::MIN_WINDOW_HEIGHT),
+        );
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        if guard.window_size == Some(clamped) {
+            return Ok(());
+        }
+        guard.window_size = Some(clamped);
+        save(&guard)
+    }
 }
 
 #[cfg(test)]
@@ -185,10 +204,12 @@ mod tests {
     fn storage_dir_round_trips_in_app_config() {
         let cfg = AppConfig {
             storage_dir: Some(PathBuf::from(r"D:\DowseIndex")),
+            window_size: Some((1120, 740)),
             ..AppConfig::default()
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.storage_dir, Some(PathBuf::from(r"D:\DowseIndex")));
+        assert_eq!(parsed.window_size, Some((1120, 740)));
     }
 }

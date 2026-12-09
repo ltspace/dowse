@@ -1,4 +1,10 @@
-use tauri::{Emitter, PhysicalPosition, WebviewWindow};
+use tauri::{Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+use crate::config::AppConfig;
+
+/// 与 `tauri.conf.json` 的 `minWidth` / `minHeight` 对齐的逻辑尺寸下限。
+pub const MIN_WINDOW_WIDTH: u32 = 640;
+pub const MIN_WINDOW_HEIGHT: u32 = 420;
 
 /// Apply native rounded corners to the opaque window.
 #[cfg(target_os = "windows")]
@@ -37,32 +43,76 @@ pub fn apply_rounded_corners(window: &WebviewWindow) {
     }
 }
 
+/// 在工作区范围内计算居中偏上的窗口坐标：
+/// - 默认窗口放在屏幕工作区约 22% 高度处；
+/// - 用户把窗口拉高后（Issue #64），底部绝不超出工作区下沿（优先保证整窗完整可见）。
+fn clamp_upper_center(
+    work_pos: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+    win_size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    let max_x = work_pos.x + (work_size.width as i32 - win_size.width as i32).max(0);
+    let max_y = work_pos.y + (work_size.height as i32 - win_size.height as i32).max(0);
+    let desired_x = work_pos.x + (work_size.width as i32 - win_size.width as i32) / 2;
+    let desired_y = work_pos.y + (work_size.height as f64 * 0.22) as i32;
+
+    PhysicalPosition::new(
+        desired_x.clamp(work_pos.x, max_x),
+        desired_y.clamp(work_pos.y, max_y),
+    )
+}
+
+/// 启动时恢复上次保存的用户窗口逻辑尺寸，并夹紧到当前显示器工作区内，避免跨显示器
+/// 拔插后窗口比屏幕还大。
+pub fn restore_saved_size(window: &WebviewWindow, cfg: &AppConfig) {
+    let Some((saved_w, saved_h)) = cfg.window_size else {
+        return;
+    };
+    let mut target_w = saved_w.max(MIN_WINDOW_WIDTH);
+    let mut target_h = saved_h.max(MIN_WINDOW_HEIGHT);
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor().max(0.5);
+        let work = monitor.work_area();
+        let max_w = ((work.size.width as f64 / scale).floor() as u32).max(MIN_WINDOW_WIDTH);
+        let max_h = ((work.size.height as f64 / scale).floor() as u32).max(MIN_WINDOW_HEIGHT);
+        target_w = target_w.min(max_w);
+        target_h = target_h.min(max_h);
+    }
+    let _ = window.set_size(LogicalSize::new(target_w as f64, target_h as f64));
+}
+
 /// 窗口居中偏上——参照 Spotlight/Raycast 的位置习惯，不是正中央。
-/// 屏幕高度的约 22% 处起摆，比 50% 正中更符合"呼出即用"的视觉预期。
-///
-/// v0.4.1 把窗口从 750×500 放大到 860×560 时复核过这条逻辑：这里用的是
-/// `window.outer_size()`（整个窗口——v0.4.2 起 .panel 满铺窗口，两者已经
-/// 是同一个尺寸，见 app.css 里双框 bug 的修复说明），横向居中和纵向 22%
-/// 起摆都是相对屏幕尺寸的比例计算，不依赖任何写死的像素基准，换了窗口
-/// 尺寸不需要跟着改数。
+/// 若窗口当前处于最大化状态则跳过重定位，避免破坏最大化贴边状态。
 pub fn position_upper_center(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.is_maximized().unwrap_or(false) {
+        return Ok(());
+    }
     let Some(monitor) = window.current_monitor()? else {
         return Ok(());
     };
-    let screen_size = *monitor.size();
-    let screen_pos = *monitor.position();
+    let work = monitor.work_area();
     let win_size = window.outer_size()?;
-
-    let x = screen_pos.x + (screen_size.width as i32 - win_size.width as i32) / 2;
-    let y = screen_pos.y + (screen_size.height as f64 * 0.22) as i32;
-
-    window.set_position(PhysicalPosition::new(x, y))
+    let pos = clamp_upper_center(work.position, work.size, win_size);
+    window.set_position(pos)
 }
 
-/// 呼出：定位到居中偏上、显示、抢焦点，再广播一个事件给前端——
+/// 切换最大化 / 还原，返回切换后的最大化状态。
+pub fn toggle_maximize(window: &WebviewWindow) -> tauri::Result<bool> {
+    if window.is_maximized()? {
+        window.unmaximize()?;
+        Ok(false)
+    } else {
+        window.maximize()?;
+        Ok(true)
+    }
+}
+
+/// 呼出：未最大化时定位到居中偏上、显示、抢焦点，再广播一个事件给前端——
 /// 前端监听它来做"输入框自动聚焦、上次查询词全选"（设计文档的交互规则）。
 pub fn show_window(window: &WebviewWindow) {
-    let _ = position_upper_center(window);
+    if !window.is_maximized().unwrap_or(false) {
+        let _ = position_upper_center(window);
+    }
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit("dowse://shown", ());
@@ -77,5 +127,32 @@ pub fn toggle_window(window: &WebviewWindow) {
         hide_window(window);
     } else {
         show_window(window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_upper_center_keeps_default_window_at_upper_band() {
+        let pos = clamp_upper_center(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1040),
+            PhysicalSize::new(860, 560),
+        );
+        assert_eq!(pos.x, (1920 - 860) / 2);
+        assert_eq!(pos.y, (1040.0 * 0.22) as i32);
+    }
+
+    #[test]
+    fn clamp_upper_center_prevents_tall_resized_window_from_clipping_bottom() {
+        let pos = clamp_upper_center(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1040),
+            PhysicalSize::new(1400, 960),
+        );
+        assert_eq!(pos.x, (1920 - 1400) / 2);
+        assert_eq!(pos.y, 1040 - 960, "高窗口不能被 22% 起点顶出工作区下沿");
     }
 }

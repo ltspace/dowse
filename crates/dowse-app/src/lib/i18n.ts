@@ -72,9 +72,11 @@ interface Strings {
 	resizePreviewPane: string;
 	// 结果列表 aria
 	resultListLabel: string;
-	// 图钉
+	// 图钉与窗口最大化
 	pinUnpin: string;
 	pin: string;
+	windowMaximize: string;
+	windowRestore: string;
 	// 底部快捷键条
 	scHide: string;
 	scCopyPath: string;
@@ -119,6 +121,7 @@ interface Strings {
 	soDialogLabel: string;
 	soShow: string;
 	soHide: string;
+	soMaximize: string;
 	soNavigate: string;
 	soOpen: string;
 	soRevealFolder: string;
@@ -235,6 +238,8 @@ const zh: Strings = {
 	resultListLabel: '搜索结果',
 	pinUnpin: '取消固定（恢复失焦自动隐藏）',
 	pin: '固定（失焦不再自动隐藏）',
+	windowMaximize: '最大化窗口',
+	windowRestore: '还原窗口',
 	scHide: '隐藏',
 	scCopyPath: '复制路径',
 	scReveal: '打开所在文件夹',
@@ -273,6 +278,7 @@ const zh: Strings = {
 	soDialogLabel: '快捷键速查',
 	soShow: '呼出',
 	soHide: '隐藏',
+	soMaximize: '最大化',
 	soNavigate: '导航',
 	soOpen: '打开',
 	soRevealFolder: '跳转文件夹',
@@ -389,6 +395,8 @@ const en: Strings = {
 	resultListLabel: 'Search results',
 	pinUnpin: 'Unpin (resume auto-hide on blur)',
 	pin: 'Pin (stop auto-hide on blur)',
+	windowMaximize: 'Maximize window',
+	windowRestore: 'Restore window',
 	scHide: 'Hide',
 	scCopyPath: 'Copy path',
 	scReveal: 'Reveal in File Explorer',
@@ -427,6 +435,7 @@ const en: Strings = {
 	soDialogLabel: 'Shortcut cheat sheet',
 	soShow: 'Show',
 	soHide: 'Hide',
+	soMaximize: 'Maximize',
 	soNavigate: 'Navigate',
 	soOpen: 'Open',
 	soRevealFolder: 'Reveal folder',

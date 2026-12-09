@@ -141,6 +141,9 @@ pub fn run() {
             commands::open_storage_dir,
             commands::file_icon,
             commands::set_pinned,
+            commands::toggle_maximize,
+            commands::is_maximized,
+            commands::save_window_size,
             commands::hide_window,
             commands::report_shown_perf,
             commands::report_search_perf,
@@ -171,6 +174,7 @@ pub fn run() {
             let cfg = app.state::<ConfigState>().get();
             #[cfg(windows)]
             window_fx::apply_rounded_corners(&window);
+            window_fx::restore_saved_size(&window, &cfg);
             let _ = window_fx::position_upper_center(&window);
 
             // 设计文档："开机自启（可在托盘菜单关掉）"——默认开。只在用户没有

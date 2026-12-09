@@ -139,6 +139,7 @@ export function installMockRuntime(lang, mode) {
 	const callbacks = new Map();
 	let nextCallbackId = 1;
 	let nextListenerId = 1;
+	let mockMaximized = false;
 	const zh = lang === 'zh';
 	const highlight = (text, term) => {
 		const index = text.toLowerCase().indexOf(term.toLowerCase());
@@ -235,7 +236,13 @@ export function installMockRuntime(lang, mode) {
 						available_disk_bytes: 89_400_000_000
 					};
 				case 'open_storage_dir':
+				case 'save_window_size':
 					return null;
+				case 'is_maximized':
+					return mockMaximized;
+				case 'toggle_maximize':
+					mockMaximized = !mockMaximized;
+					return mockMaximized;
 				case 'get_rules':
 					return {
 						exclude_dirs: ['node_modules', 'target', '.git'],

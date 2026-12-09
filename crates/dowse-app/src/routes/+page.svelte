@@ -22,6 +22,7 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import GhostDropdown from '$lib/components/GhostDropdown.svelte';
 	import PinButton from '$lib/components/PinButton.svelte';
+	import MaximizeButton from '$lib/components/MaximizeButton.svelte';
 	import SettingsButton from '$lib/components/SettingsButton.svelte';
 	import AnimatedNumber from '$lib/components/AnimatedNumber.svelte';
 	import ShortcutOverlay from '$lib/components/ShortcutOverlay.svelte';
@@ -142,6 +143,7 @@
 	let typeMenuIndex = $state(0);
 	let sortMenuIndex = $state(0);
 	let pinned = $state(false);
+	let maximized = $state(false);
 	let shortcutOverlayOpen = $state(false);
 	let hotkeyLabel = $state('Alt+`');
 	/** 设置面板（Ctrl+, 打开）。跟 shortcutOverlayOpen 不同，这个面板里有真实
@@ -480,6 +482,11 @@
 			else api.hideWindow().catch((err) => console.error('hideWindow failed', err));
 			return;
 		}
+		if (e.key === 'F11') {
+			e.preventDefault();
+			void toggleMaximized();
+			return;
+		}
 		if (!e.ctrlKey || (e.key !== ',' && e.code !== 'Comma')) return;
 		e.preventDefault();
 		openSettingsPanel();
@@ -557,6 +564,14 @@
 	function togglePinned() {
 		pinned = !pinned;
 		api.setPinned(pinned).catch((err) => console.error('setPinned failed', err));
+	}
+
+	async function toggleMaximized() {
+		try {
+			maximized = await api.toggleMaximize();
+		} catch (err) {
+			console.error('toggleMaximize failed', err);
+		}
 	}
 
 	function showContextMenu(i: number) {
@@ -805,13 +820,20 @@
 	// 无边框窗口没有系统标题栏。搜索行的空白处充当拖动区域，但输入框、按钮
 	// 和菜单保留原本的点击行为，避免用户选文字或点筛选器时把窗口拖走。
 	function handleWindowDrag(e: MouseEvent) {
-		if (e.button !== 0 || e.detail > 1) return;
+		if (e.button !== 0 || e.detail > 1 || maximized) return;
 		const target = e.target;
 		if (!(target instanceof Element)) return;
 		if (target.closest('input, button, [role="button"], [role="menu"], [data-no-window-drag]')) return;
 		getCurrentWindow()
 			.startDragging()
 			.catch((err) => console.error('startDragging failed', err));
+	}
+
+	function handleWindowTitleDblClick(e: MouseEvent) {
+		const target = e.target;
+		if (!(target instanceof Element)) return;
+		if (target.closest('input, button, [role="button"], [role="menu"], [data-no-window-drag]')) return;
+		void toggleMaximized();
 	}
 
 	type ResizeDirection =
@@ -915,11 +937,39 @@
 		api.getHotkey().then((raw) => {
 			hotkeyLabel = formatHotkey(raw);
 		});
+		api
+			.isMaximized()
+			.then((val) => {
+				maximized = Boolean(val);
+			})
+			.catch(() => {});
+
+		let saveSizeTimer: ReturnType<typeof setTimeout> | null = null;
+		const handleWindowSizeChange = () => {
+			if (saveSizeTimer !== null) clearTimeout(saveSizeTimer);
+			saveSizeTimer = setTimeout(() => {
+				saveSizeTimer = null;
+				api
+					.isMaximized()
+					.then((isMax) => {
+						maximized = Boolean(isMax);
+						if (!maximized) return api.saveWindowSize();
+					})
+					.catch(() => {});
+			}, 350);
+		};
+		window.addEventListener('resize', handleWindowSizeChange);
 
 		document.addEventListener('click', handleDocumentClick);
 
 		const unlistenShown = listen('dowse://shown', () => {
 			refreshIndexStatus();
+			api
+				.isMaximized()
+				.then((val) => {
+					maximized = Boolean(val);
+				})
+				.catch(() => {});
 			// 窗口重新唤出时必须能看到活的进度，不能是呼出前那一刻的旧快照，
 			// 更不能是空白——建索引期间反复隐藏/唤出窗口是这套进度视图的
 			// 核心验收场景（症状 2/3）。
@@ -979,6 +1029,8 @@
 		});
 
 		return () => {
+			if (saveSizeTimer !== null) clearTimeout(saveSizeTimer);
+			window.removeEventListener('resize', handleWindowSizeChange);
 			splitResizeObserver.disconnect();
 			document.body.classList.remove('split-resizing');
 			document.removeEventListener('click', handleDocumentClick);
@@ -996,26 +1048,28 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<div class="panel">
-	{#each [
-		['North', 'n'],
-		['NorthEast', 'ne'],
-		['East', 'e'],
-		['SouthEast', 'se'],
-		['South', 's'],
-		['SouthWest', 'sw'],
-		['West', 'w'],
-		['NorthWest', 'nw']
-	] as resizeHandle}
-		<!-- svelte-ignore a11y_no_static_element_interactions: these transparent edges expose the native OS resize gesture for a frameless window -->
-		<div
-			class="window-resize-handle window-resize-{resizeHandle[1]}"
-			onmousedown={(e) => handleWindowResize(e, resizeHandle[0] as ResizeDirection)}
-			aria-hidden="true"
-		></div>
-	{/each}
+<div class="panel" class:maximized>
+	{#if !maximized}
+		{#each [
+			['North', 'n'],
+			['NorthEast', 'ne'],
+			['East', 'e'],
+			['SouthEast', 'se'],
+			['South', 's'],
+			['SouthWest', 'sw'],
+			['West', 'w'],
+			['NorthWest', 'nw']
+		] as resizeHandle}
+			<!-- svelte-ignore a11y_no_static_element_interactions: these transparent edges expose the native OS resize gesture for a frameless window -->
+			<div
+				class="window-resize-handle window-resize-{resizeHandle[1]}"
+				onmousedown={(e) => handleWindowResize(e, resizeHandle[0] as ResizeDirection)}
+				aria-hidden="true"
+			></div>
+		{/each}
+	{/if}
 	<!-- svelte-ignore a11y_no_static_element_interactions: the blank title area maps to the native OS window-drag gesture; interactive descendants are excluded in handleWindowDrag -->
-	<div class="search-row" onmousedown={handleWindowDrag}>
+	<div class="search-row" onmousedown={handleWindowDrag} ondblclick={handleWindowTitleDblClick}>
 		<svg class="search-icon" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
 			<circle cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.4" />
 			<path d="M12.2 12.2 16 16" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
@@ -1061,6 +1115,7 @@
 				ontoggle={openSortMenu}
 			/>
 			<PinButton {pinned} onclick={togglePinned} />
+			<MaximizeButton {maximized} onclick={toggleMaximized} />
 			<SettingsButton onclick={openSettingsPanel} />
 		</div>
 	</div>
@@ -1204,6 +1259,11 @@
 		border-radius: var(--radius-window);
 		border: 1px solid var(--panel-border);
 		overflow: hidden;
+	}
+
+	.panel.maximized {
+		border-radius: 0;
+		border: none;
 	}
 
 	/* 无边框窗口的原生缩放热区。边 6px、角 12px，角层级更高，既容易命中

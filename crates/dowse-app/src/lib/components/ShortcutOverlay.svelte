@@ -15,6 +15,7 @@
 		[
 			{ label: t.soShow, keys: [hotkey] },
 			{ label: t.soHide, keys: ['Esc'] },
+			{ label: t.soMaximize, keys: ['F11'] },
 			{ label: t.soNavigate, keys: ['↑', '↓'] },
 			{ label: t.soOpen, keys: ['↵'] },
 			{ label: t.soRevealFolder, keys: ['Ctrl', '↵'] }

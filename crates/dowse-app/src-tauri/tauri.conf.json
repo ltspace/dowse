@@ -19,7 +19,7 @@
         "minWidth": 640,
         "minHeight": 420,
         "resizable": true,
-        "maximizable": false,
+        "maximizable": true,
         "minimizable": false,
         "decorations": false,
         "transparent": false,
