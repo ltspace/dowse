@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { convertFileSrc } from '@tauri-apps/api/core';
 	import type { SearchHit, TextSegment } from '../types';
-	import { kindOf } from '$lib/fileKind';
+	import { kindOf } from '../fileKind';
 	import { middleEllipsis } from '../pathTruncate';
 	import ImageViewer from './ImageViewer.svelte';
 	import FileIcon from './FileIcon.svelte';

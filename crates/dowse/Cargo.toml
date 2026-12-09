@@ -39,7 +39,7 @@ tantivy = "0.26.1"
 tantivy-jieba = "0.20.0"
 unicode-script = "0.5.8"
 walkdir = "2.5.0"
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # 命令行 / MCP server 专属依赖：只有二进制入口用得到，门控在 `cli` feature 后面，
 # 让纯库用户（default-features = false）不必拉这几个包。

@@ -245,7 +245,7 @@ pub(crate) fn collect_index_files_with_progress(
         .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
     {
         files.push(path);
-        if files.len() % SCAN_PROGRESS_INTERVAL == 0 {
+        if files.len().is_multiple_of(SCAN_PROGRESS_INTERVAL) {
             on_progress(IndexProgress {
                 stage: IndexStage::Scanning,
                 processed: files.len(),
@@ -254,7 +254,7 @@ pub(crate) fn collect_index_files_with_progress(
             });
         }
     }
-    if !files.is_empty() && files.len() % SCAN_PROGRESS_INTERVAL != 0 {
+    if !files.is_empty() && !files.len().is_multiple_of(SCAN_PROGRESS_INTERVAL) {
         on_progress(IndexProgress {
             stage: IndexStage::Scanning,
             processed: files.len(),
@@ -775,7 +775,7 @@ fn rebuild_index_attempt(
             }
         }
         let processed = indexed + skipped;
-        if processed % PROGRESS_INTERVAL == 0 || processed == total {
+        if processed.is_multiple_of(PROGRESS_INTERVAL) || processed == total {
             on_progress(IndexProgress {
                 stage: IndexStage::Indexing,
                 processed,

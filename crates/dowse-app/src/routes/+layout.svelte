@@ -1,8 +1,8 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount } from 'svelte';
-	import { getConfig } from '$lib/api';
-	import { initializeLanguage } from '$lib/i18n';
+	import { getConfig } from '../lib/api';
+	import { initializeLanguage } from '../lib/i18n';
 
 	let { children } = $props();
 	let languageReady = $state(false);

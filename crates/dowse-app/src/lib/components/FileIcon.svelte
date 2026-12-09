@@ -1,6 +1,6 @@
 <script lang="ts" module>
-	import * as api from '$lib/api';
-	import { extOf, kindOf } from '$lib/fileKind';
+	import * as api from '../api';
+	import { extOf, kindOf } from '../fileKind';
 
 	// Rust 侧 FileIconCache 已经按扩展名缓存了系统图标本身；这层只是省掉
 	// "一屏结果里一堆同扩展名文件"时的重复 IPC 往返，不重复维护过期逻辑——

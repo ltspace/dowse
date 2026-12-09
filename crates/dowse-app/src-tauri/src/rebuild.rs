@@ -144,7 +144,7 @@ pub fn format_count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().rev().enumerate() {
-        if i != 0 && i % 3 == 0 {
+        if i != 0 && i.is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -612,13 +612,8 @@ mod tests {
     use super::*;
     use std::future::Future;
     use std::sync::mpsc;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
-
-    struct NoopWake;
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
 
     #[test]
     fn indexing_yields_and_keeps_exclusion_until_worker_finishes() {
@@ -631,8 +626,7 @@ mod tests {
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Ok(42)
         }));
-        let waker = Waker::from(Arc::new(NoopWake));
-        let first_poll = task.as_mut().poll(&mut Context::from_waker(&waker));
+        let first_poll = task.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let worker = started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let concurrent = tauri::async_runtime::block_on(guard.run(|| Ok(())));
         release_tx.send(()).unwrap();
@@ -654,10 +648,9 @@ mod tests {
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Ok(())
         }));
-        let waker = Waker::from(Arc::new(NoopWake));
         assert!(
             task.as_mut()
-                .poll(&mut Context::from_waker(&waker))
+                .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
         drop(task);

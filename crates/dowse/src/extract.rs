@@ -195,8 +195,9 @@ fn extract_xlsx(path: &Path) -> Option<String> {
 
     let sheet_names: Vec<String> = archive
         .file_names()
+        .filter_map(Result::ok)
         .filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
-        .map(|n| n.to_string())
+        .map(|n| n.into_owned())
         .collect();
     for name in sheet_names {
         let Ok(mut entry) = archive.by_name(&name) else {
@@ -223,8 +224,9 @@ fn extract_pptx(path: &Path) -> Option<String> {
 
     let mut slide_names: Vec<String> = archive
         .file_names()
+        .filter_map(Result::ok)
         .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
-        .map(|n| n.to_string())
+        .map(|n| n.into_owned())
         .collect();
     slide_names.sort();
 

@@ -5,7 +5,7 @@
 	import { open } from '@tauri-apps/plugin-dialog';
 	import { animate } from 'motion';
 
-	import * as api from '$lib/api';
+	import * as api from '../lib/api';
 	import type {
 		ExtGroup,
 		IndexingPhase,
@@ -15,29 +15,29 @@
 		SearchHit,
 		SortOption,
 		TextSegment
-	} from '$lib/types';
-	import ResultList from '$lib/components/ResultList.svelte';
-	import PreviewPane from '$lib/components/PreviewPane.svelte';
-	import ShortcutBar from '$lib/components/ShortcutBar.svelte';
-	import EmptyState from '$lib/components/EmptyState.svelte';
-	import GhostDropdown from '$lib/components/GhostDropdown.svelte';
-	import PinButton from '$lib/components/PinButton.svelte';
-	import MaximizeButton from '$lib/components/MaximizeButton.svelte';
-	import SettingsButton from '$lib/components/SettingsButton.svelte';
-	import AnimatedNumber from '$lib/components/AnimatedNumber.svelte';
-	import ShortcutOverlay from '$lib/components/ShortcutOverlay.svelte';
-	import IndexingStrip from '$lib/components/IndexingStrip.svelte';
-	import SettingsPanel from '$lib/components/SettingsPanel.svelte';
-	import { formatHotkey } from '$lib/hotkey';
-	import { t } from '$lib/i18n';
-	import { loadHistory, recordHistory, removeHistoryEntry, clearHistory } from '$lib/searchHistory';
-	import { reduceIndexingView, resolveErrorRecovery } from '$lib/indexingState';
+	} from '../lib/types';
+	import ResultList from '../lib/components/ResultList.svelte';
+	import PreviewPane from '../lib/components/PreviewPane.svelte';
+	import ShortcutBar from '../lib/components/ShortcutBar.svelte';
+	import EmptyState from '../lib/components/EmptyState.svelte';
+	import GhostDropdown from '../lib/components/GhostDropdown.svelte';
+	import PinButton from '../lib/components/PinButton.svelte';
+	import MaximizeButton from '../lib/components/MaximizeButton.svelte';
+	import SettingsButton from '../lib/components/SettingsButton.svelte';
+	import AnimatedNumber from '../lib/components/AnimatedNumber.svelte';
+	import ShortcutOverlay from '../lib/components/ShortcutOverlay.svelte';
+	import IndexingStrip from '../lib/components/IndexingStrip.svelte';
+	import SettingsPanel from '../lib/components/SettingsPanel.svelte';
+	import { formatHotkey } from '../lib/hotkey';
+	import { t } from '../lib/i18n';
+	import { loadHistory, recordHistory, removeHistoryEntry, clearHistory } from '../lib/searchHistory';
+	import { reduceIndexingView, resolveErrorRecovery } from '../lib/indexingState';
 	import {
 		SEARCH_PAGE_SIZE,
 		clampPageIndex,
 		pageCount,
 		pageOffset
-	} from '$lib/pagination.js';
+	} from '../lib/pagination.js';
 	import {
 		DEFAULT_SPLIT_RATIO,
 		SPLIT_DIVIDER_WIDTH,
@@ -45,7 +45,7 @@
 		normalizeSplitRatio,
 		splitRatioFromWidth,
 		splitWidthFromRatio
-	} from '$lib/splitPane.js';
+	} from '../lib/splitPane.js';
 
 	// 类型筛选 / 排序器两个幽灵态下拉的选项表——顺序即菜单里的显示顺序，
 	// 第一项永远是"默认值"（对应 GhostDropdown 的 defaultValue）。文案跟随系统语言。

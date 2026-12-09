@@ -126,7 +126,7 @@ fn main() -> Result<()> {
             let stats = rebuild_index_with_progress(&index_dir()?, &dir, |progress| {
                 if progress.stage == IndexStage::Indexing
                     && progress.processed > 0
-                    && progress.processed % 1000 == 0
+                    && progress.processed.is_multiple_of(1000)
                 {
                     if let Some(total) = progress.total {
                         println!("  已处理 {}/{} 个文件…", progress.processed, total);
@@ -222,7 +222,7 @@ fn add_root_cmd(dir: PathBuf) -> Result<()> {
     let stats = index_root_incremental_with_progress(&index, &dir, &mut updater, |progress| {
         if progress.stage == IndexStage::Indexing
             && progress.processed > 0
-            && progress.processed % 1000 == 0
+            && progress.processed.is_multiple_of(1000)
         {
             if let Some(total) = progress.total {
                 println!("  已处理 {}/{} 个文件…", progress.processed, total);

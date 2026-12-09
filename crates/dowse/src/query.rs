@@ -294,11 +294,11 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
         }
 
         // -词：前导减号排除。单独一个 `-` 不是操作数，忽略。
-        if let Some(rest) = tok.strip_prefix('-') {
-            if !rest.is_empty() {
-                g.excluded.push(rest.to_string());
-                continue;
-            }
+        if let Some(rest) = tok.strip_prefix('-')
+            && !rest.is_empty()
+        {
+            g.excluded.push(rest.to_string());
+            continue;
         }
 
         // 已知字段前缀。ext: 等未知字段一律落回内容词，原样交给 QueryParser

@@ -158,7 +158,7 @@ impl IndexUpdater {
                                 &mut outcome,
                             );
                             processed += 1;
-                            if processed % PROGRESS_INTERVAL == 0 {
+                            if processed.is_multiple_of(PROGRESS_INTERVAL) {
                                 on_progress(IndexProgress {
                                     stage: IndexStage::Indexing,
                                     processed,
@@ -312,7 +312,7 @@ impl IndexUpdater {
                     }
                 }
                 let processed = i + 1;
-                if processed % PROGRESS_INTERVAL == 0 || processed == total {
+                if processed.is_multiple_of(PROGRESS_INTERVAL) || processed == total {
                     on_progress(IndexProgress {
                         stage: IndexStage::Indexing,
                         processed,
