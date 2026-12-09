@@ -6,6 +6,46 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Added
+
+- Staged live indexing progress (`Scanning → Indexing → Committing → Merging`)
+  with accurate total progress bars once enumeration completes, mirrored in the
+  system tray tooltip (#71).
+- Custom index storage location in Settings → General showing disk usage and
+  free space, with safe copy → verify → atomic switch → cleanup migration of
+  index, rules, and OCR cache shared automatically across Desktop, CLI, and MCP
+  (#71).
+- Default skipping of dehydrated cloud-only placeholder files (OneDrive, iCloud,
+  Synology Drive) during indexing, configurable in Settings → Index rules and
+  via `dowse rules set --skip-cloud true|false` (#81).
+- Window maximize / restore toggle (`F11`, top-right button, or double-clicking
+  blank title-bar space), persistent custom window sizing across restarts, and
+  monitor work-area clamping (#64).
+- Comma-separated multi-tag AND queries (ASCII and fullwidth commas) and
+  `text:` / `content:` body-only operators excluding filename-only hits (#61).
+- Crash-safe generational full index rebuilds that build and validate into an
+  isolated `generations/` directory before atomically flipping the active
+  pointer (#52).
+
+### Changed
+
+- Upgraded Rust (`zip` 9.9, `rmcp` 3.11, `serde_json` 1.0.157, etc.) and
+  frontend (`@sveltejs/kit` 3, `vite` 8, `typescript` 6) dependencies to clear
+  Cargo and npm security advisories; raised workspace MSRV to Rust 1.89+.
+- Refreshed all README translations, OpenCode-based screenshots, and animated
+  demo GIFs (`docs/screenshots/demo.gif` and `docs/screenshots/demo.zh-CN.gif`).
+
+### Fixed
+
+- Preserved existing indexed roots when adding a folder fails, and silenced
+  caught panic output from third-party PDF/document extractors (#80).
+- Loaded OCR images via in-memory streams so hidden images are recognized,
+  isolated failed OCR results from the cache, and auto-invalidated legacy v1.2.1
+  empty OCR cache entries on startup (#72).
+- Prevented indexing UI freezes and potential OCR worker shutdown deadlocks.
+
 ## [1.2.1] - 2026-10-09
 
 ### Fixed
@@ -473,7 +513,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/ltspace/dowse/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ltspace/dowse/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ltspace/dowse/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ltspace/dowse/compare/v1.0.0...v1.1.0
