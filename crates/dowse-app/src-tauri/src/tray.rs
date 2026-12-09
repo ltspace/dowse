@@ -303,12 +303,36 @@ fn refresh_tooltip_on_main(app: &AppHandle) {
     let s = crate::i18n::strings();
     let tooltip = match snapshot.phase {
         IndexingPhase::Idle => s.idle_tooltip.to_string(),
-        IndexingPhase::Text => format!(
-            "{}{}{}",
-            s.tooltip_indexing_prefix,
-            crate::rebuild::format_count(snapshot.text_processed as u64),
-            s.tooltip_indexing_suffix
-        ),
+        IndexingPhase::Text => match snapshot.text_stage.as_str() {
+            "scanning" => {
+                if snapshot.text_processed > 0 {
+                    format!(
+                        "{}{}{}",
+                        s.tooltip_scanning_prefix,
+                        crate::rebuild::format_count(snapshot.text_processed as u64),
+                        s.tooltip_scanning_suffix
+                    )
+                } else {
+                    s.tooltip_scanning_idle.to_string()
+                }
+            }
+            "committing" => s.tooltip_committing.to_string(),
+            "merging" => s.tooltip_merging.to_string(),
+            _ => match snapshot.text_total {
+                Some(total) if total > 0 => format!(
+                    "{}{} / {}",
+                    s.tooltip_indexing_prefix,
+                    crate::rebuild::format_count(snapshot.text_processed as u64),
+                    crate::rebuild::format_count(total as u64),
+                ),
+                _ => format!(
+                    "{}{}{}",
+                    s.tooltip_indexing_prefix,
+                    crate::rebuild::format_count(snapshot.text_processed as u64),
+                    s.tooltip_indexing_suffix
+                ),
+            },
+        },
         IndexingPhase::Ocr => format!(
             "{}{} / {}",
             s.tooltip_ocr_prefix,

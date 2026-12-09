@@ -22,7 +22,7 @@ use crate::indexer::{
 };
 use crate::ocr::is_image;
 use crate::ocr_queue::OcrQueue;
-use crate::{Fields, IndexProgress, build_schema, register_tokenizers};
+use crate::{Fields, IndexProgress, IndexStage, build_schema, register_tokenizers};
 
 /// 长驻写入端（`IndexUpdater`）撞上杀软扫描瞬时冲突时的重试参数。判据复用
 /// `indexer::is_transient_writer_killed`——跟全量重建是同一个根因（见
@@ -84,6 +84,11 @@ impl IndexUpdater {
         })
     }
 
+    /// 返回此写入端服务的索引目录，供对账等内部路径做存储产物自排除。
+    pub(crate) fn index_dir(&self) -> &Path {
+        &self.index_dir
+    }
+
     /// 处理一批防抖合并后的变更，最后 commit 一次。
     /// commit 失败返回 Err，调用方（run_watch）负责把这批退回队列下轮重试。
     ///
@@ -132,7 +137,8 @@ impl IndexUpdater {
                         );
                     }
                     PendingOp::UpsertTree => {
-                        if Self::event_path_is_excluded(&change.path, &roots, &rules, true)
+                        if crate::storage::is_storage_artifact(&change.path, &this.index_dir)
+                            || Self::event_path_is_excluded(&change.path, &roots, &rules, true)
                             || crate::cloud::should_skip_path(&change.path, &rules)
                         {
                             outcome.removed += this.delete_tree(&change.path)?;
@@ -144,7 +150,9 @@ impl IndexUpdater {
                         // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
                         // `watch.rs::emit_upsert` 的说明。展开后逐个文件走跟普通
                         // `Upsert` 完全一样的先删后加逻辑。
-                        for file in walk_index_files(&change.path) {
+                        for file in walk_index_files(&change.path)
+                            .filter(|p| !crate::storage::is_storage_artifact(p, &this.index_dir))
+                        {
                             Self::tally_upsert(
                                 this.upsert_one(&file, &mut touched_image)?,
                                 &mut outcome,
@@ -152,7 +160,9 @@ impl IndexUpdater {
                             processed += 1;
                             if processed % PROGRESS_INTERVAL == 0 {
                                 on_progress(IndexProgress {
+                                    stage: IndexStage::Indexing,
                                     processed,
+                                    total: None,
                                     path: file.clone(),
                                 });
                             }
@@ -166,6 +176,14 @@ impl IndexUpdater {
                         outcome.removed += this.delete_tree(&change.path)?;
                     }
                 }
+            }
+            if processed > 0 {
+                on_progress(IndexProgress {
+                    stage: IndexStage::Committing,
+                    processed,
+                    total: None,
+                    path: PathBuf::new(),
+                });
             }
             // 顺序不变量同 `commit_index_tail` 的文档：队列必须先于 commit 落盘，
             // 崩溃后重复识别一张 pending 图片是幂等无害的，反过来会丢数据。
@@ -214,7 +232,8 @@ impl IndexUpdater {
         rules: &crate::IndexRules,
         touched_image: &mut bool,
     ) -> Result<AddOutcome> {
-        if Self::event_path_is_excluded(path, roots, rules, false)
+        if crate::storage::is_storage_artifact(path, &self.index_dir)
+            || Self::event_path_is_excluded(path, roots, rules, false)
             || crate::cloud::should_skip_path(path, rules)
         {
             self.delete_exact(path);
@@ -274,6 +293,13 @@ impl IndexUpdater {
             let mut skipped = 0usize;
             let mut skipped_oversize = 0usize;
             let mut touched_image = false;
+            let total = files.len();
+            on_progress(IndexProgress {
+                stage: IndexStage::Indexing,
+                processed: 0,
+                total: Some(total),
+                path: files.first().cloned().unwrap_or_default(),
+            });
             for (i, path) in files.iter().enumerate() {
                 match this.upsert_one(path, &mut touched_image)? {
                     AddOutcome::Indexed => indexed += 1,
@@ -286,13 +312,21 @@ impl IndexUpdater {
                     }
                 }
                 let processed = i + 1;
-                if processed % PROGRESS_INTERVAL == 0 {
+                if processed % PROGRESS_INTERVAL == 0 || processed == total {
                     on_progress(IndexProgress {
+                        stage: IndexStage::Indexing,
                         processed,
+                        total: Some(total),
                         path: path.clone(),
                     });
                 }
             }
+            on_progress(IndexProgress {
+                stage: IndexStage::Committing,
+                processed: total,
+                total: Some(total),
+                path: PathBuf::new(),
+            });
             // 顺序不变量同 `apply_with_progress`：OCR 队列必须先于 commit 落盘。
             let index_dir = this.index_dir.clone();
             commit_index_tail(

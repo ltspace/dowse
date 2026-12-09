@@ -52,11 +52,57 @@ test('终态快照可以从文本阶段交接到 OCR 进度条', () => {
 
 	assert.deepEqual(state, {
 		phase: 'ocr',
+		textStage: 'scanning',
 		textProcessed: 0,
+		textTotal: null,
 		textCurrentFile: '',
 		ocrProcessed: 3,
 		ocrTotal: 9
 	});
+});
+
+test('Issue #71: 分阶段进度按 scanning -> indexing -> committing -> merging 推进并保留 total', () => {
+	let state = idleIndexingView;
+
+	state = reduceIndexingView(state, {
+		type: 'text-progress',
+		progress: { stage: 'scanning', processed: 400, total: null, path: 'D:\\docs\\a.md' }
+	});
+	assert.equal(state.phase, 'text');
+	assert.equal(state.textStage, 'scanning');
+	assert.equal(state.textProcessed, 400);
+	assert.equal(state.textTotal, null);
+
+	state = reduceIndexingView(state, {
+		type: 'text-progress',
+		progress: { stage: 'indexing', processed: 250, total: 1200, path: 'D:\\docs\\b.pdf' }
+	});
+	assert.equal(state.textStage, 'indexing');
+	assert.equal(state.textProcessed, 250);
+	assert.equal(state.textTotal, 1200);
+
+	state = reduceIndexingView(state, {
+		type: 'text-progress',
+		progress: { stage: 'committing', processed: 1200, total: 1200, path: '' }
+	});
+	assert.equal(state.textStage, 'committing');
+	assert.equal(state.textProcessed, 1200);
+	assert.equal(state.textTotal, 1200);
+
+	state = reduceIndexingView(state, {
+		type: 'snapshot',
+		snapshot: {
+			phase: 'text',
+			text_stage: 'merging',
+			text_processed: 1200,
+			text_total: 1200,
+			text_current_file: '',
+			ocr_processed: 0,
+			ocr_total: 0
+		}
+	});
+	assert.equal(state.textStage, 'merging');
+	assert.equal(state.textTotal, 1200);
 });
 
 test('Issue #80: 已有索引时添加文件夹失败绝不提供覆盖全量重建按钮', () => {

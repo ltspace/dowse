@@ -21,15 +21,18 @@
 	// 按键不会漏进面板背后的搜索 UI。扩成设置面板后这套约定原样保留。
 
 	import { onMount, tick } from 'svelte';
+	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
-	import type { IndexRules, LangOption } from '../types';
+	import type { IndexRules, LangOption, StorageInfo } from '../types';
 	import { t, LANG_OVERRIDE_KEY } from '../i18n';
 	import { formatHotkey } from '../hotkey';
+	import { middleEllipsis } from '../pathTruncate';
 
 	let {
 		roots,
 		onclose,
-		onrebuild
+		onrebuild,
+		onstoragechanged
 	}: {
 		/** 已注册的全部索引根（display_path 清洗过）。"立即重建"只在恰好一个
 		 * 根时可用——`rebuild_index` 命令用单个目标目录整体替换索引，多根
@@ -40,6 +43,8 @@
 		/** 保存成功后触发一次重建——父组件负责实际调用 rebuild_index 并接管
 		 * 引导层展示，这里只管发出"该重建了"的意图。 */
 		onrebuild: () => void;
+		/** 存储位置迁移完成后通知父组件刷新索引状态（根目录/文档数/可用性）。 */
+		onstoragechanged?: () => void;
 	} = $props();
 
 	// 当前分区，默认停在「通用」。
@@ -52,6 +57,13 @@
 	let autostartEnabled = $state(false);
 	let lang = $state<LangOption>('auto');
 	let langChanged = $state(false); // 改过语言 → 显示"重启后生效"
+
+	// ── 索引存储位置状态（Issue #71） ───────────────────────────────────────
+	let storageInfo = $state<StorageInfo | null>(null);
+	let storageLoading = $state(true);
+	let storageMigrating = $state(false);
+	let storageMsg = $state('');
+	let storageMsgKind = $state<'info' | 'success' | 'error'>('info');
 
 	// ── 改键捕获态 ──────────────────────────────────────────────────────────
 	let capturing = $state(false); // 正在等用户按下新组合键
@@ -270,12 +282,80 @@
 			.catch((e) => console.error('setLang failed', e));
 	}
 
+	// ── 索引存储位置迁移与打开 ──────────────────────────────────────────────
+	async function refreshStorageInfo() {
+		storageLoading = true;
+		try {
+			storageInfo = await api.getStorageInfo();
+		} catch {
+			storageInfo = null;
+			storageMsg = t.setStorageLoadFailed;
+			storageMsgKind = 'error';
+		} finally {
+			storageLoading = false;
+		}
+	}
+
+	async function runStorageMigration(targetDir: string | null) {
+		if (storageMigrating) return;
+		storageMigrating = true;
+		storageMsg = t.setStorageMigrating;
+		storageMsgKind = 'info';
+		try {
+			const res = await api.migrateStorage(targetDir);
+			storageInfo = res.info;
+			if (res.cleanup_warning) {
+				storageMsg = t.setStorageMigratedWithWarning(res.cleanup_warning);
+				storageMsgKind = 'info';
+			} else {
+				storageMsg = t.setStorageMigrated(
+					t.formatBytes(res.copied_bytes),
+					res.had_existing_index
+				);
+				storageMsgKind = 'success';
+			}
+			onstoragechanged?.();
+		} catch (err) {
+			storageMsg = t.setStorageMigrateFailed(String(err));
+			storageMsgKind = 'error';
+		} finally {
+			storageMigrating = false;
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	async function pickStorageDir() {
+		if (storageMigrating) return;
+		const dir = await open({ directory: true, multiple: false, title: t.dialogPickStorageFolder });
+		if (!dir || Array.isArray(dir)) return;
+		await runStorageMigration(dir);
+	}
+
+	async function resetStorageDir() {
+		if (storageMigrating || !storageInfo?.is_custom) return;
+		await runStorageMigration(null);
+	}
+
+	async function openCurrentStorageDir() {
+		try {
+			await api.openStorageDir();
+		} catch (err) {
+			storageMsg = String(err);
+			storageMsgKind = 'error';
+		}
+	}
+
+	function requestClose() {
+		if (storageMigrating) return;
+		onclose();
+	}
+
 	// ── 键盘：Esc 关面板（捕获态例外，已在 captureKeydown 里先行拦截） ──────
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
-			onclose();
+			requestClose();
 		}
 	}
 
@@ -297,6 +377,8 @@
 			.catch(() => {
 				// 静默：通用区退回默认展示值即可。
 			});
+
+		void refreshStorageInfo();
 
 		// 索引规则初值（原逻辑）。
 		api
@@ -337,7 +419,7 @@
 <!-- 遮罩点击关闭，卡片上 stopPropagation 挡住冒泡，交互上等价于"点卡片外面
      才关"。遮罩用 div 而不是 <button> 包一切——面板里是真实表单控件，不能被
      外层按钮抢走点击事件。 -->
-<div class="scrim" role="presentation" onclick={onclose} onkeydown={handleKeydown}>
+<div class="scrim" role="presentation" onclick={requestClose} onkeydown={handleKeydown}>
 	<div
 		bind:this={cardEl}
 		class="card"
@@ -371,7 +453,13 @@
 					{t.setTabRules}
 				</button>
 			</div>
-			<button type="button" class="close" onclick={onclose} aria-label={t.setCloseLabel}>
+			<button
+				type="button"
+				class="close"
+				onclick={requestClose}
+				disabled={storageMigrating}
+				aria-label={t.setCloseLabel}
+			>
 				<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
 					<path
 						d="M1.5 1.5l9 9M10.5 1.5l-9 9"
@@ -448,6 +536,78 @@
 				</div>
 				{#if langChanged}
 					<p class="field-hint restart">{t.setLangRestartHint}</p>
+				{/if}
+			</div>
+
+			<!-- 索引存储位置（Issue #71） -->
+			<div class="field storage-field">
+				<div class="field-inline">
+					<span class="field-label">{t.setStorageLabel}</span>
+					{#if storageInfo && storageInfo.is_available}
+						<span class="storage-usage mono">
+							{t.setStorageUsage(
+								t.formatBytes(storageInfo.total_bytes),
+								storageInfo.available_disk_bytes !== null
+									? t.formatBytes(storageInfo.available_disk_bytes)
+									: null
+							)}
+						</span>
+					{/if}
+				</div>
+				<div
+					class="storage-path mono"
+					class:unavailable={storageInfo !== null && !storageInfo.is_available}
+					title={storageInfo?.storage_dir ?? ''}
+				>
+					{#if storageLoading && !storageInfo}
+						…
+					{:else if storageInfo}
+						{middleEllipsis(storageInfo.storage_dir)}
+					{:else}
+						—
+					{/if}
+				</div>
+				<div class="hotkey-row">
+					<button
+						type="button"
+						class="mini-btn"
+						onclick={pickStorageDir}
+						disabled={storageLoading || storageMigrating}
+					>
+						{t.setStorageChange}
+					</button>
+					<button
+						type="button"
+						class="mini-btn"
+						onclick={openCurrentStorageDir}
+						disabled={storageLoading || storageMigrating || !storageInfo?.is_available}
+					>
+						{t.setStorageOpen}
+					</button>
+					{#if storageInfo?.is_custom}
+						<button
+							type="button"
+							class="mini-btn"
+							onclick={resetStorageDir}
+							disabled={storageLoading || storageMigrating}
+						>
+							{t.setStorageReset}
+						</button>
+					{/if}
+				</div>
+				{#if storageInfo && !storageInfo.is_available}
+					<p class="field-hint restart">{t.setStorageUnavailable}</p>
+				{:else}
+					<p class="field-hint">{t.setStorageHint}</p>
+				{/if}
+				{#if storageMsg}
+					<p
+						class="status"
+						class:success={storageMsgKind === 'success'}
+						class:error={storageMsgKind === 'error'}
+					>
+						{storageMsg}
+					</p>
 				{/if}
 			</div>
 		{:else}
@@ -827,6 +987,42 @@
 
 	.status.error {
 		color: var(--fg-secondary);
+	}
+
+	.storage-field {
+		padding-top: 10px;
+		border-top: 1px solid var(--divider);
+	}
+
+	.storage-usage {
+		font-size: 11px;
+		color: var(--fg-tertiary);
+	}
+
+	.storage-path {
+		padding: 6px 9px;
+		font-size: 11.5px;
+		color: var(--fg-primary);
+		background: var(--row-hover);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.storage-path.unavailable {
+		border-color: var(--accent-border);
+		color: var(--fg-secondary);
+	}
+
+	.mono {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.mini-btn:disabled,
+	.close:disabled {
+		opacity: 0.45;
 	}
 
 	@keyframes scrim-in {

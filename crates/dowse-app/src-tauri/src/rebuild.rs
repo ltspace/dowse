@@ -79,8 +79,35 @@ impl RebuildGuard {
 
 #[derive(Serialize, Clone)]
 pub struct IndexProgressDto {
+    pub stage: String,
     pub processed: usize,
+    pub total: Option<usize>,
     pub path: String,
+}
+
+fn emit_text_progress(app: &AppHandle, progress: dowse::IndexProgress) {
+    let stage = progress.stage.as_str();
+    let display_path = if progress.path.as_os_str().is_empty() {
+        String::new()
+    } else {
+        dowse::display_path(&progress.path.to_string_lossy())
+    };
+    app.state::<IndexingStatus>().set_text_progress(
+        stage,
+        progress.processed,
+        progress.total,
+        display_path.clone(),
+    );
+    let _ = app.emit(
+        "dowse://rebuild-progress",
+        IndexProgressDto {
+            stage: stage.to_string(),
+            processed: progress.processed,
+            total: progress.total,
+            path: display_path,
+        },
+    );
+    crate::tray::refresh_tooltip(app);
 }
 
 #[derive(Serialize)]
@@ -167,18 +194,7 @@ pub fn perform_rebuild(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto
 
     let app_for_progress = app.clone();
     let rebuild_result = dowse::rebuild_index_with_progress(&index_dir, &target, move |progress| {
-        let display_path = dowse::display_path(&progress.path.to_string_lossy());
-        app_for_progress
-            .state::<IndexingStatus>()
-            .set_text_progress(progress.processed, display_path.clone());
-        let _ = app_for_progress.emit(
-            "dowse://rebuild-progress",
-            IndexProgressDto {
-                processed: progress.processed,
-                path: display_path,
-            },
-        );
-        crate::tray::refresh_tooltip(&app_for_progress);
+        emit_text_progress(&app_for_progress, progress);
     });
 
     let stats = match rebuild_result {
@@ -290,18 +306,7 @@ pub fn perform_add_root(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDt
         &target,
         &mut updater,
         move |progress| {
-            let display_path = dowse::display_path(&progress.path.to_string_lossy());
-            app_for_progress
-                .state::<IndexingStatus>()
-                .set_text_progress(progress.processed, display_path.clone());
-            let _ = app_for_progress.emit(
-                "dowse://rebuild-progress",
-                IndexProgressDto {
-                    processed: progress.processed,
-                    path: display_path,
-                },
-            );
-            crate::tray::refresh_tooltip(&app_for_progress);
+            emit_text_progress(&app_for_progress, progress);
         },
     );
     // 写入端用完立刻放掉——下面开只读 Searcher/重新挂监听都要求索引目录
@@ -400,18 +405,7 @@ pub fn perform_rebuild_root(app: &AppHandle, root: PathBuf) -> Result<IndexStats
     let app_for_progress = app.clone();
     let rebuild_result =
         dowse::rebuild_root_with_progress(&index_dir, &root, &mut updater, move |progress| {
-            let display_path = dowse::display_path(&progress.path.to_string_lossy());
-            app_for_progress
-                .state::<IndexingStatus>()
-                .set_text_progress(progress.processed, display_path.clone());
-            let _ = app_for_progress.emit(
-                "dowse://rebuild-progress",
-                IndexProgressDto {
-                    processed: progress.processed,
-                    path: display_path,
-                },
-            );
-            crate::tray::refresh_tooltip(&app_for_progress);
+            emit_text_progress(&app_for_progress, progress);
         });
     drop(updater);
 
@@ -442,6 +436,171 @@ pub fn perform_rebuild_root(app: &AppHandle, root: PathBuf) -> Result<IndexStats
         seconds: start.elapsed().as_secs_f64(),
         ocr_pending,
         skipped_oversize: None,
+    })
+}
+
+/// 设置面板展示的索引存储概况：当前目录、默认目录、可用性、4 项产物占用与所在卷剩余空间。
+#[derive(Serialize, Clone)]
+pub struct StorageInfoDto {
+    pub storage_dir: String,
+    pub default_storage_dir: String,
+    pub is_custom: bool,
+    pub is_available: bool,
+    pub total_bytes: u64,
+    pub index_bytes: u64,
+    pub ocr_queue_bytes: u64,
+    pub available_disk_bytes: Option<u64>,
+}
+
+/// 一次存储位置迁移的返回结果（含最新存储概况与可选的旧文件清理提醒）。
+#[derive(Serialize, Clone)]
+pub struct MigrateStorageResultDto {
+    pub info: StorageInfoDto,
+    pub copied_bytes: u64,
+    pub had_existing_index: bool,
+    pub cleanup_warning: Option<String>,
+}
+
+/// 读取当前存储目录概况（纯只读查询，不修改任何磁盘或配置状态）。
+pub fn build_storage_info(app: &AppHandle) -> Result<StorageInfoDto, String> {
+    let default_dir = crate::config::default_storage_dir().map_err(|e| e.to_string())?;
+    let configured = app
+        .state::<ConfigState>()
+        .get()
+        .storage_dir
+        .filter(|p| !p.as_os_str().is_empty());
+    let is_custom = configured
+        .as_deref()
+        .is_some_and(|p| !dowse::same_root_path(p, &default_dir));
+    let storage_dir = configured.unwrap_or_else(|| default_dir.clone());
+    let is_available = dowse::is_storage_location_available(&storage_dir);
+    let index_dir = storage_dir.join("index");
+    let usage = if is_available {
+        dowse::measure_storage_usage(&index_dir)
+    } else {
+        dowse::StorageUsage::default()
+    };
+    let available_disk_bytes = if is_available {
+        dowse::available_disk_bytes(&storage_dir)
+    } else {
+        None
+    };
+
+    Ok(StorageInfoDto {
+        storage_dir: dowse::display_path(&storage_dir.to_string_lossy()),
+        default_storage_dir: dowse::display_path(&default_dir.to_string_lossy()),
+        is_custom,
+        is_available,
+        total_bytes: usage.total_bytes,
+        index_bytes: usage.index_bytes,
+        ocr_queue_bytes: usage.ocr_queue_bytes,
+        available_disk_bytes,
+    })
+}
+
+/// 将索引存储位置安全迁移到新目录（`target_storage_dir == None` 表示恢复默认目录）。
+///
+/// 顺序不变量（Issue #71）：
+/// 1. 停掉常驻监听与 OCR worker，保证无后台写入竞争；
+/// 2. 调用 `dowse::migrate_storage_files` 完成 复制 → 目标只读打开校验（失败自动回滚，
+///    源目录一字节不动）；
+/// 3. 原子写 `config.json` 指向新存储目录；
+/// 4. 驱逐旧 `OcrQueue` 单例、重载新目录 `rules.json`、替换/释放旧 `Searcher`（释放旧
+///    目录上的 mmap 句柄）；
+/// 5. 尽力清理旧目录文件（若外部 CLI/MCP 仍占用则返回非致命 warning）；
+/// 6. 用新目录重新启动监听并刷新托盘菜单与提示。
+pub fn perform_migrate_storage(
+    app: &AppHandle,
+    target_storage_dir: Option<PathBuf>,
+) -> Result<MigrateStorageResultDto, String> {
+    let default_dir = crate::config::default_storage_dir().map_err(|e| e.to_string())?;
+    let old_storage_dir = crate::config::current_storage_dir().map_err(|e| e.to_string())?;
+    let old_index_dir = old_storage_dir.join("index");
+
+    let new_storage_dir = match target_storage_dir {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => default_dir.clone(),
+    };
+    let new_index_dir = new_storage_dir.join("index");
+
+    app.state::<WatchController>().stop();
+    crate::tray::set_busy(app, true);
+    crate::tray::refresh_tooltip(app);
+
+    let outcome = match dowse::migrate_storage_files(&old_index_dir, &new_index_dir) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            restart_watch_after_root_op(app, &old_index_dir);
+            crate::tray::set_busy(app, false);
+            crate::tray::refresh_tooltip(app);
+            return Err(err.to_string());
+        }
+    };
+
+    let next_config_dir = if dowse::same_root_path(&new_storage_dir, &default_dir) {
+        None
+    } else {
+        Some(new_storage_dir.clone())
+    };
+    if let Err(err) = app.state::<ConfigState>().set_storage_dir(next_config_dir) {
+        let _ = dowse::cleanup_old_storage(&new_index_dir);
+        restart_watch_after_root_op(app, &old_index_dir);
+        crate::tray::set_busy(app, false);
+        crate::tray::refresh_tooltip(app);
+        return Err(format!("保存存储位置配置失败: {err}"));
+    }
+
+    dowse::OcrQueue::evict(&old_index_dir);
+    dowse::reload_active_rules(&new_index_dir);
+
+    if outcome.had_existing_index {
+        match dowse::Searcher::open(&new_index_dir) {
+            Ok(searcher) => app.state::<SearchState>().replace(searcher),
+            Err(err) => {
+                // 前面已经校验过可读，这里防御性回滚配置并恢复旧状态。
+                let old_cfg = if dowse::same_root_path(&old_storage_dir, &default_dir) {
+                    None
+                } else {
+                    Some(old_storage_dir.clone())
+                };
+                let _ = app.state::<ConfigState>().set_storage_dir(old_cfg);
+                let _ = dowse::cleanup_old_storage(&new_index_dir);
+                restart_watch_after_root_op(app, &old_index_dir);
+                crate::tray::set_busy(app, false);
+                crate::tray::refresh_tooltip(app);
+                return Err(format!("切换到新索引失败: {err}"));
+            }
+        }
+    } else {
+        app.state::<SearchState>().clear();
+    }
+
+    // 此时 WatchController、OcrQueue 与旧 Searcher 都已释放，安全清理旧位置文件。
+    let cleanup_warning = dowse::cleanup_old_storage(&old_index_dir);
+
+    restart_watch_after_root_op(app, &new_index_dir);
+    crate::tray::set_busy(app, false);
+    crate::tray::refresh_menu(app);
+    crate::tray::refresh_tooltip(app);
+
+    crate::logging::log_line(
+        "storage",
+        &format!(
+            "存储位置已迁移: {} -> {} (copied={} bytes, had_index={}, warning={})",
+            old_storage_dir.display(),
+            new_storage_dir.display(),
+            outcome.copied_bytes,
+            outcome.had_existing_index,
+            cleanup_warning.as_deref().unwrap_or("none")
+        ),
+    );
+
+    let info = build_storage_info(app)?;
+    Ok(MigrateStorageResultDto {
+        info,
+        copied_bytes: outcome.copied_bytes,
+        had_existing_index: outcome.had_existing_index,
+        cleanup_warning,
     })
 }
 

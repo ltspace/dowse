@@ -42,6 +42,7 @@ interface Strings {
 	// 目录选择对话框标题
 	dialogPickIndexFolder: string;
 	dialogAddFolder: string;
+	dialogPickStorageFolder: string;
 	// toast
 	toastOpenFailed: (err: string) => string;
 	toastRevealFailed: (err: string) => string;
@@ -87,6 +88,14 @@ interface Strings {
 	esNoIndexSub: string;
 	esPickAndIndex: string;
 	esCountUnit: string;
+	esStageScanning: string;
+	esStageIndexing: string;
+	esStageCommitting: string;
+	esStageMerging: string;
+	esScannedUnit: string;
+	esProgressOfTotal: (total: string, percent: number) => string;
+	esCommittingHint: string;
+	esMergingHint: string;
 	esErrorTitle: string;
 	esUnknownError: string;
 	esRepick: string;
@@ -145,6 +154,20 @@ interface Strings {
 	// 通用区 - 开/关两态（开机自启）
 	setOn: string;
 	setOff: string;
+	// 通用区 - 索引存储位置（Issue #71）
+	setStorageLabel: string;
+	setStorageUsage: (used: string, free: string | null) => string;
+	setStorageChange: string;
+	setStorageOpen: string;
+	setStorageReset: string;
+	setStorageMigrating: string;
+	setStorageMigrated: (copied: string, hadIndex: boolean) => string;
+	setStorageMigratedWithWarning: (warning: string) => string;
+	setStorageMigrateFailed: (err: string) => string;
+	setStorageUnavailable: string;
+	setStorageHint: string;
+	setStorageLoadFailed: string;
+	formatBytes: (bytes: number) => string;
 	// 索引规则面板（Ctrl+, 打开）
 	rpTitle: string;
 	rpCloseLabel: string;
@@ -184,6 +207,7 @@ const zh: Strings = {
 	pageStatus: (page, total) => `第 ${page} 页，共 ${total} 页`,
 	dialogPickIndexFolder: '选择要索引的目录',
 	dialogAddFolder: '选择要添加的文件夹',
+	dialogPickStorageFolder: '选择索引存储目录',
 	toastOpenFailed: (err) => `文件打开失败：${err}`,
 	toastRevealFailed: (err) => `定位文件夹失败：${err}`,
 	toastPathCopied: '路径已复制。',
@@ -222,6 +246,14 @@ const zh: Strings = {
 	esNoIndexSub: '选择一个目录开始建索引，之后可在托盘菜单重建。',
 	esPickAndIndex: '选择目录并建索引',
 	esCountUnit: '篇',
+	esStageScanning: '正在扫描文件',
+	esStageIndexing: '正在建立索引',
+	esStageCommitting: '正在提交索引',
+	esStageMerging: '正在优化索引',
+	esScannedUnit: '已发现文件',
+	esProgressOfTotal: (total, percent) => `共 ${total} 个文件 · ${percent}%`,
+	esCommittingHint: '正在将索引写入磁盘，请稍候…',
+	esMergingHint: '正在合并索引段，即将完成…',
 	esErrorTitle: '索引操作失败。',
 	esUnknownError: '未知错误。',
 	esRepick: '重新选择目录',
@@ -271,6 +303,26 @@ const zh: Strings = {
 	setLangRestartHint: '重启后生效。',
 	setOn: '开',
 	setOff: '关',
+	setStorageLabel: '索引存储位置',
+	setStorageUsage: (used, free) => (free ? `已占 ${used} · 剩余 ${free}` : `已占 ${used}`),
+	setStorageChange: '更改位置…',
+	setStorageOpen: '打开文件夹',
+	setStorageReset: '恢复默认',
+	setStorageMigrating: '正在迁移索引数据并校验，请勿关闭程序…',
+	setStorageMigrated: (copied, hadIndex) =>
+		hadIndex ? `迁移完成（已复制 ${copied}），已自动切换并校验通过。` : '存储位置已更新。',
+	setStorageMigratedWithWarning: (warning) =>
+		`已切换到新位置，但部分旧文件未能自动清理：${warning}`,
+	setStorageMigrateFailed: (err) => `迁移失败（原索引未受影响）：${err}`,
+	setStorageUnavailable: '当前自定义存储目录不可访问；不会自动回退到系统盘，请重新连接磁盘或切换到可用目录。',
+	setStorageHint: '索引数据、规则与 OCR 缓存会整体迁移，CLI 与 MCP 自动同步。',
+	setStorageLoadFailed: '无法读取索引存储信息。',
+	formatBytes: (bytes) => {
+		if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+		if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+		if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		return `${bytes} B`;
+	},
 	rpTitle: '索引规则',
 	rpCloseLabel: '关闭索引规则面板',
 	rpExcludeDirsLabel: '排除目录',
@@ -309,6 +361,7 @@ const en: Strings = {
 	pageStatus: (page, total) => `Page ${page} of ${total}`,
 	dialogPickIndexFolder: 'Choose a folder to index',
 	dialogAddFolder: 'Choose a folder to add',
+	dialogPickStorageFolder: 'Choose index storage folder',
 	toastOpenFailed: (err) => `Could not open file: ${err}`,
 	toastRevealFailed: (err) => `Could not reveal folder: ${err}`,
 	toastPathCopied: 'Path copied.',
@@ -347,6 +400,14 @@ const en: Strings = {
 	esNoIndexSub: 'Pick a folder to start indexing. You can rebuild later from the tray menu.',
 	esPickAndIndex: 'Pick a folder and index',
 	esCountUnit: 'docs',
+	esStageScanning: 'Scanning files',
+	esStageIndexing: 'Indexing files',
+	esStageCommitting: 'Committing index',
+	esStageMerging: 'Optimizing index',
+	esScannedUnit: 'files found',
+	esProgressOfTotal: (total, percent) => `of ${total} files · ${percent}%`,
+	esCommittingHint: 'Writing index to disk…',
+	esMergingHint: 'Merging index segments, almost done…',
 	esErrorTitle: 'Indexing failed.',
 	esUnknownError: 'Unknown error.',
 	esRepick: 'Pick another folder',
@@ -396,6 +457,27 @@ const en: Strings = {
 	setLangRestartHint: 'Takes effect after restart.',
 	setOn: 'On',
 	setOff: 'Off',
+	setStorageLabel: 'Index storage',
+	setStorageUsage: (used, free) => (free ? `${used} used · ${free} free` : `${used} used`),
+	setStorageChange: 'Change…',
+	setStorageOpen: 'Open folder',
+	setStorageReset: 'Reset default',
+	setStorageMigrating: 'Migrating and verifying index data…',
+	setStorageMigrated: (copied, hadIndex) =>
+		hadIndex ? `Migrated (${copied} copied) and verified.` : 'Storage location updated.',
+	setStorageMigratedWithWarning: (warning) =>
+		`Switched to the new location, but some old files could not be removed: ${warning}`,
+	setStorageMigrateFailed: (err) => `Migration failed (original index untouched): ${err}`,
+	setStorageUnavailable:
+		'Custom storage folder is currently unreachable. Dowse will not silently fall back to the system drive; reconnect the drive or switch to an available folder.',
+	setStorageHint: 'Moves index, rules, and OCR cache together; CLI and MCP follow automatically.',
+	setStorageLoadFailed: 'Could not read storage info.',
+	formatBytes: (bytes) => {
+		if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+		if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+		if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		return `${bytes} B`;
+	},
 	rpTitle: 'Index rules',
 	rpCloseLabel: 'Close index rules panel',
 	rpExcludeDirsLabel: 'Excluded folders',

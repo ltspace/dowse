@@ -14,7 +14,7 @@ use crate::highlight::{TextSegment, highlight_name, segments_from_ranges};
 use crate::indexing_status::{IndexingSnapshot, IndexingStatus};
 use crate::logging;
 use crate::perf::HotkeyPerfState;
-use crate::rebuild::{IndexStatsDto, RebuildGuard};
+use crate::rebuild::{IndexStatsDto, MigrateStorageResultDto, RebuildGuard, StorageInfoDto};
 use crate::state::SearchState;
 use crate::window_fx;
 
@@ -439,4 +439,42 @@ pub fn report_search_perf(e2e_ms: f64, net_ms: f64, debounce_ms: u32) {
             net_ms.round() as i64
         ),
     );
+}
+
+/// 查询当前索引存储位置、可用性、落盘体积明细与目标磁盘剩余空间（Issue #71）。
+#[tauri::command]
+pub fn get_storage_info(app: tauri::AppHandle) -> Result<StorageInfoDto, String> {
+    crate::rebuild::build_storage_info(&app)
+}
+
+/// 将索引及元数据/规则/OCR 缓存安全迁移到新存储目录；`target_dir` 为 `None` 表示
+/// 恢复默认目录。通过 `RebuildGuard` 串行化，避免与重建/加根并发踩踏。
+#[tauri::command]
+pub async fn migrate_storage(
+    app: tauri::AppHandle,
+    target_dir: Option<String>,
+) -> Result<MigrateStorageResultDto, String> {
+    let guard = app.state::<RebuildGuard>().inner().clone();
+    let parsed_target = target_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    guard
+        .run(move || crate::rebuild::perform_migrate_storage(&app, parsed_target))
+        .await
+}
+
+/// 在文件资源管理器中打开当前索引存储目录。
+#[tauri::command]
+pub fn open_storage_dir(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = crate::config::current_storage_dir().map_err(|e| e.to_string())?;
+    if !dowse::is_storage_location_available(&dir) {
+        return Err(format!("存储目录当前不可访问: {}", dir.display()));
+    }
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建存储目录: {e}"))?;
+    }
+    app.opener()
+        .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(|e| e.to_string())
 }

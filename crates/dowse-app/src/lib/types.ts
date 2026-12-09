@@ -53,9 +53,14 @@ export interface IndexRules {
 	skip_cloud_placeholders: boolean;
 }
 
-/** `dowse://rebuild-progress` 事件载荷——建索引期间每处理若干文件推一次。 */
+/** 文本建索引期间的细分阶段，跟 Rust 侧 `dowse::IndexStage::as_str()` 一一对应。 */
+export type IndexingStage = 'scanning' | 'indexing' | 'committing' | 'merging';
+
+/** `dowse://rebuild-progress` 事件载荷——建索引期间按阶段与处理节奏推送。 */
 export interface IndexProgress {
+	stage?: IndexingStage;
 	processed: number;
+	total?: number | null;
 	path: string;
 }
 
@@ -74,7 +79,9 @@ export type IndexingPhase = 'idle' | 'text' | 'ocr';
 /// 不能是一片空白或者停在呼出前那一刻的旧状态。
 export interface IndexingSnapshot {
 	phase: IndexingPhase;
+	text_stage?: IndexingStage | '';
 	text_processed: number;
+	text_total?: number | null;
 	text_current_file: string;
 	ocr_processed: number;
 	ocr_total: number;
@@ -97,4 +104,24 @@ export interface AppSettings {
 	hotkey: string;
 	autostart_enabled: boolean;
 	lang: LangOption;
+}
+
+/// 索引存储位置概况，跟 Rust 侧 `rebuild.rs::StorageInfoDto` 一一对应。
+export interface StorageInfo {
+	storage_dir: string;
+	default_storage_dir: string;
+	is_custom: boolean;
+	is_available: boolean;
+	total_bytes: number;
+	index_bytes: number;
+	ocr_queue_bytes: number;
+	available_disk_bytes: number | null;
+}
+
+/// 一次存储位置迁移的返回结果，跟 Rust 侧 `rebuild.rs::MigrateStorageResultDto` 一一对应。
+export interface MigrateStorageResult {
+	info: StorageInfo;
+	copied_bytes: number;
+	had_existing_index: boolean;
+	cleanup_warning: string | null;
 }

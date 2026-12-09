@@ -20,4 +20,10 @@ impl SearchState {
         let mut guard = self.0.lock().expect("search state mutex poisoned");
         *guard = Some(searcher);
     }
+
+    /// 释放当前 `Searcher` 及其 mmap 句柄（例如迁移到空白新存储位置时）。
+    pub fn clear(&self) {
+        let mut guard = self.0.lock().expect("search state mutex poisoned");
+        *guard = None;
+    }
 }

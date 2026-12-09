@@ -160,7 +160,7 @@ pub fn index_root_incremental_with_progress(
     index_dir: &Path,
     new_root: &Path,
     updater: &mut IndexUpdater,
-    on_progress: impl FnMut(IndexProgress),
+    mut on_progress: impl FnMut(IndexProgress),
 ) -> Result<IndexStats> {
     let start = Instant::now();
     let new_root = new_root
@@ -176,7 +176,13 @@ pub fn index_root_incremental_with_progress(
     // walkdir。两条路径产出的文件清单都已按 active rules 的排除目录过滤，下面逐
     // 文件 upsert 感知不到是哪条路径来的（扩展名 / 体积上限在建文档时判定）。
     // active rules 已由 `IndexUpdater::open` 在打开这个索引时加载进进程级全局。
-    let (files, usn_cursors) = crate::indexer::collect_index_files(&new_root);
+    let rules = crate::rules::active_rules();
+    let (files, usn_cursors) = crate::indexer::collect_index_files_with_progress(
+        &new_root,
+        index_dir,
+        rules,
+        &mut on_progress,
+    );
 
     let (indexed, skipped, skipped_oversize) =
         updater.upsert_files_with_progress(&files, on_progress)?;

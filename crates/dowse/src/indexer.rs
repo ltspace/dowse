@@ -54,12 +54,52 @@ pub(crate) enum AddOutcome {
 /// 回调，只是各自选了不同的上报/打印间隔，逻辑不重复一份。
 pub(crate) const PROGRESS_INTERVAL: usize = 50;
 
-/// 单次进度汇报：累计处理数（收录 + 跳过），和刚处理完的那个文件路径。
+/// 扫描文件列表阶段的进度汇报节奏：扫描只做目录遍历，不打开文件内容，节奏比
+/// 收录阶段粗一些，但足以让几十万文件的目录在进入逐文件抽取前就持续看到数字上涨。
+pub(crate) const SCAN_PROGRESS_INTERVAL: usize = 200;
+
+/// 索引构建期间所处的真实阶段。
+///
+/// 以前 UI 在扫描、提交、段合并三段空白期里数字完全冻结，用户无从判断程序是
+/// 正常在干活还是卡死（Issue #71）。显式拆成 4 个阶段后，上层可以如实展示当前
+/// 环节，而不用画虚假进度条。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStage {
+    /// 正在枚举目录树（MFT 快速枚举或 walkdir 遍历），`total` 尚未知。
+    Scanning,
+    /// 正在逐文件抽取文本并写入缓冲，`total` 通常为本次待处理文件总数。
+    Indexing,
+    /// 所有文件已送入缓冲，正在落盘 OCR 队列并提交 tantivy 事务。
+    Committing,
+    /// 正在等待 tantivy 后台段合并线程结束以释放文件句柄。
+    Merging,
+}
+
+impl IndexStage {
+    /// 跨 IPC / JSON 使用的稳定小写阶段标识。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Scanning => "scanning",
+            Self::Indexing => "indexing",
+            Self::Committing => "committing",
+            Self::Merging => "merging",
+        }
+    }
+}
+
+/// 单次进度汇报：当前阶段、累计计数、可选总数，和最近碰到的文件路径。
 #[derive(Debug, Clone)]
 pub struct IndexProgress {
-    /// 到目前为止累计处理的文件数（收录 + 跳过一起算）。
+    /// 当前所处的构建阶段。
+    pub stage: IndexStage,
+    /// 当前阶段的累计计数：
+    /// - `Scanning`：已发现的文件数；
+    /// - `Indexing` / `Committing` / `Merging`：累计处理的文件数（收录 + 跳过）。
     pub processed: usize,
-    /// 刚处理完的那个文件路径。
+    /// 待处理文件总数；枚举完成进入 `Indexing` 后有确定值，`Scanning` 或
+    /// 流式增量路径下为 `None`。
+    pub total: Option<usize>,
+    /// 最近发现或处理完的文件路径；提交/合并阶段为空路径。
     pub path: PathBuf,
 }
 
@@ -69,20 +109,29 @@ const REMOVE_DIR_ALL_RETRIES: u32 = 4;
 /// 重试的起始等待时长，按 2 倍指数退避递增（50ms、100ms、200ms、400ms）。
 const REMOVE_DIR_ALL_RETRY_BASE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// 删整个目录，撞上 `PermissionDenied` 时按指数退避重试几次再放弃。
+fn is_transient_remove_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
+    ) || err.raw_os_error() == Some(32)
+}
+
+/// 删整个目录，撞上 Windows 句柄延迟释放（`PermissionDenied`、`DirectoryNotEmpty`
+/// / `ERROR_DIR_NOT_EMPTY`、`ERROR_SHARING_VIOLATION`）时按指数退避重试几次再放弃。
 ///
-/// Windows 下删索引目录是 flaky 测试和生产 rebuild 共同的根因：tantivy 的
+/// Windows 下删索引目录是 flaky 测试、生产 rebuild 与存储目录迁移共同的根因：tantivy 的
 /// mmap/合并线程、notify 的目录句柄、OCR worker 释放句柄都不一定跟"调用方
-/// 认为已经用完了"这个时间点同步——句柄晚释放几十毫秒很常见。标准库的
-/// `remove_dir_all` 只试一次，撞上未释放的句柄就直接报错；这里给它一点
-/// 时间让句柄自然释放，仍然只在 `PermissionDenied` 上重试，别的错误
-/// （目录本来就不存在等）照常直接透传，不掩盖真实故障。
+/// 认为已经用完了"这个时间点同步——句柄晚释放几十毫秒很常见，文件进入
+/// delete-pending 状态会让 `remove_dir_all` 报 `PermissionDenied` 或 `os error 145`
+/// （目录不是空的）。标准库只试一次就会直接报错；这里给它一点时间让句柄自然
+/// 释放，别的错误（目录本来就不存在等）照常直接透传，不掩盖真实故障。
 pub fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
     let mut delay = REMOVE_DIR_ALL_RETRY_BASE_DELAY;
     for attempt in 1..=REMOVE_DIR_ALL_RETRIES {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(err) if attempt > 1 && err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if is_transient_remove_error(&err) => {
                 eprintln!(
                     "删除目录 {} 遇到句柄未释放（第 {attempt}/{REMOVE_DIR_ALL_RETRIES} 次重试前等待 {delay:?}）: {err}",
                     path.display()
@@ -93,7 +142,11 @@ pub fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
             Err(err) => return Err(err),
         }
     }
-    std::fs::remove_dir_all(path)
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// 遍历 root 下所有该收录的文件路径，统一应用跳过规则（排除目录、隐藏目录）。
@@ -140,27 +193,61 @@ pub(crate) fn walk_index_files_with(
 /// 流程——诚实降级不只是"没权限就降级"，"权限看着有、用起来失败"也要兜底。
 ///
 /// 全量重建（[`rebuild_index_attempt`]）和增量补扫单个根（`roots::index_root_incremental`）
-/// 共用这一处枚举 + 卷能力探测，保证两条路径"哪些文件算数、走不走 MFT 快车道、
-/// 拍不拍 USN 游标基线"完全一致。
-pub(crate) fn collect_index_files(
+/// 共用这一处枚举 + 卷能力探测，并在扫描期间通过 `on_progress` 实时上报
+/// [`IndexStage::Scanning`] 进度，保证两条路径"哪些文件算数、走不走 MFT 快车道、
+/// 拍不拍 USN 游标基线、何时吐扫描进度"完全一致。
+pub(crate) fn collect_index_files_with_progress(
     target_dir: &Path,
-) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
-    collect_index_files_with(target_dir, crate::rules::active_rules())
-}
-
-fn collect_index_files_with(
-    target_dir: &Path,
+    index_dir: &Path,
     rules: std::sync::Arc<crate::rules::IndexRules>,
+    on_progress: &mut impl FnMut(IndexProgress),
 ) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
+    on_progress(IndexProgress {
+        stage: IndexStage::Scanning,
+        processed: 0,
+        total: None,
+        path: target_dir.to_path_buf(),
+    });
     if let RootCapability::Fast { volume } = volume::probe_root_capability(target_dir)
-        && let Some(result) = collect_via_mft(&volume, target_dir, &rules)
+        && let Some((files, cursors)) = collect_via_mft(&volume, target_dir, &rules)
     {
-        return result;
+        let files: Vec<PathBuf> = files
+            .into_iter()
+            .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
+            .collect();
+        if !files.is_empty() {
+            on_progress(IndexProgress {
+                stage: IndexStage::Scanning,
+                processed: files.len(),
+                total: None,
+                path: files.last().cloned().unwrap_or_default(),
+            });
+        }
+        return (files, cursors);
     }
-    (
-        walk_index_files_with(target_dir, rules).collect(),
-        HashMap::new(),
-    )
+    let mut files = Vec::new();
+    for path in walk_index_files_with(target_dir, rules)
+        .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
+    {
+        files.push(path);
+        if files.len() % SCAN_PROGRESS_INTERVAL == 0 {
+            on_progress(IndexProgress {
+                stage: IndexStage::Scanning,
+                processed: files.len(),
+                total: None,
+                path: files.last().cloned().unwrap_or_default(),
+            });
+        }
+    }
+    if !files.is_empty() && files.len() % SCAN_PROGRESS_INTERVAL != 0 {
+        on_progress(IndexProgress {
+            stage: IndexStage::Scanning,
+            processed: files.len(),
+            total: None,
+            path: files.last().cloned().unwrap_or_default(),
+        });
+    }
+    (files, HashMap::new())
 }
 
 #[cfg(windows)]
@@ -252,6 +339,9 @@ fn add_file_document_with(
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
 ) -> Result<AddOutcome> {
+    if crate::storage::is_storage_artifact(path, index_dir) {
+        return Ok(AddOutcome::Skipped);
+    }
     if crate::cloud::should_skip_path(path, rules) {
         return Ok(AddOutcome::Skipped);
     }
@@ -573,7 +663,16 @@ fn rebuild_index_attempt(
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
     // 两条路径产出的文件清单语义一致——下面的收录循环完全不用关心是哪条路径
     // 来的，这正是"上层感知不到差别"要的效果。
-    let (files, usn_cursors) = collect_index_files_with(target_dir, rules.clone());
+    let (files, usn_cursors) =
+        collect_index_files_with_progress(target_dir, index_dir, rules.clone(), on_progress);
+    let total = files.len();
+
+    on_progress(IndexProgress {
+        stage: IndexStage::Indexing,
+        processed: 0,
+        total: Some(total),
+        path: files.first().cloned().unwrap_or_default(),
+    });
 
     for path in files {
         match add_file_document_with(&writer, &fields, &path, index_dir, rules)? {
@@ -586,9 +685,11 @@ fn rebuild_index_attempt(
             }
         }
         let processed = indexed + skipped;
-        if processed % PROGRESS_INTERVAL == 0 {
+        if processed % PROGRESS_INTERVAL == 0 || processed == total {
             on_progress(IndexProgress {
+                stage: IndexStage::Indexing,
                 processed,
+                total: Some(total),
                 path: path.clone(),
             });
         }
@@ -601,6 +702,13 @@ fn rebuild_index_attempt(
     // pending/processed 全量存回，只增不减、永久堆积。
     ocr_queue.compact(&[target_dir.to_path_buf()]);
 
+    on_progress(IndexProgress {
+        stage: IndexStage::Committing,
+        processed: total,
+        total: Some(total),
+        path: PathBuf::new(),
+    });
+
     // 索引提交尾部的耐久性顺序不变量：先把 OCR 队列落盘，再提交 tantivy 写入。
     // 顺序反过来的话，进程恰好在两步之间崩溃时，索引里已经落地的图片占位
     // 文档（mtime/size 已经写对）会让下次启动对账判定"没有变化"，而队列里
@@ -611,6 +719,13 @@ fn rebuild_index_attempt(
         || ocr_queue.save().context("保存 OCR 队列状态失败"),
         || writer.commit().map(|_| ()).context("索引提交失败"),
     )?;
+
+    on_progress(IndexProgress {
+        stage: IndexStage::Merging,
+        processed: total,
+        total: Some(total),
+        path: PathBuf::new(),
+    });
 
     // 合流线程的句柄要在这里 join 掉：commit 只是把变更写进段文件，后台
     // 合并线程可能还在跑，不等它们退出，段文件的 mmap 句柄不会释放——
@@ -674,8 +789,9 @@ mod tests {
         Ok(())
     }
 
-    /// 进度回调应该每 PROGRESS_INTERVAL 个文件触发一次，累计处理数正确，
-    /// 不多不少——这是浮窗"实时直播"和 CLI 千行打印共用的节奏保证。
+    /// 进度回调在 `Indexing` 阶段应按 `0 -> 每 PROGRESS_INTERVAL -> total` 的节奏
+    /// 触发，且完整覆盖 Scanning -> Indexing -> Committing -> Merging 四个阶段——
+    /// 这是浮窗分阶段直播和 CLI 千行打印共用的节奏保证。
     #[test]
     fn rebuild_index_with_progress_reports_every_interval() -> Result<()> {
         let index_dir = tempfile::tempdir()?;
@@ -686,32 +802,65 @@ mod tests {
             std::fs::write(target_dir.path().join(format!("f{i}.txt")), "内容")?;
         }
 
-        let mut reports = Vec::new();
+        let mut events = Vec::new();
         let stats = rebuild_index_with_progress(index_dir.path(), target_dir.path(), |p| {
-            reports.push(p.processed);
+            events.push(p);
         })?;
 
         assert_eq!(stats.indexed, total);
+        // 若 Windows Defender 触发瞬时重试，只验证最后一次成功尝试的进度序列。
+        let last_attempt_start = events
+            .iter()
+            .rposition(|e| e.stage == IndexStage::Scanning && e.processed == 0)
+            .unwrap_or(0);
+        let last_attempt = &events[last_attempt_start..];
+        let indexing_counts: Vec<(usize, Option<usize>)> = last_attempt
+            .iter()
+            .filter(|e| e.stage == IndexStage::Indexing)
+            .map(|e| (e.processed, e.total))
+            .collect();
         assert_eq!(
-            reports,
-            vec![PROGRESS_INTERVAL, PROGRESS_INTERVAL * 2],
-            "总数不是间隔整数倍时，最后一段不足一个间隔的尾巴不应触发额外回调"
+            indexing_counts,
+            vec![
+                (0, Some(total)),
+                (PROGRESS_INTERVAL, Some(total)),
+                (PROGRESS_INTERVAL * 2, Some(total)),
+                (total, Some(total)),
+            ],
+            "Indexing 阶段应在起点、每个 PROGRESS_INTERVAL 节点以及末尾收尾处上报"
         );
         Ok(())
     }
 
-    /// 文件总数不到一个 PROGRESS_INTERVAL 时，进度回调一次都不该触发——
-    /// 完整结果由返回的 IndexStats 兜底，不依赖至少一次回调。
+    /// 文件总数不到一个 PROGRESS_INTERVAL 时，Indexing 阶段只报起点 0 和终点 total，
+    /// 不应插入多余的中间节点，但四阶段边界仍然如实上报。
     #[test]
-    fn rebuild_index_with_progress_below_interval_reports_nothing() -> Result<()> {
+    fn rebuild_index_with_progress_below_interval_reports_stage_boundaries_only() -> Result<()> {
         let index_dir = tempfile::tempdir()?;
         let target_dir = tempfile::tempdir()?;
         std::fs::write(target_dir.path().join("only.txt"), "内容")?;
 
-        let mut calls = 0usize;
-        rebuild_index_with_progress(index_dir.path(), target_dir.path(), |_| calls += 1)?;
+        let mut events = Vec::new();
+        rebuild_index_with_progress(index_dir.path(), target_dir.path(), |p| events.push(p))?;
 
-        assert_eq!(calls, 0);
+        let last_attempt_start = events
+            .iter()
+            .rposition(|e| e.stage == IndexStage::Scanning && e.processed == 0)
+            .unwrap_or(0);
+        let last_attempt = &events[last_attempt_start..];
+        let indexing_counts: Vec<usize> = last_attempt
+            .iter()
+            .filter(|e| e.stage == IndexStage::Indexing)
+            .map(|e| e.processed)
+            .collect();
+        assert_eq!(indexing_counts, vec![0, 1]);
+        assert!(last_attempt.iter().any(|e| e.stage == IndexStage::Scanning));
+        assert!(
+            last_attempt
+                .iter()
+                .any(|e| e.stage == IndexStage::Committing)
+        );
+        assert!(last_attempt.iter().any(|e| e.stage == IndexStage::Merging));
         Ok(())
     }
 
@@ -882,6 +1031,58 @@ mod tests {
 
         remove_dir_all_retrying(&target)?;
         assert!(!target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn rebuild_emits_ordered_stages_with_total_and_final_count() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-stage-").tempdir()?;
+        for i in 0..3 {
+            std::fs::write(
+                target_dir.path().join(format!("doc-{i}.txt")),
+                format!("doc {i}"),
+            )?;
+        }
+
+        let mut events = Vec::new();
+        let stats = rebuild_index_with_progress(index_dir.path(), target_dir.path(), |p| {
+            events.push(p);
+        })?;
+        assert_eq!(stats.indexed, 3);
+
+        let last_attempt_start = events
+            .iter()
+            .rposition(|e| e.stage == IndexStage::Scanning && e.processed == 0)
+            .unwrap_or(0);
+        let last_attempt = &events[last_attempt_start..];
+        let stages: Vec<IndexStage> = last_attempt.iter().map(|e| e.stage).collect();
+        let mut deduped = stages.clone();
+        deduped.dedup();
+        assert_eq!(
+            deduped,
+            vec![
+                IndexStage::Scanning,
+                IndexStage::Indexing,
+                IndexStage::Committing,
+                IndexStage::Merging,
+            ],
+            "全量重建应严格按 Scanning -> Indexing -> Committing -> Merging 依次上报阶段"
+        );
+        let first_scan = last_attempt.first().unwrap();
+        assert_eq!(first_scan.stage, IndexStage::Scanning);
+        assert_eq!(first_scan.total, None);
+        let last_indexing = last_attempt
+            .iter()
+            .rev()
+            .find(|e| e.stage == IndexStage::Indexing)
+            .unwrap();
+        assert_eq!(last_indexing.processed, 3);
+        assert_eq!(last_indexing.total, Some(3));
+        let merging = last_attempt.last().unwrap();
+        assert_eq!(merging.stage, IndexStage::Merging);
+        assert_eq!(merging.processed, 3);
+        assert_eq!(merging.total, Some(3));
         Ok(())
     }
 

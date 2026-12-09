@@ -3,6 +3,7 @@
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import { middleEllipsis } from '../pathTruncate';
 	import { t } from '../i18n';
+	import type { IndexingStage } from '../types';
 
 	type Kind = 'idle' | 'no-index' | 'no-results' | 'rebuilding' | 'error';
 
@@ -26,7 +27,9 @@
 		errorMessage,
 		errorPrimaryAction = 'pick-rebuild',
 		canDismissError = false,
+		indexingStage = 'scanning',
 		indexingProcessed = 0,
+		indexingTotal = null,
 		indexingCurrentFile = '',
 		indexingReport = null,
 		roots = [],
@@ -46,7 +49,9 @@
 		errorMessage?: string;
 		errorPrimaryAction?: 'pick-rebuild' | 'add-root' | 'retry-rebuild' | 'dismiss-only';
 		canDismissError?: boolean;
+		indexingStage?: IndexingStage;
 		indexingProcessed?: number;
+		indexingTotal?: number | null;
 		indexingCurrentFile?: string;
 		indexingReport?: IndexReport | null;
 		/** 已注册的全部索引根（已过 display_path 清洗），空态逐行列出。 */
@@ -68,6 +73,33 @@
 	function formatSeconds(seconds: number): string {
 		return t.formatSeconds(seconds);
 	}
+
+	let stageLabel = $derived.by(() => {
+		switch (indexingStage) {
+			case 'scanning':
+				return t.esStageScanning;
+			case 'committing':
+				return t.esStageCommitting;
+			case 'merging':
+				return t.esStageMerging;
+			default:
+				return t.esStageIndexing;
+		}
+	});
+
+	let hasKnownTotal = $derived(
+		indexingStage !== 'scanning' && indexingTotal !== null && indexingTotal > 0
+	);
+	let progressPercent = $derived.by(() => {
+		if (!hasKnownTotal || indexingTotal === null || indexingTotal <= 0) return 0;
+		if (indexingStage === 'committing' || indexingStage === 'merging') return 100;
+		return Math.min(100, Math.max(0, Math.round((indexingProcessed / indexingTotal) * 100)));
+	});
+	let stageDetail = $derived.by(() => {
+		if (indexingStage === 'committing') return t.esCommittingHint;
+		if (indexingStage === 'merging') return t.esMergingHint;
+		return indexingCurrentFile ? middleEllipsis(indexingCurrentFile) : '';
+	});
 </script>
 
 <div class="empty">
@@ -122,20 +154,34 @@
 				<p class="sub">{t.esSkippedOversize(indexingReport.skippedOversize)}</p>
 			{/if}
 		{:else}
-			<!-- 阶段一：文本索引，总量未知。就是数字本身，不带"正在处理"之类的
-			     废话前缀；不放进度条/百分比——总量未知时装作知道进度是廉价感的
-			     重灾区，也不放转圈 spinner。 -->
+			<!-- 分阶段真实进度：扫描阶段总量未知不画假进度条；枚举完成后进入 indexing/
+			     committing/merging 且拿到真实 total 时，才配一条与 IndexingStrip 同款的
+			     发丝进度条，绝不放转圈 spinner 或虚假百分比（Issue #71）。 -->
+			<p class="stage-label">{stageLabel}</p>
 			<p class="big-count mono"><AnimatedNumber value={indexingProcessed} /></p>
-			<p class="count-unit">{t.esCountUnit}</p>
+			<p class="count-unit mono">
+				{#if indexingStage === 'scanning'}
+					{t.esScannedUnit}
+				{:else if hasKnownTotal && indexingTotal !== null}
+					{t.esProgressOfTotal(indexingTotal.toLocaleString('en-US'), progressPercent)}
+				{:else}
+					{t.esCountUnit}
+				{/if}
+			</p>
+			{#if hasKnownTotal}
+				<div class="progress-track" aria-hidden="true">
+					<div class="progress-fill" style="width: {progressPercent}%"></div>
+				</div>
+			{/if}
 			<div class="current-file-slot">
-				{#key indexingCurrentFile}
-					{#if indexingCurrentFile}
+				{#key stageDetail}
+					{#if stageDetail}
 						<p
 							class="current-file mono"
 							in:fade={{ duration: 90 }}
 							out:fade={{ duration: 90 }}
 						>
-							{middleEllipsis(indexingCurrentFile)}
+							{stageDetail}
 						</p>
 					{/if}
 				{/key}
@@ -201,8 +247,15 @@
 		font-weight: 400;
 	}
 
-	/* 阶段一大号滚动计数：28~32px、细字重、等宽数字——就是数字本身，见上面
-	   模板里"不带废话前缀"的注释。取中间值 30px。 */
+	.stage-label {
+		margin: 0;
+		font-size: 12px;
+		font-weight: 500;
+		letter-spacing: 0.02em;
+		color: var(--fg-secondary);
+	}
+
+	/* 阶段一大号滚动计数：28~32px、细字重、等宽数字——取中间值 30px。 */
 	.big-count {
 		margin: 0;
 		font-size: 30px;
@@ -215,6 +268,23 @@
 		margin: 0 0 4px;
 		font-size: 12px;
 		color: var(--fg-tertiary);
+	}
+
+	/* 与 IndexingStrip 同款发丝进度条：只在枚举完成拿到真实 total 后出现。 */
+	.progress-track {
+		width: min(220px, 60%);
+		height: 2px;
+		margin: 2px 0 6px;
+		border-radius: 1px;
+		background: var(--divider);
+		overflow: hidden;
+	}
+
+	.progress-fill {
+		height: 100%;
+		border-radius: 1px;
+		background: var(--accent-caret);
+		transition: width 180ms ease;
 	}
 
 	/* 固定高度的槽位：文件名一行流过时用 fade 进出，占位高度不随有无内容

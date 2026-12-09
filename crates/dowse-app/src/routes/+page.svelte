@@ -10,6 +10,7 @@
 		ExtGroup,
 		IndexingPhase,
 		IndexingSnapshot,
+		IndexingStage,
 		IndexProgress,
 		SearchHit,
 		SortOption,
@@ -81,7 +82,9 @@
 	// dowse://rebuild-progress 事件滚动更新；report 只在重建成功的那一刻
 	// 赋值，浮窗拿它替换掉实时计数、停留片刻后再收回引导层（见
 	// pickDirectoryAndRebuild）。
+	let indexingStage = $state<IndexingStage>('scanning');
 	let indexingProcessed = $state(0);
+	let indexingTotal = $state<number | null>(null);
 	let indexingCurrentFile = $state('');
 	let indexingReport = $state<{
 		indexed: number;
@@ -109,7 +112,9 @@
 		const next = reduceIndexingView(
 			{
 				phase: indexingPhase,
+				textStage: indexingStage,
 				textProcessed: indexingProcessed,
+				textTotal: indexingTotal,
 				textCurrentFile: indexingCurrentFile,
 				ocrProcessed: indexingOcrProcessed,
 				ocrTotal: indexingOcrTotal
@@ -117,7 +122,9 @@
 			event
 		);
 		indexingPhase = next.phase;
+		indexingStage = next.textStage;
 		indexingProcessed = next.textProcessed;
+		indexingTotal = next.textTotal;
 		indexingCurrentFile = next.textCurrentFile;
 		indexingOcrProcessed = next.ocrProcessed;
 		indexingOcrTotal = next.ocrTotal;
@@ -380,7 +387,9 @@
 		rebuildState = 'rebuilding';
 		failedAction = null;
 		indexingPhase = 'text';
+		indexingStage = 'scanning';
 		indexingProcessed = 0;
+		indexingTotal = null;
 		indexingCurrentFile = '';
 		indexingReport = null;
 		const reportToken = ++indexingReportToken;
@@ -488,7 +497,9 @@
 		rebuildState = 'rebuilding';
 		failedAction = null;
 		indexingPhase = 'text';
+		indexingStage = 'scanning';
 		indexingProcessed = 0;
+		indexingTotal = null;
 		indexingCurrentFile = '';
 		indexingReport = null;
 		const reportToken = ++indexingReportToken;
@@ -1068,7 +1079,9 @@
 				errorMessage={rebuildError}
 				errorPrimaryAction={errorRecovery.primary}
 				canDismissError={errorRecovery.canDismiss}
+				{indexingStage}
 				{indexingProcessed}
+				{indexingTotal}
 				{indexingCurrentFile}
 				{indexingReport}
 				{roots}
@@ -1172,6 +1185,9 @@
 			onrebuild={() => {
 				closeSettingsPanel();
 				rebuildCurrentIndex();
+			}}
+			onstoragechanged={() => {
+				void refreshIndexStatus();
 			}}
 		/>
 	{/if}

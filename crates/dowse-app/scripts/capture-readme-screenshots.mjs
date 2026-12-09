@@ -223,6 +223,19 @@ export function installMockRuntime(lang, mode) {
 					return 'Alt+Backquote';
 				case 'get_config':
 					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang };
+				case 'get_storage_info':
+					return {
+						storage_dir: 'C:\\Users\\demo\\AppData\\Local\\dowse\\data',
+						default_storage_dir: 'C:\\Users\\demo\\AppData\\Local\\dowse\\data',
+						is_custom: false,
+						is_available: true,
+						total_bytes: 134_217_728,
+						index_bytes: 128_000_000,
+						ocr_queue_bytes: 6_200_000,
+						available_disk_bytes: 89_400_000_000
+					};
+				case 'open_storage_dir':
+					return null;
 				case 'get_rules':
 					return {
 						exclude_dirs: ['node_modules', 'target', '.git'],

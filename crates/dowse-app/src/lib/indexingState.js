@@ -1,11 +1,14 @@
 /** @typedef {import('./types.js').IndexingPhase} IndexingPhase */
+/** @typedef {import('./types.js').IndexingStage} IndexingStage */
 /** @typedef {import('./types.js').IndexingSnapshot} IndexingSnapshot */
 /** @typedef {import('./types.js').IndexProgress} IndexProgress */
 
 /**
  * @typedef {object} IndexingViewState
  * @property {IndexingPhase} phase
+ * @property {IndexingStage} textStage
  * @property {number} textProcessed
+ * @property {number | null} textTotal
  * @property {string} textCurrentFile
  * @property {number} ocrProcessed
  * @property {number} ocrTotal
@@ -19,11 +22,25 @@
 /** @type {IndexingViewState} */
 export const idleIndexingView = {
 	phase: 'idle',
+	textStage: 'scanning',
 	textProcessed: 0,
+	textTotal: null,
 	textCurrentFile: '',
 	ocrProcessed: 0,
 	ocrTotal: 0
 };
+
+/**
+ * @param {string | undefined} raw
+ * @param {IndexingStage} fallback
+ * @returns {IndexingStage}
+ */
+function normalizeStage(raw, fallback) {
+	if (raw === 'scanning' || raw === 'indexing' || raw === 'committing' || raw === 'merging') {
+		return raw;
+	}
+	return fallback;
+}
 
 /**
  * 把实时进度和后端权威快照归并成同一份前端状态。
@@ -39,19 +56,28 @@ export const idleIndexingView = {
  */
 export function reduceIndexingView(state, event) {
 	if (event.type === 'text-progress') {
+		const stage = normalizeStage(event.progress.stage, 'indexing');
+		const total = typeof event.progress.total === 'number' ? event.progress.total : null;
 		return {
 			...state,
 			phase: 'text',
+			textStage: stage,
 			textProcessed: event.progress.processed,
+			textTotal: stage === 'scanning' ? null : total,
 			textCurrentFile: event.progress.path
 		};
 	}
 
 	const snapshot = event.snapshot;
+	const isText = snapshot.phase === 'text';
+	const stage = isText ? normalizeStage(snapshot.text_stage, 'indexing') : 'scanning';
+	const total = isText && typeof snapshot.text_total === 'number' ? snapshot.text_total : null;
 	return {
 		phase: snapshot.phase,
-		textProcessed: snapshot.phase === 'text' ? snapshot.text_processed : 0,
-		textCurrentFile: snapshot.phase === 'text' ? snapshot.text_current_file : '',
+		textStage: stage,
+		textProcessed: isText ? snapshot.text_processed : 0,
+		textTotal: isText && stage !== 'scanning' ? total : null,
+		textCurrentFile: isText ? snapshot.text_current_file : '',
 		ocrProcessed: snapshot.phase === 'ocr' ? snapshot.ocr_processed : 0,
 		ocrTotal: snapshot.phase === 'ocr' ? snapshot.ocr_total : 0
 	};

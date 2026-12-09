@@ -21,7 +21,13 @@ pub enum IndexingPhase {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct IndexingSnapshot {
     pub phase: IndexingPhase,
+    /// 文本构建阶段的细分环节：`"scanning"` / `"indexing"` / `"committing"` / `"merging"`；
+    /// 空闲或 OCR 阶段为空串。
+    pub text_stage: String,
     pub text_processed: usize,
+    /// 文本阶段待处理文件总数；枚举完成进入 `"indexing"` 后有确定值，扫描阶段或
+    /// 流式路径下为 `None`。
+    pub text_total: Option<usize>,
     pub text_current_file: String,
     pub ocr_processed: usize,
     pub ocr_total: usize,
@@ -45,21 +51,30 @@ impl IndexingStatus {
             .clone()
     }
 
-    /// 全量重建开始：清空上一轮的状态，进入文本阶段。
+    /// 全量重建开始：清空上一轮的状态，进入文本阶段（初始处于扫描环节）。
     pub fn begin_text(&self) {
         let mut guard = self.0.lock().expect("indexing status mutex poisoned");
         *guard = IndexingSnapshot {
             phase: IndexingPhase::Text,
+            text_stage: "scanning".to_string(),
             ..Default::default()
         };
     }
 
-    /// 文本阶段的一次进度汇报：累计处理数 + 当前文件，节奏跟
+    /// 文本阶段的一次进度汇报：细分阶段 + 累计处理数 + 可选总数 + 当前文件，节奏跟
     /// `dowse://rebuild-progress` 事件完全一致（同一处回调顺手更新两边）。
-    pub fn set_text_progress(&self, processed: usize, current_file: String) {
+    pub fn set_text_progress(
+        &self,
+        stage: &str,
+        processed: usize,
+        total: Option<usize>,
+        current_file: String,
+    ) {
         let mut guard = self.0.lock().expect("indexing status mutex poisoned");
         guard.phase = IndexingPhase::Text;
+        guard.text_stage = stage.to_string();
         guard.text_processed = processed;
+        guard.text_total = total;
         guard.text_current_file = current_file;
     }
 

@@ -67,9 +67,18 @@ pub struct Strings {
     pub rebuild_item: &'static str,
     pub remove_item: &'static str,
     pub add_folder_item: &'static str,
-    /// 文本索引 tooltip 拼成 "{prefix}{数量}{suffix}"。
+    /// 扫描目录阶段 tooltip（未发现文件时）。
+    pub tooltip_scanning_idle: &'static str,
+    /// 扫描目录阶段 tooltip（发现文件后），拼成 "{prefix}{数量}{suffix}"。
+    pub tooltip_scanning_prefix: &'static str,
+    pub tooltip_scanning_suffix: &'static str,
+    /// 文本索引 tooltip 拼成 "{prefix}{数量}{suffix}"（总数未知时）或 "{prefix}{数量} / {总数}"。
     pub tooltip_indexing_prefix: &'static str,
     pub tooltip_indexing_suffix: &'static str,
+    /// 提交索引阶段 tooltip。
+    pub tooltip_committing: &'static str,
+    /// 段合并优化阶段 tooltip。
+    pub tooltip_merging: &'static str,
     /// 图片识别 tooltip 拼成 "{prefix}{已处理} / {总数}"。
     pub tooltip_ocr_prefix: &'static str,
     pub dialog_pick_folder: &'static str,
@@ -94,8 +103,13 @@ const ZH: Strings = Strings {
     rebuild_item: "重建",
     remove_item: "移除",
     add_folder_item: "添加文件夹…",
+    tooltip_scanning_idle: "dowse — 扫描文件中…",
+    tooltip_scanning_prefix: "dowse — 扫描文件中 ",
+    tooltip_scanning_suffix: " 个",
     tooltip_indexing_prefix: "dowse — 索引中 ",
     tooltip_indexing_suffix: " 篇",
+    tooltip_committing: "dowse — 正在提交索引…",
+    tooltip_merging: "dowse — 正在优化索引…",
     tooltip_ocr_prefix: "dowse — 图片识别 ",
     dialog_pick_folder: "选择要索引的文件夹",
     stale_root_error: "找不到这个索引根，菜单可能已过期，请重新打开托盘菜单",
@@ -119,8 +133,13 @@ const EN: Strings = Strings {
     rebuild_item: "Rebuild",
     remove_item: "Remove",
     add_folder_item: "Add folder…",
+    tooltip_scanning_idle: "dowse — scanning files…",
+    tooltip_scanning_prefix: "dowse — scanning ",
+    tooltip_scanning_suffix: " files",
     tooltip_indexing_prefix: "dowse — indexing ",
     tooltip_indexing_suffix: " docs",
+    tooltip_committing: "dowse — committing index…",
+    tooltip_merging: "dowse — optimizing index…",
     tooltip_ocr_prefix: "dowse — image OCR ",
     dialog_pick_folder: "Choose a folder to index",
     stale_root_error: "Could not find this index root. The menu may be stale; reopen the tray menu.",

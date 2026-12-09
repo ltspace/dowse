@@ -92,6 +92,7 @@ mod roots;
 mod rules;
 mod searcher;
 mod status;
+mod storage;
 mod tokenizer;
 mod updater;
 #[cfg(windows)]
@@ -104,7 +105,8 @@ pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};
 pub use indexer::{
-    IndexProgress, IndexStats, rebuild_index, rebuild_index_with_progress, remove_dir_all_retrying,
+    IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_progress,
+    remove_dir_all_retrying,
 };
 pub use meta::{IndexMetaState, inspect_index_meta, registered_roots, same_root_path};
 pub use ocr::is_available;
@@ -120,6 +122,11 @@ pub use searcher::{
     IndexedContentChunk, PreviewHit, SearchHit, SearchPage, Searcher, SortMode, normalize_ranges,
 };
 pub use status::{IndexStatus, index_status};
+pub use storage::{
+    MigrationOutcome, StorageUsage, available_disk_bytes, cleanup_old_storage, is_storage_artifact,
+    is_storage_location_available, measure_storage_usage, migrate_storage_files,
+    read_configured_storage_dir, resolve_index_dir,
+};
 pub use updater::{BatchOutcome, IndexUpdater};
 pub use volume::ntfs_fast_path_available;
 pub use watch::{

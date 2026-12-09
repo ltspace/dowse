@@ -7,9 +7,11 @@ import type {
 	IndexStats,
 	IndexStatus,
 	LangOption,
+	MigrateStorageResult,
 	PreviewResult,
 	SearchPage,
 	SortOption,
+	StorageInfo,
 } from './types';
 
 export function indexStatus(): Promise<IndexStatus> {
@@ -148,4 +150,19 @@ export function setAutostart(enabled: boolean): Promise<void> {
 /// 设置面板"界面语言"：只落盘，重启后生效（不做运行时热切换，见 i18n.ts）。
 export function setLang(lang: LangOption): Promise<void> {
 	return invoke('set_lang', { lang });
+}
+
+/// 查询当前索引存储目录、可用性、落盘占用与磁盘剩余空间。
+export function getStorageInfo(): Promise<StorageInfo> {
+	return invoke('get_storage_info');
+}
+
+/// 将索引及元数据/规则/OCR 缓存安全迁移到目标目录；传入 `null` 表示恢复默认目录。
+export function migrateStorage(targetDir: string | null): Promise<MigrateStorageResult> {
+	return invoke('migrate_storage', { targetDir });
+}
+
+/// 在文件资源管理器中打开当前索引存储目录。
+export function openStorageDir(): Promise<void> {
+	return invoke('open_storage_dir');
 }

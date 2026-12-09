@@ -277,14 +277,37 @@ where
 }
 
 #[derive(Clone)]
+enum IndexDirSource {
+    /// 固定路径（单元测试与 `DOWSE_INDEX_DIR` 覆盖）。
+    Pinned(PathBuf),
+    /// 每次请求前从默认数据目录的 `config.json` 动态解析，跟随桌面端的存储迁移。
+    ConfigDataDir(PathBuf),
+}
+
+#[derive(Clone)]
 pub struct DowseMcpServer {
-    index_dir: PathBuf,
+    source: IndexDirSource,
 }
 
 #[tool_router]
 impl DowseMcpServer {
     pub fn new(index_dir: PathBuf) -> Self {
-        Self { index_dir }
+        Self {
+            source: IndexDirSource::Pinned(index_dir),
+        }
+    }
+
+    pub fn from_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            source: IndexDirSource::ConfigDataDir(data_dir),
+        }
+    }
+
+    fn resolve_index_dir(&self) -> PathBuf {
+        match &self.source {
+            IndexDirSource::Pinned(path) => path.clone(),
+            IndexDirSource::ConfigDataDir(data_dir) => dowse::resolve_index_dir(data_dir),
+        }
     }
 
     #[tool(
@@ -341,7 +364,8 @@ impl DowseMcpServer {
         let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
         let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
 
-        let searcher = match open_and_reload(&self.index_dir) {
+        let index_dir = self.resolve_index_dir();
+        let searcher = match open_and_reload(&index_dir) {
             Ok(s) => s,
             Err(tool_error) => return Ok(tool_error),
         };
@@ -378,7 +402,8 @@ impl DowseMcpServer {
             return Err(McpError::invalid_params("query 不能为空", None));
         }
 
-        let searcher = match open_and_reload(&self.index_dir) {
+        let index_dir = self.resolve_index_dir();
+        let searcher = match open_and_reload(&index_dir) {
             Ok(s) => s,
             Err(tool_error) => return Ok(tool_error),
         };
@@ -423,7 +448,8 @@ impl DowseMcpServer {
             ));
         }
 
-        let searcher = match open_and_reload(&self.index_dir) {
+        let index_dir = self.resolve_index_dir();
+        let searcher = match open_and_reload(&index_dir) {
             Ok(s) => s,
             Err(tool_error) => return Ok(tool_error),
         };
@@ -451,7 +477,8 @@ impl DowseMcpServer {
         annotations(title = "索引状态", read_only_hint = true)
     )]
     async fn index_status(&self) -> Result<CallToolResult, McpError> {
-        match core_index_status(&self.index_dir) {
+        let index_dir = self.resolve_index_dir();
+        match core_index_status(&index_dir) {
             Ok(status) => json_tool_result(to_index_status_output(status)),
             Err(e) => Ok(index_unavailable_result(&e)),
         }
@@ -912,5 +939,63 @@ mod tests {
             .unwrap();
         assert_eq!(page2.hits.len(), 1);
         assert_ne!(page1.hits[0].path, page2.hits[0].path, "翻页应拿到不同文档");
+    }
+
+    #[tokio::test]
+    async fn from_data_dir_follows_live_storage_dir_migration() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let custom_storage = tempfile::tempdir().unwrap();
+        let docs_a = tempfile::Builder::new()
+            .prefix("dowse-mcp-a-")
+            .tempdir()
+            .unwrap();
+        let docs_b = tempfile::Builder::new()
+            .prefix("dowse-mcp-b-")
+            .tempdir()
+            .unwrap();
+        std::fs::write(docs_a.path().join("a.md"), "default_storage_marker_one").unwrap();
+        std::fs::write(docs_b.path().join("b.md"), "custom_storage_marker_two").unwrap();
+
+        dowse::rebuild_index(&data_dir.path().join("index"), docs_a.path()).unwrap();
+        dowse::rebuild_index(&custom_storage.path().join("index"), docs_b.path()).unwrap();
+
+        let server = DowseMcpServer::from_data_dir(data_dir.path().to_path_buf());
+        let first: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "default_storage_marker_one".to_owned(),
+                limit: None,
+                offset: None,
+                ext: None,
+                sort: None,
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(first.total_hits, 1);
+
+        // 模拟桌面端把存储目录迁到 custom_storage 并写入 config.json，MCP 不重启即生效。
+        let cfg = serde_json::json!({
+            "storage_dir": custom_storage.path().to_string_lossy(),
+        });
+        std::fs::write(
+            data_dir.path().join("config.json"),
+            serde_json::to_vec(&cfg).unwrap(),
+        )
+        .unwrap();
+
+        let second: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "custom_storage_marker_two".to_owned(),
+                limit: None,
+                offset: None,
+                ext: None,
+                sort: None,
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(second.total_hits, 1);
     }
 }

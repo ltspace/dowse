@@ -131,6 +131,20 @@ impl OcrQueue {
         queue
     }
 
+    /// 将指定索引目录从进程内单例表驱逐。
+    ///
+    /// 存储目录迁移后旧位置会被清理；驱逐旧单例可保证后续若用户又把存储目录迁回
+    /// 同一路径时，不会读到迁移前残留在内存里的陈旧队列状态（Issue #71）。
+    pub fn evict(index_dir: &Path) {
+        if let Some(registry) = REGISTRY.get() {
+            let key = registry_key(index_dir);
+            registry
+                .lock()
+                .expect("ocr queue registry mutex poisoned")
+                .remove(&key);
+        }
+    }
+
     /// 若该路径在给定 (mtime,size) 下已经**成功**识别过，返回缓存的双形态 content，
     /// 免去重新 OCR——全量重建索引时最常走到这条路径。
     ///

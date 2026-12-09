@@ -28,6 +28,12 @@ pub struct AppConfig {
     /// 响应式，本轮不做），所以这里只负责持久化选择。
     #[serde(default = "default_lang")]
     pub lang: String,
+    /// 自定义索引存储根目录（Issue #71）。`None` 表示沿用默认数据目录
+    /// `%LOCALAPPDATA%\dowse\data`；配置为自定义目录时，索引及兄弟状态文件
+    /// 统一放在 `<storage_dir>\index*`，而 `config.json` 仍固定留在默认数据目录，
+    /// 作为桌面端、CLI、MCP 共用的位置真源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_dir: Option<PathBuf>,
 }
 
 fn default_hotkey() -> String {
@@ -45,20 +51,35 @@ impl Default for AppConfig {
             autostart_user_disabled: false,
             hotkey: default_hotkey(),
             lang: default_lang(),
+            storage_dir: None,
         }
     }
 }
 
-fn config_path() -> Result<PathBuf> {
+/// 默认数据目录 `%LOCALAPPDATA%\dowse\data`，存放 `config.json` 与默认索引。
+pub fn default_storage_dir() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("", "", "dowse").context("拿不到用户数据目录")?;
-    Ok(dirs.data_local_dir().join("config.json"))
+    Ok(dirs.data_local_dir().to_path_buf())
 }
 
-/// 索引目录固定放在 `%LOCALAPPDATA%\dowse\data\index`，跟被索引的目录无关，
-/// 和 dowse 命令行的约定保持一致，这样 CLI 建的索引浮窗也能直接用。
+fn config_path() -> Result<PathBuf> {
+    Ok(default_storage_dir()?.join("config.json"))
+}
+
+/// 当前生效的索引存储根目录：若配置了自定义 `storage_dir` 则返回它，**绝不**
+/// 因自定义盘符暂时断开而静默回退到系统盘；未配置时返回默认数据目录。
+pub fn current_storage_dir() -> Result<PathBuf> {
+    let default_dir = default_storage_dir()?;
+    Ok(load()
+        .storage_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(default_dir))
+}
+
+/// 当前生效的索引目录（`<storage_dir>\index`），跟 CLI / MCP 共享同一套
+/// `config.json` 解析口径。
 pub fn index_dir() -> Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "dowse").context("拿不到用户数据目录")?;
-    Ok(dirs.data_local_dir().join("index"))
+    Ok(dowse::resolve_index_dir(&default_storage_dir()?))
 }
 
 pub fn load() -> AppConfig {
@@ -77,7 +98,14 @@ pub fn save(cfg: &AppConfig) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(cfg)?;
-    std::fs::write(&path, bytes).context("写配置文件失败")?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &bytes).context("写配置临时文件失败")?;
+    std::fs::rename(&tmp, &path)
+        .or_else(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(&path, &bytes)
+        })
+        .context("写配置文件失败")?;
     Ok(())
 }
 
@@ -121,6 +149,20 @@ impl ConfigState {
         guard.lang = lang;
         save(&guard)
     }
+
+    /// 设置面板"自定义索引存储位置"落盘：`None` 或等于默认数据目录时统一存为
+    /// `None`，避免把系统默认路径硬编码进 `config.json`。
+    pub fn set_storage_dir(&self, dir: Option<PathBuf>) -> Result<()> {
+        let default_dir = default_storage_dir().ok();
+        let normalized = dir.filter(|p| !p.as_os_str().is_empty()).filter(|p| {
+            !default_dir
+                .as_deref()
+                .is_some_and(|d| dowse::same_root_path(p, d))
+        });
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        guard.storage_dir = normalized;
+        save(&guard)
+    }
 }
 
 #[cfg(test)]
@@ -133,10 +175,20 @@ mod tests {
         assert_eq!(cfg.hotkey, "Ctrl+Space");
         assert_eq!(cfg.lang, "en");
         assert!(cfg.autostart_user_disabled);
-        assert!(
-            !serde_json::to_string(&cfg)
-                .unwrap()
-                .contains("transparency")
-        );
+        assert!(cfg.storage_dir.is_none());
+        let serialized = serde_json::to_string(&cfg).unwrap();
+        assert!(!serialized.contains("transparency"));
+        assert!(!serialized.contains("storage_dir"));
+    }
+
+    #[test]
+    fn storage_dir_round_trips_in_app_config() {
+        let cfg = AppConfig {
+            storage_dir: Some(PathBuf::from(r"D:\DowseIndex")),
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.storage_dir, Some(PathBuf::from(r"D:\DowseIndex")));
     }
 }

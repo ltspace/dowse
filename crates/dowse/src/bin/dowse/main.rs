@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use dowse::{
-    DEFAULT_WORKERS, IndexRules, IndexUpdater, OcrPipeline, Searcher, SortMode, WatchProgress,
-    display_path, drain_ocr_queue, index_root_incremental_with_progress, index_status, load_rules,
-    rebuild_index_with_progress, registered_roots, save_rules, watch_roots_auto,
+    DEFAULT_WORKERS, IndexRules, IndexStage, IndexUpdater, OcrPipeline, Searcher, SortMode,
+    WatchProgress, display_path, drain_ocr_queue, index_root_incremental_with_progress,
+    index_status, load_rules, rebuild_index_with_progress, registered_roots, save_rules,
+    watch_roots_auto,
 };
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
@@ -93,18 +94,22 @@ enum RulesAction {
     },
 }
 
-/// 索引统一放在 %LOCALAPPDATA%\dowse\index，跟被索引的目录无关。
-///
-/// `DOWSE_INDEX_DIR` 环境变量可以覆盖这个位置：集成测试（tests/mcp_integration.rs）
-/// 靠它把子进程指向一个临时索引，不碰用户机器上真的那份。这是只给测试/CI 基础设施
-/// 用的内部逃生舱，不是产品对外配置项——正常使用不该设它，也因此刻意不写进 `--help`，
-/// 免得被当成稳定接口来承诺。
+/// 默认数据目录 `%LOCALAPPDATA%\dowse\data`，存放 `config.json`（及未自定义存储目录时的
+/// 默认索引）。
+fn default_data_dir() -> Result<PathBuf> {
+    let dirs = directories::ProjectDirs::from("", "", "dowse").context("拿不到用户数据目录")?;
+    Ok(dirs.data_local_dir().to_path_buf())
+}
+
+/// 索引目录解析顺序：
+/// 1. `DOWSE_INDEX_DIR` 环境变量（测试/CI 逃生舱，刻意不写进 `--help`）；
+/// 2. `%LOCALAPPDATA%\dowse\data\config.json` 中桌面端配置的 `storage_dir`（`<storage_dir>\index`）；
+/// 3. 默认 `%LOCALAPPDATA%\dowse\data\index`。
 fn index_dir() -> Result<PathBuf> {
     if let Ok(dir) = std::env::var("DOWSE_INDEX_DIR") {
         return Ok(PathBuf::from(dir));
     }
-    let dirs = directories::ProjectDirs::from("", "", "dowse").context("拿不到用户数据目录")?;
-    Ok(dirs.data_local_dir().join("index"))
+    Ok(dowse::resolve_index_dir(&default_data_dir()?))
 }
 
 fn main() -> Result<()> {
@@ -119,8 +124,15 @@ fn main() -> Result<()> {
             // 这里再降频到每千个文件（是 50 的整数倍）打一行，避免大目录把
             // 终端刷屏。
             let stats = rebuild_index_with_progress(&index_dir()?, &dir, |progress| {
-                if progress.processed % 1000 == 0 {
-                    println!("  已处理 {} 个文件…", progress.processed);
+                if progress.stage == IndexStage::Indexing
+                    && progress.processed > 0
+                    && progress.processed % 1000 == 0
+                {
+                    if let Some(total) = progress.total {
+                        println!("  已处理 {}/{} 个文件…", progress.processed, total);
+                    } else {
+                        println!("  已处理 {} 个文件…", progress.processed);
+                    }
                 }
             })?;
             if stats.skipped_oversize > 0 {
@@ -208,8 +220,15 @@ fn add_root_cmd(dir: PathBuf) -> Result<()> {
     // 核心层回调已降频到每 PROGRESS_INTERVAL(50) 个文件一次，这里再降到每千个
     // （50 的整数倍）打一行，跟 `dowse index` 一样避免大目录刷屏。
     let stats = index_root_incremental_with_progress(&index, &dir, &mut updater, |progress| {
-        if progress.processed % 1000 == 0 {
-            println!("  已处理 {} 个文件…", progress.processed);
+        if progress.stage == IndexStage::Indexing
+            && progress.processed > 0
+            && progress.processed % 1000 == 0
+        {
+            if let Some(total) = progress.total {
+                println!("  已处理 {}/{} 个文件…", progress.processed, total);
+            } else {
+                println!("  已处理 {} 个文件…", progress.processed);
+            }
         }
     })?;
     drop(updater);
@@ -260,7 +279,13 @@ fn run_mcp() -> Result<()> {
 }
 
 async fn run_mcp_async() -> Result<()> {
-    let server = mcp::DowseMcpServer::new(index_dir()?);
+    let server = if let Ok(dir) = std::env::var("DOWSE_INDEX_DIR") {
+        mcp::DowseMcpServer::new(PathBuf::from(dir))
+    } else {
+        // 运行时按次读取 config.json 解析 storage_dir：用户通过桌面端迁移索引目录后，
+        // 常驻的 MCP 进程无需重启即可自动切到新位置（Issue #71）。
+        mcp::DowseMcpServer::from_data_dir(default_data_dir()?)
+    };
     let service = server.serve(stdio()).await.context("MCP server 启动失败")?;
     service.waiting().await.context("MCP server 异常退出")?;
     Ok(())
