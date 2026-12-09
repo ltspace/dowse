@@ -15,7 +15,7 @@
   <a href="https://github.com/ltspace/dowse/releases/latest">Descargar la última versión</a>
 </p>
 
-![Dowse buscando en el espacio de trabajo ficticio Northstar, con resultados a la izquierda y una vista previa a la derecha](docs/screenshots/hero.png)
+![Demostración en vivo de Dowse buscando en el repositorio de opencode: búsqueda instantánea, vista previa de código, OCR en imágenes con visor ampliable y ajustes](docs/screenshots/demo.gif)
 
 ## Características
 
@@ -25,11 +25,11 @@
 | 📄 **Búsqueda en documentos** | Texto, Markdown, código, PDF, Word, Excel y PowerPoint |
 | 🖼️ **OCR de imágenes** | Texto de PNG / JPG / WebP / BMP mediante Windows.Media.Ocr, completamente sin conexión |
 | 🈶 **Segmentación de chino** | jieba + BM25 en lugar de trigramas, con detección automática de GBK |
-| ⚡ **Indexación incremental** | Vigilancia de archivos durante la ejecución y conciliación al iniciar |
+| ⚡ **Indexación incremental** | Vigilancia de archivos en ejecución, conciliación al iniciar y omisión por defecto de marcadores de posición solo en la nube |
 | 🤖 **Servidor MCP** | Expone la búsqueda local a agentes de IA mediante stdio |
 | 🚀 **Ruta rápida NTFS** | MFT + USN Journal con permisos de administrador y alternativa automática cuando no están disponibles |
 
-Los datos y el índice permanecen en tu PC. No hay telemetría ni tráfico de red.
+Los datos y el índice permanecen en tu PC (puedes mover el almacenamiento a otra carpeta local desde Ajustes). No hay telemetría ni tráfico de red.
 
 ## Inicio rápido
 
@@ -55,16 +55,19 @@ cargo tauri build
 ## Controles de la interfaz
 
 - `Alt+\``: mostrar u ocultar
+- `F11` (o botón superior derecho / doble clic en el espacio vacío de la barra): maximizar o restaurar
 - `↑` / `↓`: seleccionar resultados y cambiar de página al llegar a un extremo
 - `Enter`: abrir el archivo
 - `Ctrl+Enter`: mostrarlo en el Explorador
 - `Ctrl+C`: copiar la ruta
-- `Esc`: ocultar
+- `Esc`: ocultar (o cerrar el visor ampliado de imágenes)
 - `Ctrl+P`: filtrar por tipo
 - `Ctrl+S`: ordenar
-- `Ctrl+,`: abrir ajustes
+- `Ctrl+D`: fijar la ventana al perder el foco
+- `Ctrl+/`: ver atajos de teclado
+- `Ctrl+,`: abrir ajustes (atajo, inicio automático, idioma, migración de ubicación del índice y reglas como omitir archivos solo en la nube)
 
-Los resultados se dividen en páginas de 50. El discreto control `‹ 1 / N ›` solo aparece cuando hay más de una página.
+Los resultados se dividen en páginas de 50 (el discreto control `‹ 1 / N ›` solo aparece cuando hay más de una). La ventana admite redimensionado libre con tamaño persistente, separador arrastrable entre resultados y vista previa, visor de imágenes ampliable con zoom/arrastre junto al texto OCR desplegable, y búsquedas AND separadas por comas u operador `text:` / `content:` solo en contenido.
 
 ## Servidor MCP
 

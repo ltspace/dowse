@@ -9,7 +9,7 @@ await withBrowser(async (client, baseUrl) => {
             if (Date.now() > deadline) throw new Error('Search input did not render');
             await new Promise(r => setTimeout(r,25));
         }
-        const input=document.querySelector('.search-input'); input.value='Northstar'; input.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        const input=document.querySelector('.search-input'); input.value='compaction'; input.dispatchEvent(new InputEvent('input',{bubbles:true}));
         await new Promise(r=>setTimeout(r,700)); resolve(true);
     })`);
     const assert = async (expression, label) => {

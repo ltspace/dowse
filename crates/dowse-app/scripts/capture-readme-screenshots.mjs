@@ -129,6 +129,16 @@ async function waitForDebugger(port) {
 export function installMockRuntime(lang, mode) {
 	localStorage.clear();
 	localStorage.setItem('dowse.lang-override', lang);
+	if (mode === 'gif') {
+		localStorage.setItem(
+			'dowse:search-history',
+			JSON.stringify(
+				lang === 'zh'
+					? ['MCP 鉴权', 'PRUNE_PROTECT', 'session.compacted']
+					: ['mcp oauth', 'PRUNE_PROTECT', 'session.compacted']
+			)
+		);
+	}
 	window.__screenshotErrors = [];
 	window.__screenshotCommands = [];
 	const originalConsoleError = console.error;
@@ -141,42 +151,254 @@ export function installMockRuntime(lang, mode) {
 	let nextListenerId = 1;
 	let mockMaximized = false;
 	const zh = lang === 'zh';
-	const highlight = (text, term) => {
-		const index = text.toLowerCase().indexOf(term.toLowerCase());
-		if (index < 0) return [{ text, highlighted: false }];
-		return [
-			{ text: text.slice(0, index), highlighted: false },
-			{ text: text.slice(index, index + term.length), highlighted: true },
-			{ text: text.slice(index + term.length), highlighted: false }
-		].filter((part) => part.text.length > 0);
+	const terms = zh ? ['opencode', '压缩'] : ['compaction'];
+	const highlight = (text, queryTerms = terms) => {
+		const escaped = queryTerms
+			.filter(Boolean)
+			.map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+		if (escaped.length === 0) return [{ text, highlighted: false }];
+		const pattern = new RegExp(`(${escaped.join('|')})`, 'gi');
+		const parts = [];
+		let lastIndex = 0;
+		for (const match of text.matchAll(pattern)) {
+			const index = match.index ?? 0;
+			if (index > lastIndex) {
+				parts.push({ text: text.slice(lastIndex, index), highlighted: false });
+			}
+			parts.push({ text: match[0], highlighted: true });
+			lastIndex = index + match[0].length;
+		}
+		if (lastIndex < text.length) {
+			parts.push({ text: text.slice(lastIndex), highlighted: false });
+		}
+		return parts.length > 0 ? parts : [{ text, highlighted: false }];
 	};
-	const names = zh
-		? ['北极星计划_一页简报.md', '北极星体验看板.png', '搜索质量.csv', '00_演示资料说明.md', '发布检查清单.md', '周会纪要_2026-09-15.md']
-		: ['Northstar-plan-brief.md', 'Northstar-experience-dashboard.png', 'search-quality.csv', '00-demo-notes.md', 'release-checklist.md', 'weekly-notes-2026-09-15.md'];
-	const term = zh ? '北极星' : 'Northstar';
-	const imageSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460"><rect width="960" height="460" rx="24" fill="#eef7fb"/><rect x="34" y="34" width="892" height="74" rx="16" fill="#d5edf6"/><text x="66" y="81" font-family="Segoe UI, sans-serif" font-size="30" font-weight="600" fill="#176f93">${zh ? '北极星体验看板' : 'Northstar Experience Dashboard'}</text><g fill="#fff" stroke="#c6e1ec"><rect x="34" y="136" width="274" height="136" rx="16"/><rect x="343" y="136" width="274" height="136" rx="16"/><rect x="652" y="136" width="274" height="136" rx="16"/></g><g font-family="Segoe UI, sans-serif" fill="#60717a"><text x="58" y="174" font-size="18">${zh ? '召回率' : 'Recall'}</text><text x="367" y="174" font-size="18">${zh ? '响应时间' : 'Latency'}</text><text x="676" y="174" font-size="18">${zh ? '已索引文件' : 'Indexed files'}</text></g><g font-family="Segoe UI, sans-serif" font-size="45" font-weight="600" fill="#172c35"><text x="58" y="235">96.8%</text><text x="367" y="235">42 ms</text><text x="676" y="235">15,100</text></g><rect x="34" y="302" width="892" height="124" rx="16" fill="#fff" stroke="#c6e1ec"/><polyline points="68,388 168,365 268,372 368,330 468,348 568,316 668,326 768,287 892,304" fill="none" stroke="#39a3ce" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+	const heroEntries = zh
+		? [
+				{
+					dir: 'D:\\code\\opencode\\docs\\architecture',
+					name: '上下文压缩设计.md',
+					snippet: '# OpenCode 上下文压缩管线 · 窗口溢出检测、工具输出裁剪与摘要续跑机制'
+				},
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'overflow.ts',
+					snippet: '// OpenCode 窗口溢出判定：扣除 20k 压缩缓冲后触发自动上下文压缩'
+				},
+				{
+					dir: 'D:\\code\\opencode\\docs\\architecture',
+					name: 'opencode-compaction-flow.png',
+					snippet: 'OpenCode 会话循环 · 上下文压缩触发 · 已裁剪 42.8k 工具输出 token'
+				},
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'compaction.ts',
+					snippet: 'export const PRUNE_PROTECT = 40_000 // OpenCode 压缩时保留最近工具调用现场'
+				},
+				{
+					dir: 'D:\\code\\opencode\\docs\\reviews',
+					name: '长会话稳定性评审.pdf',
+					snippet: 'OpenCode 200k 上下文实测：启用分级压缩后，长任务 token 成本下降 61%。'
+				},
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'processor.ts',
+					snippet: '// OpenCode 流式处理器在检测到压缩标记后切换至摘要回合'
+				}
+			]
+		: [
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'overflow.ts',
+					snippet: 'const COMPACTION_BUFFER = 20_000 · if (input.cfg.compaction?.auto === false) return false'
+				},
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'compaction.ts',
+					snippet: 'const log = Log.create({ service: "session.compaction" }) · PRUNE_PROTECT = 40_000'
+				},
+				{
+					dir: 'D:\\code\\opencode\\docs\\architecture',
+					name: 'opencode-compaction-flow.png',
+					snippet: 'Context overflow → prune 42.8k tokens → session.compaction ready'
+				},
+				{
+					dir: 'D:\\code\\opencode\\packages\\opencode\\src\\session',
+					name: 'processor.ts',
+					snippet: 'if (SessionCompaction.isOverflow({ cfg, tokens, model })) return "compact"'
+				},
+				{
+					dir: 'D:\\code\\opencode\\docs\\rfcs',
+					name: 'compaction-spec.md',
+					snippet: '## Auto-compaction budget & protected tool outputs across 200k-token agent loops'
+				},
+				{
+					dir: 'D:\\code\\opencode\\docs\\benchmarks',
+					name: 'runtime-eval-2026.pdf',
+					snippet: 'Table 4 · Context compaction cuts long-session token spend by 61% without recall loss.'
+				}
+			];
+
+	const imageSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111926"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="480" rx="20" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="478" rx="19" fill="none" stroke="#243041" stroke-width="2"/>
+  <path d="M 1 20 Q 1 1 20 1 L 940 1 Q 959 1 959 20 L 959 58 L 1 58 Z" fill="#161d29"/>
+  <line x1="1" y1="58" x2="959" y2="58" stroke="#243041" stroke-width="1.5"/>
+  <circle cx="30" cy="30" r="6.5" fill="#f87171" opacity="0.85"/>
+  <circle cx="52" cy="30" r="6.5" fill="#fbbf24" opacity="0.85"/>
+  <circle cx="74" cy="30" r="6.5" fill="#34d399" opacity="0.85"/>
+  <text x="104" y="35" font-family="Cascadia Code, Consolas, monospace" font-size="17" font-weight="600" fill="#e6edf3">opencode · packages/opencode/src/session/compaction.ts</text>
+  <rect x="774" y="16" width="156" height="28" rx="14" fill="#132a3e" stroke="#2a597a"/>
+  <text x="852" y="35" text-anchor="middle" font-family="Cascadia Code, Consolas, monospace" font-size="14" font-weight="600" fill="#38bdf8">MCP · dowse</text>
+
+  <text x="38" y="96" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600" letter-spacing="0.06em" fill="#7d8da1">${zh ? 'OPENCODE 会话上下文压缩管线' : 'OPENCODE SESSION COMPACTION PIPELINE'}</text>
+
+  <g>
+    <rect x="38" y="116" width="262" height="148" rx="14" fill="#161f2e" stroke="#29384d" stroke-width="1.5"/>
+    <text x="60" y="148" font-family="Cascadia Code, Consolas, monospace" font-size="14" fill="#38bdf8">01 · isOverflow()</text>
+    <text x="60" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="30" font-weight="700" fill="#f0f6fc">184.2k</text>
+    <text x="180" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="16" fill="#7d8da1">/ 200k</text>
+    <text x="60" y="220" font-family="Segoe UI, sans-serif" font-size="15" fill="#9fb0c4">${zh ? '预留 20k 缓冲触发压缩' : '20k buffer threshold hit'}</text>
+    <rect x="60" y="236" width="218" height="8" rx="4" fill="#243041"/>
+    <rect x="60" y="236" width="198" height="8" rx="4" fill="url(#accent)"/>
+  </g>
+
+  <path d="M 310 190 L 340 190" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="338,183 349,190 338,197" fill="#38bdf8"/>
+
+  <g>
+    <rect x="350" y="116" width="262" height="148" rx="14" fill="#161f2e" stroke="#29384d" stroke-width="1.5"/>
+    <text x="372" y="148" font-family="Cascadia Code, Consolas, monospace" font-size="14" fill="#a78bfa">02 · prune()</text>
+    <text x="372" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="30" font-weight="700" fill="#f0f6fc">-42.8k</text>
+    <text x="498" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="16" fill="#7d8da1">tokens</text>
+    <text x="372" y="220" font-family="Segoe UI, sans-serif" font-size="15" fill="#9fb0c4">${zh ? '裁剪旧工具输出 · 保护 40k' : 'Prune tool outputs · keep 40k'}</text>
+    <rect x="372" y="236" width="218" height="8" rx="4" fill="#243041"/>
+    <rect x="372" y="236" width="132" height="8" rx="4" fill="#a78bfa"/>
+  </g>
+
+  <path d="M 622 190 L 652 190" stroke="#818cf8" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="650,183 661,190 650,197" fill="#818cf8"/>
+
+  <g>
+    <rect x="662" y="116" width="260" height="148" rx="14" fill="#14242b" stroke="#245360" stroke-width="1.5"/>
+    <text x="684" y="148" font-family="Cascadia Code, Consolas, monospace" font-size="14" fill="#34d399">03 · session.compacted</text>
+    <text x="684" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="30" font-weight="700" fill="#f0f6fc">61.4k</text>
+    <text x="794" y="188" font-family="Cascadia Code, Consolas, monospace" font-size="16" fill="#34d399">-67%</text>
+    <text x="684" y="220" font-family="Segoe UI, sans-serif" font-size="15" fill="#9fb0c4">${zh ? '生成结构化摘要并续跑' : 'Summary emitted · loop resumed'}</text>
+    <rect x="684" y="236" width="216" height="8" rx="4" fill="#1e363f"/>
+    <rect x="684" y="236" width="68" height="8" rx="4" fill="#34d399"/>
+  </g>
+
+  <rect x="38" y="294" width="884" height="150" rx="14" fill="#090d14" stroke="#222d3d" stroke-width="1.5"/>
+  <text x="62" y="330" font-family="Cascadia Code, Consolas, monospace" font-size="16" fill="#38bdf8">$ opencode</text>
+  <text x="172" y="330" font-family="Cascadia Code, Consolas, monospace" font-size="16" fill="#e6edf3">${zh ? 'run "检查会话上下文压缩与 MCP 检索"' : 'run "audit session compaction &amp; mcp search"'}</text>
+  <text x="62" y="366" font-family="Cascadia Code, Consolas, monospace" font-size="15" fill="#34d399">[session.compaction]</text>
+  <text x="256" y="366" font-family="Cascadia Code, Consolas, monospace" font-size="15" fill="#b8c7d9">${zh ? '已裁剪 42,840 工具输出 token · 184.2k → 61.4k' : 'pruned 42,840 tool tokens · context 184.2k → 61.4k'}</text>
+  <text x="62" y="400" font-family="Cascadia Code, Consolas, monospace" font-size="15" fill="#a78bfa">[mcp.dowse]</text>
+  <text x="176" y="400" font-family="Cascadia Code, Consolas, monospace" font-size="15" fill="#b8c7d9">${zh ? '12ms 命中 86 条 · 恢复第 19 轮 Agent 循环' : '142 matches in 14ms · resuming agent turn #19'}</text>
+  <text x="62" y="428" font-family="Cascadia Code, Consolas, monospace" font-size="13" fill="#64748b">anthropic/claude-sonnet-4 · repo: D:\\code\\opencode · index: local</text>
+</svg>`;
 	const imageData = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(imageSvg)}`;
 
-	function makeHit(index, forceImage = false) {
-		const rawName = forceImage
-			? zh
-				? '北极星体验总览.png'
-				: 'Northstar-experience-overview.png'
-			: names[index % names.length];
-		const extension = rawName.split('.').pop();
-		const name = index < names.length ? rawName : rawName.replace(`.${extension}`, `-${String(index + 1).padStart(3, '0')}.${extension}`);
-		const path = `C:\\Users\\demo\\Documents\\Northstar\\${name}`;
-		const snippet = zh
-			? `# ${term}计划 · 本地搜索、预览与发布质量记录。`
-			: `# ${term} plan · local search, preview, and release-quality notes.`;
+	const entries =
+		mode === 'ocr'
+			? [
+					heroEntries[2],
+					heroEntries[0],
+					heroEntries[1],
+					heroEntries[3],
+					heroEntries[4],
+					heroEntries[5]
+				]
+			: heroEntries;
+
+	const queryTokensOf = (rawQuery) => {
+		const parts = String(rawQuery ?? '')
+			.trim()
+			.split(/[\s,，]+/)
+			.filter(Boolean);
+		return parts.length > 0 ? parts : terms;
+	};
+	let lastQueryTokens = terms;
+
+	function makeHit(index, activeTerms = terms) {
+		const entry = entries[index % entries.length];
+		const extension = entry.name.split('.').pop();
+		const name =
+			index < entries.length
+				? entry.name
+				: entry.name.replace(`.${extension}`, `-${String(index + 1).padStart(2, '0')}.${extension}`);
+		const path = `${entry.dir}\\${name}`;
 		return {
 			path,
 			display_path: path,
 			name,
-			name_segments: highlight(name, term),
-			snippet_segments: highlight(snippet, term),
-			score: 12 - index * 0.01
+			name_segments: highlight(name, activeTerms),
+			snippet_segments: highlight(entry.snippet, activeTerms),
+			score: 14.5 - index * 0.08
 		};
+	}
+
+	function previewTextFor(path) {
+		const lower = String(path ?? '').toLowerCase();
+		if (lower.endsWith('.png') || mode === 'ocr') {
+			return zh
+				? 'opencode · session/compaction.ts · 溢出检测 184.2k/200k → 工具输出裁剪 -42.8k tokens → 上下文压缩完成。[session.compaction] 已裁剪 42,840 工具输出 token · mcp.dowse 12ms 命中 86 条。'
+				: 'opencode · session/compaction.ts · isOverflow() 184.2k/200k → prune() -42.8k tokens → session.compacted 61.4k (-67%). [session.compaction] pruned 42,840 tool tokens · mcp.dowse 142 matches in 14ms.';
+		}
+		if (lower.endsWith('compaction.ts')) {
+			return (
+				'const log = Log.create({\n' +
+				'  service: "session.compaction",\n' +
+				'})\n\n' +
+				'export const Event = {\n' +
+				'  Compacted: BusEvent.define(\n' +
+				'    "session.compacted",\n' +
+				'    Schema.Struct({ sessionID: SessionID }),\n' +
+				'  ),\n' +
+				'}\n\n' +
+				'export const PRUNE_MINIMUM = 20_000\n' +
+				'export const PRUNE_PROTECT = 40_000\n' +
+				'const PRUNE_PROTECTED_TOOLS = ["skill"]'
+			);
+		}
+		if (lower.endsWith('overflow.ts')) {
+			return (
+				'const COMPACTION_BUFFER = 20_000\n\n' +
+				'export function usable(\n' +
+				'  cfg: Config.Info,\n' +
+				'  model: Provider.Model,\n' +
+				') {\n' +
+				'  const ctx = model.limit.context\n' +
+				'  if (ctx === 0) return 0\n' +
+				'  const maxOut = maxOutputTokens(model)\n' +
+				'  const reserved =\n' +
+				'    cfg.compaction?.reserved ??\n' +
+				'    Math.min(COMPACTION_BUFFER, maxOut)\n' +
+				'  return Math.max(0, ctx - reserved)\n' +
+				'}\n\n' +
+				'export function isOverflow(input: Input) {\n' +
+				'  if (input.cfg.compaction?.auto === false)\n' +
+				'    return false\n' +
+				'  return input.tokens >= usable(input)\n' +
+				'}'
+			);
+		}
+		if (zh) {
+			return 'OpenCode 长会话上下文压缩管线\n\n当累计 token 触及 usable(model) 上限（默认预留 20,000 COMPACTION_BUFFER）时，SessionCompaction 先裁剪超出 PRUNE_PROTECT (40,000) 的历史工具输出，再生成结构化摘要（Goal / Constraints / Progress / Relevant Files），并发出 session.compacted 事件续跑循环。';
+		}
+		return 'Auto-compaction budget & protected tool outputs across 200k-token OpenCode agent loops.';
 	}
 
 	window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
@@ -217,7 +439,7 @@ export function installMockRuntime(lang, mode) {
 				case 'set_pinned':
 					return null;
 				case 'index_status':
-					return { has_index: true, num_docs: 15100, roots: ['C:\\Users\\demo\\Documents\\Northstar'] };
+					return { has_index: true, num_docs: 18420, roots: ['D:\\code\\opencode'] };
 				case 'indexing_status':
 					return { phase: 'idle', text_processed: 0, text_current_file: '', ocr_processed: 0, ocr_total: 0 };
 				case 'get_hotkey':
@@ -226,14 +448,14 @@ export function installMockRuntime(lang, mode) {
 					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang };
 				case 'get_storage_info':
 					return {
-						storage_dir: 'C:\\Users\\demo\\AppData\\Local\\dowse\\data',
-						default_storage_dir: 'C:\\Users\\demo\\AppData\\Local\\dowse\\data',
-						is_custom: false,
+						storage_dir: 'D:\\dev\\dowse-index',
+						default_storage_dir: 'C:\\Users\\dev\\AppData\\Local\\dowse\\data',
+						is_custom: true,
 						is_available: true,
-						total_bytes: 134_217_728,
-						index_bytes: 128_000_000,
-						ocr_queue_bytes: 6_200_000,
-						available_disk_bytes: 89_400_000_000
+						total_bytes: 403_280_000,
+						index_bytes: 386_500_000,
+						ocr_queue_bytes: 16_780_000,
+						available_disk_bytes: 442_918_502_400
 					};
 				case 'open_storage_dir':
 				case 'save_window_size':
@@ -245,7 +467,7 @@ export function installMockRuntime(lang, mode) {
 					return mockMaximized;
 				case 'get_rules':
 					return {
-						exclude_dirs: ['node_modules', 'target', '.git'],
+						exclude_dirs: ['node_modules', 'target', 'dist'],
 						extra_text_exts: ['rst', 'adoc'],
 						max_file_mb: 20,
 						skip_cloud_placeholders: true
@@ -253,27 +475,24 @@ export function installMockRuntime(lang, mode) {
 				case 'file_icon':
 					return null;
 				case 'search': {
-					await new Promise((resolvePromise) => setTimeout(resolvePromise, 28));
+					await new Promise((resolvePromise) => setTimeout(resolvePromise, 14));
 					const offset = Number(args.offset ?? 0);
 					const limit = Number(args.limit ?? 50);
-					const total = 327;
+					const rawQuery = String(args.query ?? '').trim();
+					lastQueryTokens = mode === 'gif' ? queryTokensOf(rawQuery) : terms;
+					const baseTotal = zh ? 86 : 142;
+					const total =
+						mode === 'gif' && rawQuery.length > 0 && rawQuery.length < (zh ? 11 : 10)
+							? Math.min(640, baseTotal + ((zh ? 11 : 10) - rawQuery.length) * 48)
+							: baseTotal;
 					const hits = Array.from({ length: Math.min(limit, total - offset) }, (_, item) =>
-						makeHit(offset + item, mode === 'ocr' && offset + item === 0)
+						makeHit(offset + item, lastQueryTokens)
 					);
 					return { hits, total };
 				}
 				case 'preview':
 					return {
-						segments: highlight(
-							mode === 'ocr'
-								? zh
-									? '北极星体验看板：召回率 96.8%，响应时间 42ms，已索引文件 15,100。'
-									: 'Northstar Experience Dashboard: 96.8% recall, 42ms latency, 15,100 indexed files.'
-								: zh
-									? '北极星计划要解决的不是再做一个搜索框，而是让散落在文档、代码、会议纪要与截图里的知识重新变得可抵达。所有内容只在本机建立索引，输入即搜，并在右侧直接展示更长的上下文。'
-									: 'The Northstar plan is not another search box. It makes knowledge scattered across documents, code, meeting notes, and screenshots reachable again. Everything is indexed locally, searched as you type, and previewed in context.',
-							term
-						)
+						segments: highlight(previewTextFor(args.path), lastQueryTokens)
 					};
 				default:
 					return null;
@@ -307,10 +526,15 @@ async function capture(client, baseUrl, { file, lang, mode }) {
 			if (${JSON.stringify(mode)} === 'settings') {
 				input.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true }));
 			} else {
-				input.value = ${JSON.stringify(lang === 'zh' ? '北极星' : 'Northstar')};
+				input.value = ${JSON.stringify(lang === 'zh' ? 'opencode 压缩' : 'compaction')};
 				input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
 			}
 			await new Promise((r) => setTimeout(r, 700));
+			if (${JSON.stringify(mode)} === 'ocr') {
+				const details = document.querySelector('.ocr-details');
+				if (details) details.open = true;
+				await new Promise((r) => setTimeout(r, 150));
+			}
 			window.scrollTo(0, 0);
 			resolve({ hasResult: Boolean(document.querySelector('.row')), errors: window.__screenshotErrors ?? [], commands: window.__screenshotCommands ?? [] });
 		})`

@@ -29,7 +29,7 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국�
 
 The name comes from a dowsing rod.
 
-![Dowse searching the fictional Northstar workspace, with ranked project files on the left and a live brief preview on the right](docs/screenshots/hero.png)
+![Dowse live demo searching the opencode codebase: instant as-you-type search, TypeScript code preview, image OCR preview and zoom viewer, and settings](docs/screenshots/demo.gif)
 
 ## Motivation
 
@@ -49,7 +49,7 @@ The closest open-source implementation is sist2, but it targets Linux (on Window
 | 📄 **Document content search** | Plain text, Markdown, code, and document formats (PDF, Word, Excel, PowerPoint) |
 | 🖼️ **Screenshot / image OCR** | Text inside PNG/JPG/WebP/BMP images, fully offline (Windows.Media.Ocr) |
 | 🈶 **Chinese word segmentation** | jieba + BM25 ranking, not trigrams — plus automatic GBK encoding detection |
-| ⚡ **Incremental indexing** | File-watch during runtime, mtime/size reconciliation at startup |
+| ⚡ **Incremental indexing** | File-watch during runtime, mtime/size reconciliation at startup, skips dehydrated cloud-only placeholders by default |
 | 🤖 **MCP server** | Exposes local search to AI agents over stdio |
 | 🚀 **NTFS fast path** | MFT enumeration + USN Journal, admin-only, falls back transparently otherwise |
 
@@ -69,7 +69,7 @@ The closest open-source implementation is sist2, but it targets Linux (on Window
 
 - Word segmentation via jieba, ranking via BM25 (tantivy engine). No trigrams.
 - Automatic file encoding detection (chardetng). GBK-encoded files are decoded correctly before indexing — this matters because a large share of Chinese-language documents on Windows, especially older ones, are still saved in GBK rather than UTF-8, and a search tool that assumes UTF-8 will silently mis-index or garble them.
-- Multi-term queries default to AND semantics. Quoted phrase queries match on exact position. Inline operators narrow things down further: `path:reports`, `mtime:>2026-01-01`, `size:>10mb`, uppercase `OR` between groups, `-term` to exclude.
+- Multi-term queries default to AND semantics — space-separated or comma-separated (e.g. `"dog", "cat"`, including fullwidth commas). Quoted phrase queries match on exact position. Inline operators narrow things down further: `text:keyword` / `content:keyword` (body and image OCR text only, excluding filename-only hits), `path:reports`, `mtime:>2026-01-01`, `size:>10mb`, uppercase `OR` between groups, `-term` to exclude.
 - OCR runs on the Windows-native engine (Windows.Media.Ocr), fully offline. The zh-Hans language pack also covers mixed Chinese/English text, no extra configuration required.
 
 ## Performance
@@ -130,7 +130,7 @@ cargo run -p dowse -- index D:\docs      # build the index
 cargo run -p dowse -- search 限流         # search
 cargo run -p dowse -- search "精确短语"   # phrase query
 cargo run -p dowse -- add E:\projects     # add another root incrementally (no full rebuild)
-cargo run -p dowse -- rules show          # view index rules (excluded dirs, extra extensions, size cap)
+cargo run -p dowse -- rules show          # view index rules (excluded dirs, extra extensions, size cap, cloud placeholders)
 
 # Overlay app (Tauri 2 + Svelte 5)
 cd crates/dowse-app
@@ -138,11 +138,13 @@ npm install
 cargo tauri build      # produces the installer under target/release/bundle
 ```
 
-Overlay app: `Alt+\`` to summon, `↑↓` to select, `Enter` to open, `Ctrl+Enter` to reveal in Explorer, `Ctrl+C` to copy path, `Esc` to hide. Results are paginated in groups of 50; the compact `‹ 1 / N ›` control shows only when needed, and pressing `↓` past the last result or `↑` before the first moves between pages. Two nearly invisible dropdowns sit at the right of the search bar — file type filter (`Ctrl+P`) and sort order (`Ctrl+S`, relevance / newest / oldest / largest); both stay faint until you select a non-default value. Right-click a result row for a native Explorer-style context menu (open / reveal in folder / copy path / copy name). A pin toggle at the top-right keeps the window open when it loses focus (session-only, resets on restart). With an empty input, the overlay lists your recent searches (last 10, stored locally) — `↑↓`/`Enter` to reuse one, `Delete` to remove it. `Ctrl+,` opens the settings panel — general (hotkey rebinding, autostart, interface language) and index rules (excluded directories, extra text extensions, per-file size cap).
+**Overlay app** — `Alt+\`` to summon, `↑↓` to select, `Enter` to open, `Ctrl+Enter` to reveal in Explorer, `Ctrl+C` to copy path, `Esc` to hide, `Ctrl+/` for the keyboard shortcut cheat sheet. Results are paginated in groups of 50; the compact `‹ 1 / N ›` control shows only when needed, and pressing `↓` past the last result or `↑` before the first moves between pages. Right-click a result row for a native Explorer-style context menu (open / reveal in folder / copy path / copy name). With an empty input, the overlay lists your recent searches (last 10, stored locally) — `↑↓`/`Enter` to reuse one, `Delete` to remove it.
 
-![Dowse settings panel in English, with controls for the global shortcut, startup behavior, and interface language](docs/screenshots/settings.png)
+**Window controls, preview & settings** — The overlay window can be resized freely from any edge or corner (custom sizes persist across restarts and clamp safely to the current monitor), and the divider between the result list and preview pane is draggable. At the right of the search bar sit two subtle dropdowns — file type filter (`Ctrl+P`) and sort order (`Ctrl+S`, relevance / newest / oldest / largest) — followed by **Pin** (`Ctrl+D`, keeps the window open on blur for the current session), **Maximize / Restore** (`F11`, button, or double-clicking the blank title bar), and **Settings** (`Ctrl+,` or gear button). Image hits preview inline with an **Enlarge image** button that opens a full-window viewer (Fit window / Fit width / 100% / zoom / drag-pan; `Esc` returns to preview) above a collapsible **Text in image (OCR)** drawer with matched terms highlighted. Indexing shows staged live progress (`Scanning → Indexing → Committing → Merging` with a total progress bar once scanned, mirrored in the tray tooltip, plus a non-blocking OCR strip while search stays usable). Settings has two tabs: **General** (hotkey rebinding, autostart, interface language, and **Index storage** with disk usage/free space and safe copy-verify-switch migration synced automatically with CLI and MCP) and **Index rules** (excluded directories, extra text extensions, per-file size cap, and **Skip cloud-only placeholders** for dehydrated OneDrive / iCloud / Synology Drive files, enabled by default).
 
-![Preview pane for an image result: the source image rendered inline next to its OCR-extracted text with the matched terms highlighted](docs/screenshots/ocr-preview.png)
+![Dowse settings panel in English, with controls for the global shortcut, startup behavior, interface language, and index storage location](docs/screenshots/settings.png)
+
+![Preview pane for an opencode architecture screenshot: the inline diagram with an Enlarge image button above the expanded OCR-extracted text with matched terms highlighted](docs/screenshots/ocr-preview.png)
 
 ## MCP server
 
@@ -175,7 +177,7 @@ Four tools: `search` (query, bounded `limit` / `offset`, `sort` by relevance / m
 
 Two crates. `dowse` is both the search library and the command-line tool: the library core exposes the search API, and the CLI plus the read-only MCP server ride behind the default `cli` feature in a single binary — the CLI for scripting and debugging, the MCP server for AI agents. `dowse-app`, a Tauri 2 + Svelte 5 resident overlay, is a separate crate that depends on `dowse` as a library only (`default-features = false`, so it pulls in neither the CLI nor its dependencies).
 
-Index updates run on a two-tier scheme: while running, file system events drive incremental updates (500ms debounce window, batched commits); at startup, an mtime/size comparison reconciles changes made while the app was not running. On NTFS volumes with admin rights, the same two tiers are served by MFT enumeration and the USN Journal instead of directory walks and file-system-event watching; both paths produce identical results and the upper layers cannot tell which one is active.
+Index updates run on a two-tier scheme: while running, file system events drive incremental updates (500ms debounce window, batched commits); at startup, an mtime/size comparison reconciles changes made while the app was not running. On NTFS volumes with admin rights, the same two tiers are served by MFT enumeration and the USN Journal instead of directory walks and file-system-event watching; both paths produce identical results and the upper layers cannot tell which one is active. Full rebuilds write and validate into an isolated generation directory before atomically flipping the active pointer, so an interrupted rebuild leaves the previous index readable. Custom index storage directories configured in the desktop app are shared automatically by the CLI and MCP server (`DOWSE_INDEX_DIR` remains available as an environment override).
 
 ## Roadmap
 
@@ -203,7 +205,7 @@ Rust · [tantivy](https://github.com/quickwit-oss/tantivy) · jieba · Tauri 2 �
 
 ## Privacy Policy
 
-The index is stored locally (`%LOCALAPPDATA%\dowse`). No network access, no telemetry. You can verify this yourself: watch the process in Resource Monitor or a firewall tool and confirm it opens no outbound connections. Releases also include a SHA-256 checksum for the installer so you can verify the download.
+The index is stored locally (`%LOCALAPPDATA%\dowse` by default, or any local folder you choose in Settings). No network access, no telemetry. You can verify this yourself: watch the process in Resource Monitor or a firewall tool and confirm it opens no outbound connections. Releases also include a SHA-256 checksum for the installer so you can verify the download.
 
 Full policy — data collection, storage, retention, and contact: [PRIVACY.md](PRIVACY.md).
 

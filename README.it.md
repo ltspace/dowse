@@ -15,7 +15,7 @@
   <a href="https://github.com/ltspace/dowse/releases/latest">Scarica l'ultima versione</a>
 </p>
 
-![Dowse cerca nell'area di lavoro fittizia Northstar, con i risultati a sinistra e l'anteprima a destra](docs/screenshots/hero.png)
+![Demo live di Dowse sul repository di opencode: ricerca istantanea, anteprima del codice, OCR nelle immagini con visualizzatore ingrandibile e impostazioni](docs/screenshots/demo.gif)
 
 ## Funzionalità
 
@@ -25,11 +25,11 @@
 | 📄 **Ricerca nel contenuto** | Testo, Markdown, codice, PDF, Word, Excel e PowerPoint |
 | 🖼️ **OCR delle immagini** | Testo in PNG / JPG / WebP / BMP tramite Windows.Media.Ocr, completamente offline |
 | 🈶 **Segmentazione del cinese** | jieba + BM25 invece dei trigrammi, con rilevamento automatico di GBK |
-| ⚡ **Indicizzazione incrementale** | Monitoraggio dei file durante l'esecuzione e riconciliazione all'avvio |
+| ⚡ **Indicizzazione incrementale** | Monitoraggio in tempo reale, riconciliazione all'avvio e salto predefinito dei segnaposto solo cloud |
 | 🤖 **Server MCP** | Espone la ricerca locale agli agenti IA tramite stdio |
 | 🚀 **Percorso rapido NTFS** | MFT + USN Journal con privilegi di amministratore e fallback automatico |
 
-Dati e indice restano sul PC. Non ci sono telemetria né traffico di rete.
+Dati e indice restano sul PC (puoi spostare la cartella di archiviazione in un'altra posizione locale dalle Impostazioni). Non ci sono telemetria né traffico di rete.
 
 ## Avvio rapido
 
@@ -55,16 +55,19 @@ cargo tauri build
 ## Comandi dell'interfaccia
 
 - `Alt+\``: mostra o nasconde
+- `F11` (o pulsante in alto a destra / doppio clic sullo spazio libero della barra): ingrandisce o ripristina
 - `↑` / `↓`: seleziona i risultati e cambia pagina ai bordi dell'elenco
 - `Enter`: apre il file
 - `Ctrl+Enter`: mostra il file in Esplora file
 - `Ctrl+C`: copia il percorso
-- `Esc`: nasconde la finestra
+- `Esc`: nasconde la finestra (o chiude il visualizzatore immagini ingrandito)
 - `Ctrl+P`: filtra per tipo
 - `Ctrl+S`: ordina
-- `Ctrl+,`: apre le impostazioni
+- `Ctrl+D`: fissa la finestra quando perde il focus
+- `Ctrl+/`: scorciatoie da tastiera
+- `Ctrl+,`: apre le impostazioni (scorciatoia, avvio automatico, lingua, migrazione della cartella dell'indice e regole tra cui il salto dei file solo cloud)
 
-I risultati sono suddivisi in pagine da 50. Il discreto controllo `‹ 1 / N ›` appare soltanto quando serve.
+I risultati sono suddivisi in pagine da 50 (il discreto controllo `‹ 1 / N ›` appare soltanto quando serve). La finestra supporta ridimensionamento libero con memoria delle dimensioni, divisore trascinabile tra elenco e anteprima, visualizzatore immagini ingrandibile con zoom/pan insieme al testo OCR espandibile, nonché query AND separate da virgole e operatore `text:` / `content:` limitato al contenuto.
 
 ## Server MCP
 
