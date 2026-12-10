@@ -6,7 +6,7 @@
   <title>Dowse Windows 桌面版使用指南</title>
   <meta name="description" content="Dowse Windows 桌面版使用指南：添加索引文件夹、搜索文件内容、使用筛选与快捷键、调整索引规则，以及排查常见问题。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#f7f7f5">
+  <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/guide/">
   <link rel="alternate" hreflang="zh-CN" href="https://lter.space/dowse/guide/">
   <link rel="alternate" hreflang="en" href="https://lter.space/dowse/en/guide/">
@@ -16,22 +16,24 @@
 </head>
 <body>
   <nav class="site-nav"><div class="wrap">
-    <a class="brand" href="../">dowse</a>
-    <a href="#start">开始使用</a>
-    <a href="#search">搜索</a>
-    <a href="#shortcuts">快捷键</a>
-    <a href="#troubleshooting">常见问题</a>
-    <a href="../en/guide/" hreflang="en">English</a>
+    <a class="brand" href="../"><img class="brand-icon" src="../assets/icon.png" width="22" height="22" alt="">dowse</a>
+    <div class="nav-links">
+      <a href="#start">开始使用</a>
+      <a href="#search">搜索</a>
+      <a href="#shortcuts">快捷键</a>
+      <a href="#troubleshooting">常见问题</a>
+      <a href="../en/guide/" hreflang="en">English</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0</a>
+    </div>
   </div></nav>
 
-  <header><div class="wrap">
-    <div class="eyebrow">Dowse 桌面版 · 使用指南</div>
+  <header class="doc-header"><div class="doc-wrap">
     <h1>使用 Dowse 搜索本地文件</h1>
-    <p class="lead">这份指南面向 Windows 桌面版。你不需要了解搜索引擎：选好文件夹，等第一次索引完成，之后按快捷键输入你记得的文件名或正文即可。</p>
-    <p class="meta">适用于 v1.3.0 · 界面语言：中文 / English</p>
+    <p class="lead">面向 Dowse Windows 桌面版：选定文件夹并完成首次建库后，按快捷键即可检索文件名、文档正文和截图文字。</p>
+    <p class="meta">Dowse 桌面版使用指南 · 适用于 v1.3.0 · 界面语言：中文 / English</p>
   </div></header>
 
-  <main class="wrap"><article>
+  <main class="doc-main"><div class="doc-wrap"><article>
     <div class="toc">
       <b>本页内容</b>
       <ol>
@@ -47,7 +49,7 @@
     </div>
 
     <h2 id="start">安装与第一次索引</h2>
-    <ol class="steps">
+    <ol>
       <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.3.0</code> 安装包为 <code>14.66 MiB</code>，附带用于核验 SHA-256 的 <code>checksums.txt</code>）。安装包会自动捆绑 <code>dowse</code> CLI sidecar 并添加到当前用户的 <code>PATH</code>，安装后即可在终端直接使用 <code>dowse</code> 和 <code>dowse mcp</code>。当前安装包没有代码签名；如果 SmartScreen 拦截，确认文件来自本项目发布页后，点“更多信息”再点“仍要运行”。</li>
       <li><strong>呼出搜索窗口。</strong>启动后，Dowse 会常驻系统托盘。按 <code>Alt+`</code>（数字 1 左边的反引号键）打开窗口；也可以左键点托盘图标。</li>
       <li><strong>选择第一个文件夹。</strong>第一次打开时，点“选择目录并建索引”，选择一个经常需要搜索的位置，例如“文档”或工作资料目录。Dowse 只会搜索你主动加入的文件夹。</li>
@@ -173,14 +175,17 @@
       <a class="button" href="https://github.com/ltspace/dowse/issues/new/choose">前往反馈</a>
       <a class="button secondary" href="../">返回 Dowse 主页</a>
     </div>
-  </article></main>
+  </article></div></main>
 
-  <footer><div class="wrap">
+  <footer><div class="doc-wrap footer-row">
     <span>Dowse 使用指南</span>
-    <a href="../en/guide/" hreflang="en">English</a>
-    <a href="../">产品主页</a>
-    <a href="https://github.com/ltspace/dowse">GitHub</a>
-    <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私</a>
+    <div class="footer-links">
+      <a href="../en/guide/" hreflang="en">English</a>
+      <a href="../">产品主页</a>
+      <a href="https://github.com/ltspace/dowse">GitHub</a>
+      <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私</a>
+    </div>
   </div></footer>
+  <script src="../assets/site.js"></script>
 </body>
 </html>

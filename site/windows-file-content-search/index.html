@@ -6,7 +6,7 @@
   <title>Windows 怎么搜索文件内容？全文搜索、PDF、Office 与 OCR 指南</title>
   <meta name="description" content="2026 年 Windows 搜索文件内容指南：对比 Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 与 Dowse v1.3.0，覆盖 PDF、Office、代码与离线 OCR。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#f7f7f5">
+  <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/windows-file-content-search/">
   <link rel="sitemap" type="application/xml" href="https://lter.space/dowse/sitemap.xml">
   <link rel="icon" href="../assets/icon.png" type="image/png">
@@ -46,21 +46,24 @@
 </head>
 <body>
   <nav class="site-nav"><div class="wrap">
-    <a class="brand" href="../">dowse</a>
-    <a href="#methods">三种方法</a>
-    <a href="#choose">怎么选</a>
-    <a href="#faq">常见问题</a>
-    <a href="https://github.com/ltspace/dowse">GitHub ↗</a>
+    <a class="brand" href="../"><img class="brand-icon" src="../assets/icon.png" width="22" height="22" alt="">dowse</a>
+    <div class="nav-links">
+      <a href="#methods">三种方法</a>
+      <a href="#choose">对比选择</a>
+      <a href="#faq">常见问题</a>
+      <a href="../en/" hreflang="en">English</a>
+      <a href="https://github.com/ltspace/dowse">GitHub ↗</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0</a>
+    </div>
   </div></nav>
 
-  <header><div class="wrap">
-    <div class="eyebrow">Windows · File Content Search</div>
+  <header class="doc-header"><div class="doc-wrap">
     <h1>Windows 怎么搜索文件内容？</h1>
-    <p class="lead">文件名记不住，只记得 Word 里的一句话、PDF 中的项目名称，甚至截图上的几个字。这篇 2026 年更新的指南把 Windows Search、Everything 1.4/1.5α 与持久化全文索引三条路径讲清楚。</p>
+    <p class="lead">只记得文档里的几句话或截图上的关键词，却记不住文件名时，这篇 2026 年指南对比 Windows Search、Everything 1.4/1.5α 与持久化全文索引三种方案，覆盖 PDF、Office、代码与离线 OCR。</p>
     <p class="meta">发布于 2026-07-21 · 更新于 2026-12-11 · 约 9 分钟阅读</p>
   </div></header>
 
-  <main class="wrap"><article>
+  <main class="doc-main"><div class="doc-wrap"><article>
     <div class="toc">
       <b>本文内容</b>
       <ol>
@@ -78,7 +81,7 @@
     <h2 id="methods">Windows 搜索文件内容的三种方法</h2>
 
     <h3>方法一：配置 Windows Search，适合不想安装软件</h3>
-    <ol class="steps">
+    <ol>
       <li>打开“设置 → 隐私和安全性 → 搜索 Windows”，根据需要选择“增强”索引模式，或把常用资料目录加入索引范围。</li>
       <li>打开“高级索引选项 → 高级 → 文件类型”，确认目标扩展名选择了“索引属性和文件内容”。</li>
       <li>等待初次索引完成，再从文件资源管理器或任务栏搜索正文关键词。</li>
@@ -93,7 +96,7 @@ path:D:\notes ext:md utf8content:"rate limiter"</code></pre>
 
     <h3>方法三：建立持久全文索引，适合高频查正文与截图（Dowse v1.3.0）</h3>
     <p>如果你经常检索大量 PDF、Office、代码和截图，或者需要中文分词、BM25 相关性排序、正文高亮摘录和图片 OCR，更稳妥的做法是将正文写入磁盘上的持久化倒排索引，每次查询只读索引而不重复打开原文件。</p>
-    <div class="callout"><p><strong>Dowsev1.3.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，<code>14.66 MiB</code> Windows 安装包同时捆绑浮窗应用与已自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，用 <code>jieba</code> 处理中文分词、<code>chardetng</code> 自动识别 GBK 等编码，并内置离线 <code>Windows.Media.Ocr</code> 与 <code>1%–800%</code> 图片缩放查看器。</p></div>
+    <div class="callout"><p><strong>Dowse v1.3.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，<code>14.66 MiB</code> Windows 安装包同时捆绑浮窗应用与已自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，用 <code>jieba</code> 处理中文分词、<code>chardetng</code> 自动识别 GBK 等编码，并内置离线 <code>Windows.Media.Ocr</code> 与 <code>1%–800%</code> 图片缩放查看器。</p></div>
     <p>安装后选定要索引的目录即可随时按 <code>Alt+`</code> 呼出浮窗（支持 <code>F11</code> 最大化），默认自动跳过 OneDrive / iCloud / Synology Drive 等未下载到本地的云盘占位文件，并可在设置中通过“复制 → 校验 → 切换”安全迁移索引目录（桌面端、CLI 与只读 MCP 自动同步）。查询引擎支持 <code>text:</code> / <code>content:</code> 仅搜正文与 OCR 文字，以及逗号多词 AND：</p>
     <pre><code>dowse index D:\notes
 dowse search 分布式, 限流器
@@ -118,7 +121,7 @@ dowse mcp</code></pre>
     <div class="table-wrap"><table>
       <thead><tr><th>工具</th><th>开源与遥测</th><th>全文索引方式</th><th>图片 OCR</th><th>中文与云盘占位保护</th><th>CLI / AI MCP</th></tr></thead>
       <tbody>
-        <tr><td>Dowse v1.3.0</td><td>MIT / Apache-2.0 · 零遥测（14.66 MiB）</td><td>磁盘持久 Tantivy BM25 + 安全存储迁移</td><td>内置 Windows.Media.Ocr + 1%–800% 缩放查看器</td><td>jieba 分词 + GBK；默认跳过 OneDrive/iCloud/Synology Drive 占位文件</td><td>CLI 自动进 PATH + 只读 <code>dowse mcp</code></td></tr>
+        <tr><td class="col-dowse">Dowse v1.3.0</td><td class="col-dowse">开源（MIT / Apache-2.0）· 零遥测（14.66 MiB）</td><td class="col-dowse">磁盘持久 Tantivy BM25 + 安全存储迁移</td><td class="col-dowse">内置 Windows.Media.Ocr + 1%–800% 缩放查看器</td><td class="col-dowse">jieba 分词 + GBK；默认跳过 OneDrive/iCloud/Synology Drive 占位文件</td><td class="col-dowse">CLI 自动进 PATH + 只读 <code>dowse mcp</code></td></tr>
         <tr><td>Everything 1.4 / 1.5α</td><td>闭源免费软件</td><td>1.4：<code>content:</code> 按需扫描<br>1.5α：可选内存索引（建议约 1 GB 范围）</td><td>无原生 OCR</td><td>字面 / 子串匹配；仅元数据索引，安全</td><td>有 <code>es</code> CLI，无内置 MCP</td></tr>
         <tr><td>AnyTXT Searcher</td><td>闭源（界面含统计说明）</td><td>磁盘持久全文索引，覆盖格式广</td><td>需单独的 OCR 构建版</td><td>支持中文；云盘行为取决于配置</td><td>无内置 MCP</td></tr>
         <tr><td>Windows Search</td><td>系统内置</td><td>依赖索引范围、IFilter 与系统版本</td><td>取决于系统版本与设备</td><td>中文支持有限；云盘由系统托管</td><td>无内置 MCP</td></tr>
@@ -150,11 +153,18 @@ dowse mcp</code></pre>
       <details><summary>本地全文索引会泄露隐私或把 OneDrive 云盘文件全下载下来吗？</summary><p>取决于软件实现。使用 Dowse 时，索引、OCR 结果与查询均留在本机，零遥测；同时默认跳过 OneDrive、iCloud 和 Synology Drive 的未下载占位文件，不会自动触发云盘拉取。由于索引包含正文摘录，仍应像原文件一样保护本机账户与磁盘。</p></details>
       <details><summary>为什么截图或图片里的文字搜不到？</summary><p>普通全文搜索只处理文本。必须先用 OCR 把像素转换成文字再入索引，并确保 Windows 中安装了对应语言的 OCR 语言包（中文截图建议安装 <code>zh-Hans</code>）。</p></details>
     </div>
-  </article></main>
+  </article></div></main>
 
-  <footer><div class="wrap">
-    <span>Dowse· 开源 Windows 本地全文搜索</span>
-    <a href="../">官网</a><a href="../en/" hreflang="en">English</a><a href="https://github.com/ltspace/dowse">源码</a><a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私</a>
+  <footer><div class="doc-wrap footer-row">
+    <span>Dowse · 开源 Windows 本地全文搜索</span>
+    <div class="footer-links">
+      <a href="../">官网</a>
+      <a href="../guide/">使用指南</a>
+      <a href="../en/" hreflang="en">English</a>
+      <a href="https://github.com/ltspace/dowse">源码</a>
+      <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私</a>
+    </div>
   </div></footer>
+  <script src="../assets/site.js"></script>
 </body>
 </html>
