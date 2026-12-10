@@ -88,6 +88,11 @@ Most Windows users end up juggling two incomplete halves: filename launchers tha
 | 🔒 **Local-first & zero telemetry** | Index lives on your own disk; zero network requests, zero telemetry, reproducible SHA-256 release checksums |
 
 <p align="center">
+  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Dowse demo searching an error code inside a Slack screenshot via offline OCR, zooming the image, and jumping to the matching PDF policy">
+  <br><sub><b>Everyday Screenshot OCR + PDF Search</b> — Find <code>ERR_TAX_403</code> inside a Slack screenshot, inspect highlighted OCR text, and jump straight to the PDF policy</sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/hero.png" alt="Dowse desktop overlay showing live search results and syntax-highlighted preview">
 </p>
 

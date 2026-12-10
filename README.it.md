@@ -69,6 +69,11 @@
 | 🤖 **Server MCP di sola lettura** | Espone `search`, `preview`, `read_file_chunk` e `index_status` su `stdio` agli agenti IA senza contesa in scrittura |
 | 🔒 **Local-first e zero telemetria** | L'indice resta sul tuo disco; zero richieste di rete, zero telemetria e checksum SHA-256 riproducibili in `checksums.txt` |
 
+<p align="center">
+  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Demo di dowse che cerca il codice ERR_TAX_403 dentro uno screenshot Slack tramite OCR offline e passa subito al PDF corrispondente">
+  <br><sub><b>Demo OCR su screenshot + ricerca PDF</b> — Trova <code>ERR_TAX_403</code> dentro uno screenshot di errore, verifica il testo OCR evidenziato e passa al PDF</sub>
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center">

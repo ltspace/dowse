@@ -81,6 +81,11 @@
 | 🔒 **로컬 우선 & 텔레메트리 제로** | 인덱스는 내 디스크에만 저장되며, 네트워크 전송과 텔레메트리 없이 릴리스별 SHA-256 체크섬 검증 지원 |
 
 <p align="center">
+  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="스크린샷 OCR과 PDF 본문에서 오류 코드 ERR_TAX_403을 즉시 검색하는 Dowse 데모">
+  <br><sub><b>일상 스크린샷 OCR + PDF 검색 데모</b> — 채팅 오류 스크린샷 속 텍스트를 오프라인 OCR로 찾아내고 관련 PDF 문서까지 바로 이동</sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/hero.png" alt="실시간 검색 결과와 구문 강조 미리보기를 표시하는 Dowse 데스크톱 오버레이">
 </p>
 
