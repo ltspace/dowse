@@ -46,7 +46,7 @@
 </head>
 <body>
   <nav class="site-nav"><div class="wrap">
-    <a class="brand" href="../">dowse / 问渠</a>
+    <a class="brand" href="../">dowse</a>
     <a href="#methods">三种方法</a>
     <a href="#choose">怎么选</a>
     <a href="#faq">常见问题</a>
@@ -93,7 +93,7 @@ path:D:\notes ext:md utf8content:"rate limiter"</code></pre>
 
     <h3>方法三：建立持久全文索引，适合高频查正文与截图（Dowse v1.3.0）</h3>
     <p>如果你经常检索大量 PDF、Office、代码和截图，或者需要中文分词、BM25 相关性排序、正文高亮摘录和图片 OCR，更稳妥的做法是将正文写入磁盘上的持久化倒排索引，每次查询只读索引而不重复打开原文件。</p>
-    <div class="callout"><p><strong>Dowse（问渠）v1.3.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，<code>14.66 MiB</code> Windows 安装包同时捆绑浮窗应用与已自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，用 <code>jieba</code> 处理中文分词、<code>chardetng</code> 自动识别 GBK 等编码，并内置离线 <code>Windows.Media.Ocr</code> 与 <code>1%–800%</code> 图片缩放查看器。</p></div>
+    <div class="callout"><p><strong>Dowsev1.3.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，<code>14.66 MiB</code> Windows 安装包同时捆绑浮窗应用与已自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，用 <code>jieba</code> 处理中文分词、<code>chardetng</code> 自动识别 GBK 等编码，并内置离线 <code>Windows.Media.Ocr</code> 与 <code>1%–800%</code> 图片缩放查看器。</p></div>
     <p>安装后选定要索引的目录即可随时按 <code>Alt+`</code> 呼出浮窗（支持 <code>F11</code> 最大化），默认自动跳过 OneDrive / iCloud / Synology Drive 等未下载到本地的云盘占位文件，并可在设置中通过“复制 → 校验 → 切换”安全迁移索引目录（桌面端、CLI 与只读 MCP 自动同步）。查询引擎支持 <code>text:</code> / <code>content:</code> 仅搜正文与 OCR 文字，以及逗号多词 AND：</p>
     <pre><code>dowse index D:\notes
 dowse search 分布式, 限流器
@@ -153,7 +153,7 @@ dowse mcp</code></pre>
   </article></main>
 
   <footer><div class="wrap">
-    <span>Dowse（问渠）· 开源 Windows 本地全文搜索</span>
+    <span>Dowse· 开源 Windows 本地全文搜索</span>
     <a href="../">官网</a><a href="../en/" hreflang="en">English</a><a href="https://github.com/ltspace/dowse">源码</a><a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私</a>
   </div></footer>
 </body>
