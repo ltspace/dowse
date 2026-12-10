@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="google-site-verification" content="28luLoxjmcz0AErxtCkcg29vQvdXBDUd9kYwXpqd3Xo">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Dowse（问渠）— Windows 本地文件全文搜索</title>
-  <meta name="description" content="Dowse 是开源的 Windows 本地文件全文搜索工具，可搜索文件名、PDF、Office、代码和图片中的文字；支持离线 OCR、中文分词、快捷键浮窗与只读 MCP。">
+  <title>Dowse（问渠）— 15 MB 离线 Windows 全文与截图 OCR 搜索</title>
+  <meta name="description" content="14.66 MiB 开源离线 Windows 全文搜索：按 Alt+` 检索文件名、PDF、Office、37 种代码与截图 OCR 文字，内置中文分词、防崩溃重建与只读 MCP。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">
   <meta name="author" content="ltspace">
   <meta name="theme-color" content="#f7f7f5">
@@ -35,15 +35,15 @@
   <meta property="og:site_name" content="Dowse（问渠）">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:url" content="https://lter.space/dowse/">
-  <meta property="og:title" content="Dowse（问渠）— Windows 本地文件全文搜索">
-  <meta property="og:description" content="搜索文件名、PDF、Office、代码和图片中的文字。开源、本地运行，支持中文分词与只读 MCP。">
+  <meta property="og:title" content="Dowse（问渠）— 15 MB 离线 Windows 全文与截图 OCR 搜索">
+  <meta property="og:description" content="14.66 MiB 开源离线 Windows 搜索：按 Alt+` 毫秒检索文件名、PDF、Office、代码与截图 OCR 文字，内置中文分词与只读 MCP。">
   <meta property="og:image" content="https://lter.space/dowse/assets/hero.zh-CN.png">
-  <meta property="og:image:width" content="1290">
-  <meta property="og:image:height" content="840">
-  <meta property="og:image:alt" content="Dowse 中文桌面版搜索窗口，左侧显示结果，右侧显示文档预览">
+  <meta property="og:image:width" content="1720">
+  <meta property="og:image:height" content="1120">
+  <meta property="og:image:alt" content="Dowse 中文桌面版搜索窗口，左侧显示搜索结果，右侧显示文档预览">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Dowse — Windows 本地文件全文搜索">
-  <meta name="twitter:description" content="搜索 PDF、Office、代码和图片中的文字；开源、离线、支持中文与 MCP。">
+  <meta name="twitter:title" content="Dowse（问渠）— 15 MB 离线 Windows 全文与截图 OCR 搜索">
+  <meta name="twitter:description" content="14.66 MiB 开源离线 Windows 搜索：检索 PDF、Office、代码和截图 OCR 文字；支持中文分词与只读 MCP。">
   <meta name="twitter:image" content="https://lter.space/dowse/assets/hero.zh-CN.png">
   <script type="application/ld+json">
   {
@@ -52,11 +52,12 @@
     "@id": "https://lter.space/dowse/#software",
     "name": "Dowse（问渠）",
     "alternateName": ["dowse", "问渠"],
+    "softwareVersion": "1.3.0",
     "url": "https://lter.space/dowse/",
     "downloadUrl": "https://github.com/ltspace/dowse/releases/latest",
     "codeRepository": "https://github.com/ltspace/dowse",
     "image": "https://lter.space/dowse/assets/hero.zh-CN.png",
-    "description": "开源的 Windows 本地文件全文搜索工具，可搜索文件名、PDF、Office、代码和图片 OCR 文字，并通过只读 MCP 提供本地检索。",
+    "description": "14.66 MiB 开源 Windows 本地全文与截图 OCR 搜索工具：100% 离线、零遥测，按 Alt+` 检索文件名、PDF、DOCX/XLSX/PPTX、37 种代码与图片 OCR 文字，内置只读 MCP 服务。",
     "applicationCategory": "UtilitiesApplication",
     "applicationSubCategory": "Desktop search",
     "operatingSystem": "Windows 10, Windows 11",
@@ -64,12 +65,14 @@
     "license": "https://github.com/ltspace/dowse/blob/main/LICENSE-MIT",
     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
     "featureList": [
-      "文件名与文件内容全文搜索",
-      "PDF、DOCX、XLSX、PPTX 内容索引",
-      "PNG、JPG、WebP、BMP 图片离线 OCR",
-      "jieba 中文分词与 BM25 排序",
-      "Windows 全局快捷键搜索浮窗",
-      "只读 MCP 本地文件搜索"
+      "14.66 MiB 原生 Rust + Tauri 2 安装包，100% 离线运行、零遥测",
+      "按 Alt+` 呼出全局浮窗，支持 F11 最大化与窗口尺寸记忆",
+      "PDF、DOCX、XLSX、PPTX、37 种文本/代码格式与 GBK 编码自动检测",
+      "Windows.Media.Ocr 离线图片 OCR、1%–800% 图片缩放查看器与高亮 OCR 抽屉",
+      "jieba 中文分词、BM25 排序、逗号多标签 AND 与 text:/content: 仅正文筛选",
+      "默认跳过 OneDrive / iCloud / Synology Drive 云盘占位文件",
+      "分代防崩溃重建、分阶段实时进度与安全存储迁移（复制→校验→切换）",
+      "内置只读 MCP server（search / preview / read_file_chunk / index_status）与 PATH CLI"
     ]
   }
   </script>
@@ -81,17 +84,27 @@
       {
         "@type": "Question",
         "name": "Dowse 会上传我的文件或搜索词吗？",
-        "acceptedAnswer": {"@type": "Answer", "text": "不会。文件解析、索引、OCR 与查询都在本机完成，应用不包含遥测。"}
+        "acceptedAnswer": {"@type": "Answer", "text": "不会。文件解析、索引、OCR 与查询都在本机完成，零网络请求、零遥测。本地索引中保存了提取出的文本，请像保护源文件一样妥善保管索引目录。"}
       },
       {
         "@type": "Question",
         "name": "Dowse 能搜索扫描版 PDF 吗？",
-        "acceptedAnswer": {"@type": "Answer", "text": "Dowse 会提取 PDF 已有的文本层；当前 OCR 管线面向图片文件，尚不会处理纯图片扫描 PDF 的每一页。"}
+        "acceptedAnswer": {"@type": "Answer", "text": "Dowse 会提取 PDF 已有的文本层；当前离线 OCR 管线面向 PNG、JPG、WebP、BMP 独立图片文件，尚不会对纯图片扫描版 PDF 逐页执行 OCR。"}
       },
       {
         "@type": "Question",
         "name": "Dowse 必须用管理员权限运行吗？",
-        "acceptedAnswer": {"@type": "Answer", "text": "不需要。普通索引和搜索可在标准用户权限下运行；管理员权限只用于条件允许时启用更快的 NTFS 路径。"}
+        "acceptedAnswer": {"@type": "Answer", "text": "不需要。普通索引、离线 OCR 和桌面/MCP 检索都可在标准用户权限下运行；管理员权限只用于在 NTFS 卷上启用更快的 MFT / USN Journal 路径。"}
+      },
+      {
+        "@type": "Question",
+        "name": "使用 OneDrive 或 iCloud 同步目录时，Dowse 会触发自动下载吗？",
+        "acceptedAnswer": {"@type": "Answer", "text": "默认不会。Dowse 默认跳过未下载到本地的云盘占位文件（OneDrive、iCloud、Synology Drive 等），避免建索引时意外拉取云端文件。"}
+      },
+      {
+        "@type": "Question",
+        "name": "可以把本地索引迁移到其他磁盘或目录吗？",
+        "acceptedAnswer": {"@type": "Answer", "text": "可以。在设置中修改索引存储位置后，Dowse 会按「复制 → 校验 → 切换」顺序安全迁移数据，并自动同步桌面端、CLI 与 MCP 的读取路径。"}
       }
     ]
   }
@@ -124,104 +137,148 @@
   </div></nav>
 
   <header class="home-hero"><div class="wrap">
-    <p class="kicker">Dowse（问渠）for Windows</p>
-    <h1>Windows 本地文件<span class="nowrap">全文搜索</span></h1>
-    <p class="lead">为你选择的文件夹建立本地索引。按 <code>Alt+`</code>，搜索文件名、PDF 与 Office 正文、代码，以及图片中的文字。</p>
+    <p class="kicker">Dowse（问渠）v1.3.0 · Windows 10 / 11</p>
+    <h1>Windows 本地全文与<span class="nowrap">截图 OCR 搜索</span></h1>
+    <p class="lead">约 <strong>14.66 MiB</strong>、100% 离线、零遥测。按 <code>Alt+`</code> 一键呼出，毫秒级检索文件名、PDF、DOCX / XLSX / PPTX、37 种代码与本地 <code>Windows.Media.Ocr</code> 截图文字，并内置只读 MCP 服务接入 AI Agent。</p>
     <div class="cta">
-      <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 Windows 安装包</a>
+      <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0（14.66 MiB）</a>
       <a class="button secondary" href="guide/">查看使用指南</a>
     </div>
-    <p class="hero-note">开源 · 无遥测 · 索引和 OCR 结果保存在本机</p>
+    <p class="hero-note">MIT / Apache-2.0 开源 · 安装包自动附带 CLI 并加入 PATH · <a href="https://github.com/ltspace/dowse">GitHub 源码 ↗</a></p>
     <figure class="hero-figure">
-      <img class="product-shot" src="assets/hero.zh-CN.png" alt="Dowse 中文桌面版搜索窗口，左侧显示搜索结果，右侧显示文档预览" width="1290" height="840">
-      <figcaption>搜索结果支持正文片段、实时预览、类型筛选和多种排序方式。</figcaption>
+      <img class="product-shot" src="assets/hero.zh-CN.png" alt="Dowse v1.3.0 中文桌面版搜索窗口，左侧显示搜索结果，右侧显示语法高亮预览" width="1720" height="1120">
+      <figcaption>实时输入即搜、高亮正文片段、类型筛选与排序——人类通过浮窗检索，AI 通过只读 MCP 共用同一份本地索引。</figcaption>
     </figure>
-    <ul class="quick-facts" aria-label="Dowse 基本信息">
-      <li>Windows 10 / 11</li>
-      <li>文件名与正文</li>
-      <li>图片离线 OCR</li>
-      <li>MIT / Apache-2.0</li>
+    <ul class="quick-facts" aria-label="Dowse 核心指标">
+      <li>14.66 MiB · Win 10 / 11</li>
+      <li>100% 离线 · 零遥测</li>
+      <li>离线 Windows.Media.Ocr</li>
+      <li>只读 MCP · MIT / Apache-2.0</li>
     </ul>
   </div></header>
 
   <main class="wrap"><article>
     <section class="home-section" id="features">
       <div class="section-heading">
-        <h2>目前支持什么</h2>
-        <p>Dowse 的桌面版、CLI 和 MCP server 使用同一套本地索引。它适合资料长期放在固定目录、需要反复按正文查找的场景。</p>
+        <h2>v1.3.0 核心能力</h2>
+        <p>桌面浮窗、CLI 与只读 MCP 服务器共用同一套持久化本地 Tantivy 索引。适合资料长期沉淀在本地目录、需要反复按正文或截图文字检索的场景。</p>
       </div>
       <dl class="capability-list">
-        <div><dt>文件内容</dt><dd>纯文本、Markdown、源代码、PDF、DOCX、XLSX 和 PPTX。旧的 GBK 文本也会在索引前自动识别。</dd></div>
-        <div><dt>图片文字</dt><dd>调用 Windows.Media.Ocr 离线识别 PNG、JPG、WebP 和 BMP，不需要上传图片。</dd></div>
-        <div><dt>中文搜索</dt><dd>jieba 分词配合 BM25 排序；多词默认同时出现，也支持短语、路径、时间、大小和扩展名筛选。</dd></div>
-        <div><dt>索引更新</dt><dd>运行期间监听文件变化，启动时补查离线期间的修改；新增目录不需要重建已有索引。</dd></div>
-        <div><dt>结果操作</dt><dd>键盘选择并打开文件，也可以在右键菜单中打开、定位到文件夹、复制路径或文件名。</dd></div>
-        <div><dt>大量结果</dt><dd>结果每页 50 条；只有超过一页时才显示紧凑页码，也可以继续按方向键跨页。</dd></div>
+        <div><dt>正文与 37 种代码全文</dt><dd>内建 37 种文本与源代码格式（支持自定义扩展名）及 PDF、DOCX、XLSX、PPTX；<code>chardetng</code> 自动探测编码，正确索引旧版 GBK 中文文档。</dd></div>
+        <div><dt>普通 PC 即可跑的离线 OCR</dt><dd>直接调用系统内置 <code>Windows.Media.Ocr</code> 识别 PNG、JPG、WebP、BMP，无需 Copilot+ NPU、无需上传云端、无需额外下载模型包。</dd></div>
+        <div><dt>1%–800% 缩放查看与 OCR 抽屉</dt><dd>图片预览一键放大至 1%–800% 缩放平移查看器，并在侧边 OCR 抽屉中高亮命中词句，直接核对截图细节。</dd></div>
+        <div><dt>中文分词与精准检索语法</dt><dd><code>jieba</code> 中文分词配合 BM25 排序；支持逗号分隔多标签 AND（<code>,</code> / <code>，</code>）、<code>text:</code> / <code>content:</code> 仅匹配正文与 OCR、<code>"精确短语"</code>、<code>path:</code>、<code>mtime:</code>、<code>size:</code>、<code>ext:</code> 与 <code>OR</code> / <code>-词</code>。</dd></div>
+        <div><dt>云盘防误触与分代防崩溃重建</dt><dd>默认跳过 OneDrive / iCloud / Synology Drive 等未下载到本地的云盘占位文件；全量重建在独立分代写入校验后原子切换，并发实时显示 <code>Scanning → Indexing → Committing → Merging</code> 进度。</dd></div>
+        <div><dt>安全迁移存储与记忆窗口尺寸</dt><dd>支持在设置中将索引目录安全迁移至其他磁盘（<code>复制 → 校验 → 切换</code>），桌面端、CLI 与 MCP 自动同步；支持 <code>F11</code> 最大化并记住各屏幕下的窗口尺寸。</dd></div>
       </dl>
     </section>
 
-    <section class="home-section" id="desktop">
+    <section class="home-section">
       <div class="feature-media">
         <div>
-          <h2>设置入口不再藏在托盘里</h2>
-          <p>点击窗口右上角的齿轮，或者在窗口内按 <code>Ctrl+,</code>，都可以打开设置。窗口固定使用不透明背景。</p>
+          <h2>实景演示：微信截图 OCR + PDF 制度秒搜</h2>
+          <p>遇到报销驳回截图、报错弹窗或长 PDF 制度文档，不用再翻聊天记录或逐个打开文件。</p>
+          <p>按 <code>Alt+`</code> 输入「<code>报销 发票</code>」，Dowse 直接命中微信截图里的离线 OCR 文字，放大核对细节后即可下切至对应的中文 PDF 财务规范。</p>
           <ul class="plain-list">
-            <li>修改全局快捷键</li>
-            <li>设置开机自启和界面语言</li>
-            <li>调整排除目录、额外文本扩展名和单文件大小上限</li>
+            <li>支持中英混排截图（搭配系统 <code>zh-Hans</code> 离线语言包）</li>
+            <li>使用 <code>text:</code> 或 <code>content:</code> 可排除纯文件名命中，直达正文与截图文字</li>
+            <li>输入为空时展示最近 10 条历史查询，方向键复用、<code>Delete</code> 移除</li>
           </ul>
-          <p>托盘右键菜单仍然保留这些常用入口，并新增使用指南和问题反馈。</p>
         </div>
         <figure class="product-figure">
-          <img class="product-shot" src="assets/settings.zh-CN.png" alt="Dowse 中文设置页，包含快捷键、开机自启和界面语言" width="1290" height="840" loading="lazy">
-          <figcaption>设置页分为常规设置和索引规则。</figcaption>
+          <img class="product-shot" src="assets/demo-ocr-pdf.zh-CN.gif" alt="Dowse 实时演示：输入报销 发票搜索微信截图 OCR 文字并跳转到对应 PDF 制度" width="860" height="560" loading="lazy">
+          <figcaption>输入「<code>报销 发票</code>」通过离线 OCR 命中微信报错截图，并快速切换至 PDF 制度正文。</figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section class="home-section" id="desktop">
+      <div class="feature-media reverse">
+        <figure class="product-figure">
+          <img class="product-shot" src="assets/ocr-preview.zh-CN.png" alt="Dowse 图片预览与 1%–800% 缩放查看器及命中词高亮 OCR 抽屉" width="1720" height="1120" loading="lazy">
+          <figcaption>原图预览配合 OCR 文本抽屉与命中词高亮，支持一键进入 1%–800% 缩放平移查看器。</figcaption>
+        </figure>
+        <div>
+          <h2>看得清截图，也留得住上下文</h2>
+          <p>方向键切换结果（每页 50 条、跨页自动翻页），<code>Enter</code> 打开文件，<code>Ctrl+Enter</code> 在资源管理器中定位，<code>Ctrl+C</code> 复制完整路径。</p>
+          <ul class="plain-list">
+            <li><strong>1%–800% 缩放查看器</strong>：小字截图、报错日志与图表可无级缩放和平移</li>
+            <li><strong>高亮 OCR 抽屉</strong>：并排展示识别出的全文并标出匹配位置，方便复制文字</li>
+            <li><strong>多标签与仅正文过滤</strong>：用逗号串联多个关键词或标签（AND），用 <code>text:</code> / <code>content:</code> 只搜正文与 OCR</li>
+            <li><strong>固定与快捷筛选</strong>：<code>Ctrl+P</code> 切换全部 / 文档 / 代码 / 图片，<code>Ctrl+S</code> 切换排序，<code>Ctrl+D</code> 固定浮窗</li>
+          </ul>
+        </div>
       </div>
     </section>
 
     <section class="home-section">
-      <div class="feature-media reverse">
-        <figure class="product-figure">
-          <img class="product-shot" src="assets/ocr-preview.zh-CN.png" alt="Dowse 预览图片并显示离线 OCR 提取出的文字" width="1290" height="840" loading="lazy">
-          <figcaption>图片预览旁会显示 OCR 文本和命中位置。</figcaption>
-        </figure>
+      <div class="feature-media">
         <div>
-          <h2>搜索窗口的日常操作</h2>
-          <p>输入时即时搜索；方向键切换结果，Enter 打开，<code>Ctrl+Enter</code> 在资源管理器中定位，<code>Ctrl+C</code> 复制路径。</p>
+          <h2>不侵扰云盘、不丢失索引的本地控制面板</h2>
+          <p>点击右上角齿轮或按 <code>Ctrl+,</code> 打开设置，集中管理快捷键、索引目录、排除规则与存储位置；按 <code>F11</code> 可最大化/还原窗口，尺寸自动记住。</p>
           <ul class="plain-list">
-            <li>空输入时显示最近 10 条搜索，可复用或删除</li>
-            <li>按文档、代码和图片筛选结果</li>
-            <li>按相关性、修改时间或文件大小排序</li>
-            <li>固定窗口后，失去焦点时不会自动隐藏</li>
+            <li><strong>默认跳过云盘占位文件</strong>：识别 OneDrive / iCloud / Synology Drive 脱机占位符，不触发意外下载</li>
+            <li><strong>可观测的分阶段进度</strong>：建索引期间实时反馈 <code>Scanning → Indexing → Committing → Merging</code></li>
+            <li><strong>安全迁移存储目录</strong>：选择新位置后执行 <code>复制 → 校验 → 切换</code>，桌面版、CLI 与 MCP 自动对齐</li>
+            <li><strong>防崩溃分代机制</strong>：全量重建先在隔离分代写入并校验，确认无误再原子切换生效指针</li>
           </ul>
         </div>
+        <figure class="product-figure">
+          <img class="product-shot" src="assets/settings.zh-CN.png" alt="Dowse 中文设置面板，包含快捷键、开机自启、跳过云盘占位文件与存储位置迁移" width="1720" height="1120" loading="lazy">
+          <figcaption>在设置中管理快捷键、索引规则、云盘占位跳过开关与索引存储目录迁移。</figcaption>
+        </figure>
       </div>
     </section>
 
     <section class="home-section">
       <div class="section-heading">
-        <h2>支持的格式</h2>
-        <p>桌面版只会索引你主动添加的目录。默认规则会跳过常见依赖、构建产物和版本控制目录，也可以在设置中修改。</p>
+        <h2>2026 同类工具横向对比</h2>
+        <p>没有万能工具。如果你需要的是开源、离线、可检索文档正文与截图文字，且同时服务人类与 AI 的轻量工具，Dowse 填补的正是这段空白。</p>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>类别</th><th>格式</th><th>处理方式</th></tr></thead>
+        <thead><tr><th>能力维度</th><th>Dowse</th><th>Everything (1.4 / 1.5)</th><th>AnyTXT Searcher</th><th>Windows 自带搜索</th><th>DocFetcher / sist2</th></tr></thead>
         <tbody>
-          <tr><td>文本与代码</td><td>TXT、Markdown、常见源代码和配置文件</td><td>检测编码后直接提取文本</td></tr>
-          <tr><td>PDF</td><td>带文本层的 PDF</td><td>提取已有文本层；纯扫描 PDF 暂不做逐页 OCR</td></tr>
-          <tr><td>Office</td><td>DOCX、XLSX、PPTX</td><td>解析 Office Open XML 正文</td></tr>
-          <tr><td>图片</td><td>PNG、JPG、WebP、BMP</td><td>使用系统 OCR 语言包在本机识别</td></tr>
+          <tr><td>开源且零遥测</td><td>✓（MIT / Apache-2.0）</td><td>✗（闭源免费软件）</td><td>✗（闭源；界面含统计说明）</td><td>✗（系统内置）</td><td>✓（EPL / GPL）</td></tr>
+          <tr><td>持久化文档全文</td><td>✓（磁盘 Tantivy BM25）</td><td>1.4：按需扫描 · 1.5α：可选内存索引</td><td>✓（支持格式广）</td><td>取决于索引位置与 IFilter</td><td>✓（Java / C+SQLite 或 ES）</td></tr>
+          <tr><td>离线截图 / 图片 OCR</td><td>✓（内置 Windows.Media.Ocr）</td><td>✗（无原生 OCR）</td><td>需单独 OCR 构建版</td><td>取决于设备与系统版本</td><td>DocFetcher：✗ · sist2：可选 Tesseract</td></tr>
+          <tr><td>中文分词与 GBK</td><td>✓（jieba + BM25 + chardetng）</td><td>—（字面 / 子串匹配）</td><td>✓</td><td>有限</td><td>DocFetcher：有限 · sist2：trigram</td></tr>
+          <tr><td>全局快捷键浮窗</td><td>✓（Alt+` + 缩放 / OCR 预览）</td><td>✓</td><td>✗（普通窗口）</td><td>✓（Win 键）</td><td>✗（Java 窗口 / 网页 UI）</td></tr>
+          <tr><td>内置 AI MCP 与 CLI</td><td>✓（dowse mcp + PATH CLI）</td><td>CLI（es），无内置 MCP</td><td>✗</td><td>✗</td><td>sist2：CLI / 网页，无 MCP</td></tr>
+          <tr><td>云盘占位文件防护</td><td>✓（默认跳过脱机占位符）</td><td>仅元数据，安全</td><td>取决于配置</td><td>系统托管</td><td>✗（可能触发按需下载）</td></tr>
+          <tr><td>Windows 体积</td><td>14.66 MiB（Rust + Tauri 2）</td><td>轻量 C/C++</td><td>含 OCR 包后体积较大</td><td>系统内置</td><td>Java VM / 偏 Linux（Web/Docker）</td></tr>
         </tbody>
       </table></div>
+      <ul class="plain-list">
+        <li><strong>与效率启动器互补（Listary、Flow Launcher、Raycast for Windows）</strong>：启动器擅长应用启动、剪贴板与插件生态，但文件检索通常依赖文件名、系统搜索或手动框选 OCR，不维护持久化全文 + 图片 OCR 索引。</li>
+        <li><strong>比本地 RAG / 纯 MCP 方案更轻量确定（ripgrep-all、向量 MCP）</strong>：<code>rga</code> 采用无索引的按需扫描，向量方案常依赖 GB 级模型与 Python / Ollama；Dowse 用一套 <code>14.66 MiB</code> 原生本地索引同时服务人机交互与 AI 调用。</li>
+      </ul>
+    </section>
+
+    <section class="home-section">
+      <div class="section-heading">
+        <h2>支持的格式与边界说明</h2>
+        <p>Dowse 仅索引你主动添加的本地目录。以下边界说明如实反映当前版本能力，不做夸大。</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>类别</th><th>支持范围</th><th>处理方式与已知限制</th></tr></thead>
+        <tbody>
+          <tr><td>文本与代码</td><td>37 种内置文本/代码格式 + 自定义 <code>extra_text_exts</code></td><td>覆盖 TXT、Markdown、JSON/YAML/TOML、SQL、Shell/PowerShell、Rust/Python/Go/JS/TS/Java/C++ 等；<code>chardetng</code> 自动探测 UTF-8 BOM 与 GBK</td></tr>
+          <tr><td>PDF 文档</td><td>带内嵌文本层的 <code>.pdf</code></td><td>通过 <code>pdf-extract</code> 提取已有文本层；<strong>纯图片扫描版 PDF 暂不逐页 OCR</strong></td></tr>
+          <tr><td>Office 文档</td><td><code>.docx</code>、<code>.xlsx</code>、<code>.pptx</code></td><td>流式解析 Office Open XML 正文；<strong>不支持旧版二进制 <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> 及加密文件</strong></td></tr>
+          <tr><td>图片（离线 OCR）</td><td><code>.png</code>、<code>.jpg</code>、<code>.jpeg</code>、<code>.webp</code>、<code>.bmp</code>（单张 ≤ 20 MB）</td><td>通过本机 <code>Windows.Media.Ocr</code> 离线识别；安装系统 <code>zh-Hans</code> 语言包即可识别中英混排截图</td></tr>
+        </tbody>
+      </table></div>
+      <p class="format-note">默认安全防护：自动跳过 <code>node_modules</code>、<code>target</code>、<code>.git</code>、<code>.venv</code>、<code>__pycache__</code>、<code>.</code> 开头的隐藏目录、单文件超过 20 MB 的大文件（可在设置中调整），以及 OneDrive / iCloud / Synology Drive 云盘占位文件。</p>
     </section>
 
     <section class="home-section" id="mcp">
       <div class="section-heading">
-        <h2>只读 MCP server</h2>
-        <p><code>dowse mcp</code> 提供搜索、长预览、受限的索引正文分块读取和索引状态四个工具。它只读取现有索引，可以和桌面版同时运行，不会替 AI 修改文件或打开任意路径。</p>
+        <h2>只读 MCP Server</h2>
+        <p>Windows 安装包会自动捆绑 <code>dowse</code> CLI 并加入用户 <code>PATH</code>。<code>dowse mcp</code> 通过 <code>stdio</code> 提供严格只读的 MCP 服务，每次查询自动对接当前生效分代与已迁移的存储目录，可与桌面端同时运行且绝不修改文件。</p>
       </div>
-      <div class="code-label">Claude Code</div>
+      <div class="code-label">Claude Code 一键接入</div>
       <pre><code>claude mcp add --scope user dowse -- dowse mcp</code></pre>
-      <div class="code-label">其他 MCP 客户端</div>
+      <div class="code-label">Claude Desktop / Cursor / Codex / 其他 MCP 客户端</div>
       <pre><code>{
   "mcpServers": {
     "dowse": {
@@ -230,28 +287,39 @@
     }
   }
 }</code></pre>
+      <div class="table-wrap"><table>
+        <thead><tr><th>MCP 工具</th><th>用途</th><th>能力边界</th></tr></thead>
+        <tbody>
+          <tr><td><code>search</code></td><td>检索本地索引</td><td>支持查询语法、<code>limit</code>（1..=100）、<code>offset</code>、多扩展名过滤、排序与 <code>total_hits</code></td></tr>
+          <tr><td><code>preview</code></td><td>查看摘要与元信息</td><td>返回约 1,500 字符的 <code>«»</code> 高亮摘录、文件大小、<code>mtime_unix_ms</code> 与类型</td></tr>
+          <tr><td><code>read_file_chunk</code></td><td>分页读取正文快照</td><td>按 <code>offset_chars</code> / <code>max_chars</code>（1..=8000）仅读取已索引快照，绝不访问任意磁盘路径</td></tr>
+          <tr><td><code>index_status</code></td><td>查看索引健康状态</td><td>返回 <code>num_docs</code>、索引根目录、磁盘占用、更新时间与生效规则</td></tr>
+        </tbody>
+      </table></div>
     </section>
 
     <section class="home-section" id="install">
       <div class="section-heading">
-        <h2>安装和第一次索引</h2>
-        <p>桌面版不要求管理员权限。当前安装包尚未签名，第一次运行时 Windows SmartScreen 可能会要求你确认来源。</p>
+        <h2>安装与常见问题</h2>
+        <p>桌面端无需管理员权限。当前安装包尚未进行代码签名，首次运行时 Windows SmartScreen 可能弹出提示，核对 <code>checksums.txt</code> 后点击「更多信息 → 仍要运行」即可。</p>
       </div>
       <ol class="steps">
-        <li>从 GitHub Releases 下载文件名以 <code>setup.exe</code> 结尾的安装包。</li>
-        <li>启动 Dowse，先添加一个经常需要搜索的资料目录，等待第一次文本索引完成。</li>
-        <li>按 <code>Alt+`</code> 打开窗口并开始搜索；图片较多时，OCR 会继续在后台处理。</li>
+        <li>前往 GitHub Releases 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.3.0</code> 体积 <code>14.66 MiB</code>，附带 <code>checksums.txt</code> 供 SHA-256 校验）；安装后会自动将 <code>dowse</code> CLI 写入用户 <code>PATH</code>。</li>
+        <li>启动 Dowse，添加需要检索的文件夹，观察 <code>Scanning → Indexing → Committing → Merging</code> 阶段进度完成首次建索引。</li>
+        <li>随时按 <code>Alt+`</code> 呼出浮窗检索文件与截图，或在 Claude Code / Cursor 中直接使用 <code>dowse mcp</code>。</li>
       </ol>
       <div class="cta">
-        <a class="button" href="https://github.com/ltspace/dowse/releases/latest">获取最新版本</a>
+        <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0 安装包</a>
         <a class="button secondary" href="guide/">阅读完整使用指南</a>
       </div>
 
       <h2>常见问题</h2>
       <div class="faq">
-        <details><summary>Dowse 会上传我的文件或搜索词吗？</summary><p>不会。解析、索引、OCR 和查询都在本机完成，应用不包含遥测。本地索引中保存了提取出的文本，因此仍应像源文件一样保护。</p></details>
-        <details><summary>能搜索扫描版 PDF 吗？</summary><p>目前会提取 PDF 已有的文本层。图片 OCR 面向单独的图片文件，尚不会把纯图片扫描 PDF 的每一页转换成可搜索文字。</p></details>
-        <details><summary>必须用管理员权限运行吗？</summary><p>不需要。普通索引和搜索可以在标准用户权限下运行；管理员权限只会在条件允许时启用更快的 NTFS MFT / USN 路径。</p></details>
+        <details><summary>Dowse 会上传我的文件或搜索词吗？</summary><p>不会。文件解析、索引、OCR 与查询全部在本机完成，软件零网络请求、零遥测，可用资源监视器或防火墙随时验证。本地索引中保存了提取出的文本，请像保护源文件一样妥善保管索引目录。</p></details>
+        <details><summary>能搜索扫描版 PDF 吗？</summary><p>Dowse 会提取 PDF 内嵌的文本层；当前的离线 OCR 管线面向 PNG、JPG、WebP、BMP 独立图片文件，尚不会把纯图片扫描版 PDF 的每一页逐页转为文字。</p></details>
+        <details><summary>必须用管理员权限运行吗？</summary><p>不需要。普通索引、离线 OCR、桌面浮窗与 MCP 都可以在标准用户权限下运行；管理员权限只用于在 NTFS 卷上启用更快的 MFT / USN Journal 路径。</p></details>
+        <details><summary>OneDrive / iCloud 目录会被强制下载到本地吗？</summary><p>默认不会。Dowse 默认开启云盘占位文件跳过规则（<code>skip-cloud</code>），会跳过 OneDrive、iCloud、Synology Drive 等尚未下载到本地的脱机占位文件。</p></details>
+        <details><summary>如何把索引目录迁移到空间更大的磁盘？</summary><p>在设置面板中选择新的存储目录后，Dowse 会通过「复制 → 校验 → 切换」安全迁移现有索引，并自动同步桌面端、CLI 与 <code>dowse mcp</code> 的读取位置。</p></details>
       </div>
     </section>
   </article></main>

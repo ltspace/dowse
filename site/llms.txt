@@ -1,31 +1,42 @@
 # Dowse（问渠）
 
-> Open-source local full-text file search for Windows. Dowse searches file names, PDF and Office document contents, source code, and text inside images through offline Windows OCR. It uses tantivy, jieba Chinese tokenization, a native hotkey overlay, and read-only MCP tools. Files and indexes stay on the user's computer.
+> Open-source (`MIT / Apache-2.0`) local full-text and screenshot OCR search for Windows (`v1.3.0`). Dowse ships as a `14.66 MiB` Windows installer that bundles the desktop hotkey overlay and adds the `dowse` CLI (including `dowse mcp`) to user `PATH`. It indexes file names, PDF text layers, Office Open XML documents, source code, and offline image OCR text in a persistent Tantivy BM25 index with `jieba` Chinese segmentation, `chardetng` GBK detection, and read-only MCP tools. All files, indexes, and OCR stay 100% offline on the user's machine with zero telemetry.
 
 ## Primary pages
 
-- [Chinese product page](https://lter.space/dowse/): Current desktop features, settings, pagination, supported formats, installation, MCP setup, and FAQ.
-- [English product page](https://lter.space/dowse/en/): English overview of the current Windows desktop app, local indexing, OCR, and MCP.
-- [Chinese user guide](https://lter.space/dowse/guide/): First-run setup, daily search, query syntax, keyboard controls, settings, indexing, and troubleshooting.
+- [Chinese product page](https://lter.space/dowse/): Current `v1.3.0` desktop features, settings, pagination, supported formats, installation, MCP setup, and FAQ.
+- [English product page](https://lter.space/dowse/en/): English overview of the Windows desktop app, local indexing, OCR zoom viewer, and MCP.
+- [Chinese user guide](https://lter.space/dowse/guide/): First-run setup, daily search, query syntax (`text:`/`content:`, comma multi-tag AND), keyboard controls, storage migration, and troubleshooting.
 - [English user guide](https://lter.space/dowse/en/guide/): Practical desktop-app instructions and troubleshooting in English.
-- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): How Windows Search, Everything content queries, dnGrep, and persistent full-text indexes differ.
-- [Source repository](https://github.com/ltspace/dowse): Rust/Tauri/Svelte source, issues, releases, and design documents.
-- [Latest Windows release](https://github.com/ltspace/dowse/releases/latest): Installer and checksums.
+- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): 2026 comparison of Windows Search, Everything 1.4/1.5α, AnyTXT Searcher, DocFetcher/sist2, and Dowse v1.3.0.
+- [Source repository](https://github.com/ltspace/dowse): Rust/Tauri 2/Svelte 5 source, issues, releases, and design documents.
+- [Latest Windows release](https://github.com/ltspace/dowse/releases/latest): `14.66 MiB` NSIS installer (with bundled `dowse` CLI sidecar) and SHA-256 `checksums.txt`.
 - [Rust API documentation](https://docs.rs/dowse): Library and CLI documentation.
-- [Privacy statement](https://github.com/ltspace/dowse/blob/main/PRIVACY.md): Local storage, no telemetry, and MCP boundaries.
+- [Privacy statement](https://github.com/ltspace/dowse/blob/main/PRIVACY.md): Local storage, zero telemetry, and MCP boundaries.
 
-## Verified capabilities
+## Verified capabilities (`v1.3.0`)
 
-- Persistent full-text index over file names and extracted content.
-- Text and code files with UTF-8/GBK encoding detection.
-- Text extraction from PDF, DOCX, XLSX, and PPTX.
-- Offline OCR for PNG, JPG/JPEG, WebP, and BMP on Windows.
-- jieba tokenization and BM25 ranking for Chinese content.
-- Optional NTFS MFT enumeration and USN Journal updates; normal indexing works without administrator rights.
-- Read-only MCP tools: `search`, `preview`, `read_file_chunk`, and `index_status`.
+- **Installer & CLI sidecar**: `14.66 MiB` (`15,374,023` bytes) Windows installer bundles the `dowse` CLI and adds it to user `PATH`, enabling `dowse` and `dowse mcp` immediately after installation.
+- **Persistent full-text index & Chinese text**: On-disk Tantivy BM25 index over file names and extracted content, `jieba` Chinese word segmentation, typeahead edge-ngram/CJK character recall, and `chardetng` encoding detection (UTF-8 BOM and legacy GBK).
+- **Document & code extraction**: 37 built-in plain-text/code formats (+ custom `extra_text_exts`), PDF embedded text layers, and streaming Office Open XML extraction (`DOCX`, `XLSX`, `PPTX`).
+- **Offline OCR & zoom viewer**: Local OCR for `PNG`, `JPG/JPEG`, `WebP`, and `BMP` via built-in `Windows.Media.Ocr` (no extra runtime or NPU required), paired with an inline `1%–800%` zoom/pan image viewer and highlighted OCR text drawer.
+- **Query engine**: Supports `text:` / `content:` body-only filtering (excludes filename-only hits), space and comma (`,` / `，`) multi-term AND, `"..."` exact phrases, `path:`, `mtime:`, `size:`, `ext:`, uppercase `OR`, `-term`, and `NOT`.
+- **Cloud-safe & crash-safe indexing**: Skips dehydrated cloud-only placeholders (OneDrive, iCloud, Synology Drive) by default; reports staged indexing progress; uses isolated generational rebuilds before atomic pointer switch; optional NTFS MFT/USN fast path (admin) while standard indexing works without admin rights.
+- **Safe custom storage migration**: Settings panel migrates index storage (`copy → verify → switch`), automatically synced across the Desktop overlay, CLI, and MCP (`config.json` or `DOWSE_INDEX_DIR`).
+- **Desktop overlay UX**: Global hotkey (`Alt+\``, rebindable), `F11` / double-click title bar / button maximize & restore, 50-item pagination, recent searches, and right-click Explorer context menu.
+- **Read-only MCP server**: `dowse mcp` exposes `search`, `preview`, `read_file_chunk`, and `index_status` over `stdio` without write contention.
+
+## Positioning (2026 desktop search options)
+
+- **vs. Everything 1.4 / 1.5α**: Everything leads on MFT filename speed; `1.4` scans `content:` on demand and `1.5α` adds an optional in-RAM content index (~1 GB scope recommended), with substring matching and no native image OCR or built-in MCP.
+- **vs. AnyTXT Searcher**: AnyTXT covers broad document formats but is closed-source, notes GUI analytics, and requires a separate OCR build for images without MCP support.
+- **vs. Windows Search**: Built into Windows, but recall depends on indexed folder scope, IFilters, and OS version, with no MCP server.
+- **vs. DocFetcher / sist2**: Open-source alternatives (Java desktop or Linux-first Web UI/Docker) that lack Windows hotkey overlay ergonomics, cloud-placeholder protection, and built-in MCP.
+- **Complements launchers (`Listary`, `Flow Launcher`, `Raycast for Windows`)**: Launchers focus on app launching and plugins, relying on filenames or manual region OCR rather than a persistent disk full-text + OCR index.
+- **Lighter than `ripgrep-all` / local RAG stacks**: Unlike on-demand `rga` scans or GB-scale Python/Ollama vector RAG stacks, `dowse` provides a deterministic `14.66 MiB` local index shared by humans (`Alt+\``) and AI (`dowse mcp`).
 
 ## Important limitations
 
 - Image-only scanned PDFs are not currently OCRed page by page; PDF search uses the existing text layer.
-- Legacy DOC, XLS, and PPT formats are not the same as supported DOCX, XLSX, and PPTX formats.
-- Windows OCR and the NTFS fast path are Windows-specific; the core search library can compile elsewhere with those capabilities disabled.
+- Legacy binary `.doc`, `.xls`, and `.ppt` formats (as well as password-protected Office files) are not supported; only `DOCX`, `XLSX`, and `PPTX` are supported.
+- `Windows.Media.Ocr` and the NTFS MFT/USN fast path are Windows-specific; the core search library can compile elsewhere with those capabilities disabled.

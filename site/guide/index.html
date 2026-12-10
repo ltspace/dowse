@@ -28,7 +28,7 @@
     <div class="eyebrow">Dowse 桌面版 · 使用指南</div>
     <h1>使用 Dowse 搜索本地文件</h1>
     <p class="lead">这份指南面向 Windows 桌面版。你不需要了解搜索引擎：选好文件夹，等第一次索引完成，之后按快捷键输入你记得的文件名或正文即可。</p>
-    <p class="meta">适用于当前发布版 · 界面语言：中文 / English</p>
+    <p class="meta">适用于 v1.3.0 · 界面语言：中文 / English</p>
   </div></header>
 
   <main class="wrap"><article>
@@ -48,10 +48,10 @@
 
     <h2 id="start">安装与第一次索引</h2>
     <ol class="steps">
-      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载名称以 <code>setup.exe</code> 结尾的安装包。当前安装包没有代码签名；如果 SmartScreen 拦截，确认文件来自本项目发布页后，点“更多信息”再点“仍要运行”。</li>
+      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.3.0</code> 安装包为 <code>14.66 MiB</code>，附带用于核验 SHA-256 的 <code>checksums.txt</code>）。安装包会自动捆绑 <code>dowse</code> CLI sidecar 并添加到当前用户的 <code>PATH</code>，安装后即可在终端直接使用 <code>dowse</code> 和 <code>dowse mcp</code>。当前安装包没有代码签名；如果 SmartScreen 拦截，确认文件来自本项目发布页后，点“更多信息”再点“仍要运行”。</li>
       <li><strong>呼出搜索窗口。</strong>启动后，Dowse 会常驻系统托盘。按 <code>Alt+`</code>（数字 1 左边的反引号键）打开窗口；也可以左键点托盘图标。</li>
       <li><strong>选择第一个文件夹。</strong>第一次打开时，点“选择目录并建索引”，选择一个经常需要搜索的位置，例如“文档”或工作资料目录。Dowse 只会搜索你主动加入的文件夹。</li>
-      <li><strong>等文字索引完成。</strong>窗口会显示当前处理数量和文件名。文字阶段完成后就可以搜索；图片较多时，OCR 会继续在后台处理，底部进度条会显示剩余进度。</li>
+      <li><strong>等文字索引完成。</strong>窗口会实时显示当前阶段（<code>扫描 → 索引 → 提交 → 合并</code>）、已处理数量和当前文件名。文字阶段完成后就可以搜索；图片较多时，OCR 会继续在后台处理，底部进度条会显示剩余进度。</li>
     </ol>
 
     <div class="callout"><p><strong>建议从小范围开始。</strong>先加入真正存放资料的文件夹，而不是整个系统盘。结果更干净，第一次索引也更快。以后可在托盘菜单的“索引文件夹”中继续添加。</p></div>
@@ -73,7 +73,10 @@
       <li>按 <code>Ctrl+C</code>：复制完整路径。</li>
       <li>右键结果：可打开文件、定位所在文件夹、复制路径或只复制文件名。</li>
     </ul>
-    <p>窗口右上角的图钉会让 Dowse 在失去焦点后继续留在桌面上，适合一边查资料一边整理。固定状态只对本次运行有效。</p>
+    <p>窗口右上角的图钉会让 Dowse 在失去焦点后继续留在桌面上，适合一边查资料一边整理。固定状态只对本次运行有效。按 <code>F11</code>（或点击右上角最大化按钮、双击标题栏）可以最大化或还原窗口；自定义窗口尺寸会自动记住，并安全夹紧到当前显示器工作区。</p>
+
+    <h3>图片预览、放大查看与 OCR 抽屉</h3>
+    <p>选中图片结果时，右侧会直接展示图片预览以及可折叠的 OCR 文本抽屉，并高亮显示命中的识别词。点击放大后可进入 <strong>1%–800% 图片缩放与平移查看器</strong>，支持适应窗口、适应宽度、100% 原始尺寸和拖拽平移；按 <code>Esc</code> 可退出放大查看器并返回预览，不会直接关闭主窗口。</p>
 
     <h3>最近搜索</h3>
     <p>清空搜索框后，Dowse 会列出最近 10 条搜索记录。用方向键选择，按 <code>Enter</code> 再次搜索；按 <code>Delete</code> 删除当前一条。记录只保存在本机。</p>
@@ -83,8 +86,9 @@
     <div class="table-wrap"><table>
       <thead><tr><th>写法</th><th>作用</th><th>示例</th></tr></thead>
       <tbody>
-        <tr><td>空格</td><td>多个条件同时满足（AND）</td><td><code>季度 预算</code></td></tr>
+        <tr><td>空格、<code>,</code> 或 <code>，</code></td><td>多个条件同时满足（AND；引号内的逗号按字面保留）</td><td><code>季度 预算</code><br><code>"dog", "cat"</code></td></tr>
         <tr><td>双引号</td><td>匹配完整短语</td><td><code>"release checklist"</code></td></tr>
+        <tr><td><code>text:</code> / <code>content:</code></td><td>仅匹配正文与图片 OCR 文字（排除纯文件名命中）</td><td><code>text:deadline</code><br><code>content:"dark mode"</code></td></tr>
         <tr><td><code>path:</code></td><td>按文件名或所在路径缩小范围；有空格时加引号</td><td><code>预算 path:报告</code><br><code>path:"My Docs"</code></td></tr>
         <tr><td><code>ext:</code></td><td>只看某种扩展名</td><td><code>部署 ext:md</code></td></tr>
         <tr><td><code>mtime:</code></td><td>按修改日期过滤，支持 <code>&gt;</code>、<code>&gt;=</code>、<code>&lt;</code>、<code>&lt;=</code></td><td><code>合同 mtime:&gt;=2026-01</code></td></tr>
@@ -100,16 +104,18 @@
       <thead><tr><th>快捷键</th><th>作用</th></tr></thead>
       <tbody>
         <tr><td><code>Alt+`</code></td><td>呼出或隐藏 Dowse；可在设置中改键</td></tr>
+        <tr><td><code>F11</code></td><td>最大化或还原窗口（也可点右上角最大化按钮或双击标题栏）</td></tr>
         <tr><td><code>↑</code> / <code>↓</code></td><td>选择结果；到达列表边缘时跨页</td></tr>
         <tr><td><code>Enter</code></td><td>打开选中的文件</td></tr>
         <tr><td><code>Ctrl+Enter</code></td><td>在文件资源管理器中定位</td></tr>
         <tr><td><code>Ctrl+C</code></td><td>复制所选文件的完整路径</td></tr>
+        <tr><td><code>Delete</code></td><td>从最近搜索记录中删除所选条目</td></tr>
         <tr><td><code>Ctrl+P</code></td><td>打开文件类型筛选</td></tr>
         <tr><td><code>Ctrl+S</code></td><td>打开排序菜单</td></tr>
         <tr><td><code>Ctrl+D</code></td><td>固定或取消固定窗口</td></tr>
         <tr><td><code>Ctrl+/</code></td><td>显示应用内快捷键速查</td></tr>
         <tr><td><code>Ctrl+,</code></td><td>从窗口任意位置打开设置</td></tr>
-        <tr><td><code>Esc</code></td><td>关闭菜单、面板或隐藏搜索窗口</td></tr>
+        <tr><td><code>Esc</code></td><td>关闭图片缩放查看器、菜单或面板，再按一次隐藏窗口</td></tr>
       </tbody>
     </table></div>
 
@@ -121,10 +127,13 @@
       <li><strong>呼出快捷键：</strong>点“改键”后按下新组合，再确认。组合必须包含 Ctrl、Alt、Shift 或 Win 中至少一个修饰键。如果被别的软件占用，Dowse 会保留旧快捷键。</li>
       <li><strong>开机自启：</strong>控制登录 Windows 后是否自动启动 Dowse。</li>
       <li><strong>界面语言：</strong>可跟随系统，也可固定为中文或 English。更改语言后需要重启应用。</li>
+      <li><strong>索引存储位置：</strong>查看当前索引磁盘占用与目标盘可用空间，并可通过安全的 <code>复制 → 校验 → 切换</code> 流程迁移到其他本地文件夹；新路径会自动同步给桌面端、<code>dowse</code> CLI 与 <code>dowse mcp</code>，也支持用环境变量 <code>DOWSE_INDEX_DIR</code> 覆盖。</li>
     </ul>
+    <p>注：Dowse 浮窗始终保持不透明显示（不提供透明/磨砂效果），以确保文字与预览对比清晰。</p>
 
     <h3>索引规则</h3>
     <ul>
+      <li><strong>跳过云盘占位文件：</strong>默认开启。自动跳过 OneDrive、iCloud、Synology Drive 等尚未下载到本地的云盘占位文件，不会在索引时触发云盘自动下载。可在设置中开关，或通过 <code>dowse rules set --skip-cloud true|false</code> 调整。</li>
       <li><strong>排除目录：</strong>填写不需要索引的目录名，以逗号或换行分隔。默认排除 <code>node_modules</code>、<code>target</code>、<code>.git</code>、<code>.venv</code> 和 <code>__pycache__</code>；所有以点开头的目录始终排除。</li>
       <li><strong>追加文本扩展名：</strong>用于项目自己的纯文本格式，例如 <code>rst, adoc</code>。这里是追加内建列表，不会覆盖它；扩展名不必带点。</li>
       <li><strong>单文件体积上限：</strong>默认 20 MB。超过上限的文件会跳过，避免异常大的文件拖慢索引。</li>
@@ -135,7 +144,7 @@
     <p>Dowse 运行时会监听文件新增、修改、移动和删除；下次启动时也会根据修改时间和文件大小补上关机期间的变化。正常使用不需要定期手动重建。</p>
     <p>需要重建或移除目录时，右键托盘图标，进入“索引文件夹”，再展开对应路径：</p>
     <ul>
-      <li><strong>重建：</strong>重新扫描该目录。适合调整索引规则后使用，或在结果明显与磁盘内容不一致时排查。</li>
+      <li><strong>重建：</strong>重新扫描该目录。全量重建采用防崩溃的分代隔离机制：新索引会在独立分代目录写入并校验通过后再原子切换，即使中途意外中断，原有索引依然完整可读。适合调整索引规则后使用，或在结果明显与磁盘内容不一致时排查。</li>
       <li><strong>移除：</strong>取消这个目录并从搜索索引中删除其记录，不会删除磁盘上的原文件。</li>
       <li><strong>添加文件夹…：</strong>把另一个目录加入同一份索引。</li>
     </ul>
@@ -144,7 +153,7 @@
     <h2 id="ocr-privacy">OCR 与隐私</h2>
     <p>Dowse 使用 Windows 自带的 <code>Windows.Media.Ocr</code> 识别 PNG、JPG、WebP 和 BMP 图片中的文字。识别在本机完成，图片不会发送给云端。中文系统的简体中文语言包也可处理常见的中英文混排截图。</p>
     <div class="callout"><p><strong>扫描版 PDF 是一个例外。</strong>Dowse 会读取 PDF 自带的文字层，但当前不会逐页 OCR 只有图片、没有文字层的扫描 PDF。需要搜索这类资料时，请先用其他工具给 PDF 添加可搜索文字层。</p></div>
-    <p>文件解析、索引、搜索和最近搜索记录都留在本机。索引和配置位于 <code>%LOCALAPPDATA%\dowse\data</code>；索引包含从文件中提取的正文，应像原文件一样受到保护。Dowse 不包含遥测，也不会上传搜索词。完整说明见<a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私政策</a>。</p>
+    <p>文件解析、索引、搜索和最近搜索记录都留在本机。索引和配置默认位于 <code>%LOCALAPPDATA%\dowse\data</code>（也可在设置中迁移至其他本地文件夹）；索引包含从文件中提取的正文，应像原文件一样受到保护。Dowse 不包含遥测，也不会上传搜索词。完整说明见<a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私政策</a>。</p>
 
     <h2 id="troubleshooting">常见问题</h2>
     <div class="faq">
@@ -153,7 +162,8 @@
       <details><summary>能搜到文件名，但搜不到 PDF 或 Office 正文</summary><p>PDF 必须带文字层；图片扫描 PDF 不会自动 OCR。Office 正文支持 DOCX、XLSX 和 PPTX。损坏、加密或密码保护的文件会被跳过。可以先用原应用打开文件，确认正文可正常读取。</p></details>
       <details><summary>修改或删除文件后，结果没有马上变化</summary><p>保持 Dowse 在托盘中运行，文件监听会增量更新。若文件由特殊同步工具批量替换，重启 Dowse 会进行一次对账；仍不一致时，从托盘重建该索引目录。</p></details>
       <details><summary>必须以管理员身份运行吗？</summary><p>不必。普通索引、文件监听、OCR 和搜索都可在标准用户权限下工作。管理员权限只用于条件允许时启用更快的 NTFS 路径。</p></details>
-      <details><summary>索引会不会占用很多空间？</summary><p>索引保存了可搜索文本，大小取决于目录中文档的数量与内容。若范围太大，可移除不常搜索的根目录、排除构建产物，并合理设置单文件体积上限。</p></details>
+      <details><summary>OneDrive / iCloud 里的文件为什么没有被索引？</summary><p>为防止扫描触发云盘按需文件静默下载并占满磁盘或流量，Dowse 默认开启了“跳过云盘占位文件”，仅索引已经下载到本机的内容。若确实需要索引云盘文件，请先在资源管理器中将其保留在本机，或在“设置 → 索引规则”中关闭该选项（也可执行 <code>dowse rules set --skip-cloud false</code>）。</p></details>
+      <details><summary>索引会不会占用很多空间？可以把索引从 C 盘移走吗？</summary><p>索引保存了可搜索文本，大小取决于目录中文档的数量与内容。若范围太大，可移除不常搜索的根目录、排除构建产物，并合理设置单文件体积上限。如需将索引从默认的 <code>%LOCALAPPDATA%\dowse\data</code> 移出 C 盘，可打开“设置 → 通用 → 索引存储位置”，按界面指引通过 <code>复制 → 校验 → 切换</code> 安全迁移到其他本地盘，CLI 与 MCP 会自动同步生效；也可通过 <code>DOWSE_INDEX_DIR</code> 环境变量指定目录。</p></details>
     </div>
 
     <h2 id="feedback">报告问题或提出建议</h2>
