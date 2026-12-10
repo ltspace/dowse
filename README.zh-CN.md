@@ -89,6 +89,11 @@
 | 🔒 **本地优先、零遥测** | 索引完全留在本地磁盘；零网络请求、零遥测，每个发布版均附带可复现的 SHA-256 `checksums.txt` |
 
 <p align="center">
+  <img src="docs/screenshots/demo-ocr-pdf.zh-CN.gif" alt="dowse 实景演示：输入「报销 发票」秒搜微信报销驳回截图中的 OCR 文字，放大核对细节并下切至中文 PDF 财务制度">
+  <br><sub><b>微信截图 OCR + 中文 PDF 秒搜演示</b> — 输入「<code>报销 发票</code>」直接定位微信截图里的报错码与说明，展开高亮 OCR 抽屉并切到对应 PDF 规范</sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果与语法高亮预览">
 </p>
 

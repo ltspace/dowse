@@ -81,6 +81,11 @@
 | 🔒 **ローカルファースト & テレメトリゼロ** | インデックスはローカルディスクのみに保存。通信ゼロ、テレメトリゼロ、リリースごとの SHA-256 チェックサムで検証可能 |
 
 <p align="center">
+  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="エラーコード ERR_TAX_403 をスクリーンショット内 OCR と PDF 本文から瞬時に検索する Dowse デモ">
+  <br><sub><b>日常のスクリーンショット OCR + PDF 検索デモ</b> — チャットのエラー画面や請求書画像を OCR で即座に特定し、該当 PDF へすぐ移動</sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/hero.png" alt="ライブ検索結果とシンタックスハイライト付きプレビューを表示する Dowse デスクトップオーバーレイ">
 </p>
 
