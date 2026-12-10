@@ -28,7 +28,7 @@
     <div class="eyebrow">Dowse desktop app · User guide</div>
     <h1>Search your local files with Dowse</h1>
     <p class="lead">This guide covers the Windows desktop app. There is no search-engine setup to learn: choose your folders, let the first index finish, then use the hotkey and type any part of a name or passage you remember.</p>
-    <p class="meta">For the current release · Interface languages: English / 中文</p>
+    <p class="meta">For v1.3.0 · Interface languages: English / 中文</p>
   </div></header>
 
   <main class="wrap"><article>
@@ -48,10 +48,10 @@
 
     <h2 id="start">Install and build the first index</h2>
     <ol class="steps">
-      <li><strong>Install Dowse.</strong> Download the installer ending in <code>setup.exe</code> from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The current installer is unsigned. If SmartScreen stops it, first confirm that the file came from the project release page, then choose “More info” and “Run anyway.”</li>
+      <li><strong>Install Dowse.</strong> Download <code>dowse_*_x64-setup.exe</code> (<code>14.66 MiB</code> for <code>v1.3.0</code>, with <code>checksums.txt</code> for SHA-256 verification) from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The installer automatically bundles the <code>dowse</code> CLI sidecar and adds it to your user <code>PATH</code>, so <code>dowse</code> and <code>dowse mcp</code> work from any terminal right away. The current installer is unsigned. If SmartScreen stops it, first confirm that the file came from the project release page, then choose “More info” and “Run anyway.”</li>
       <li><strong>Open the search window.</strong> Dowse stays in the system tray after launch. Press <code>Alt+`</code> (the backtick key next to 1) to show it, or left-click its tray icon.</li>
       <li><strong>Choose the first folder.</strong> On the empty screen, click “Choose a folder and build the index.” Start with a place you search often, such as Documents or a work folder. Dowse only searches folders you explicitly add.</li>
-      <li><strong>Let the text pass finish.</strong> The window shows the number of files processed and the current file. Text becomes searchable when that pass completes. If the folder contains images, OCR may continue in the background; a strip at the bottom shows its progress.</li>
+      <li><strong>Let the text pass finish.</strong> The window shows live staged progress (<code>Scanning → Indexing → Committing → Merging</code>), the number of files processed, and the current file. Text becomes searchable when that pass completes. If the folder contains images, OCR may continue in the background; a strip at the bottom shows its progress.</li>
     </ol>
 
     <div class="callout"><p><strong>Start with a useful boundary.</strong> Add the folders that actually contain your material instead of indexing an entire system drive. The first pass will be quicker and the results less noisy. You can add more folders from the tray later.</p></div>
@@ -73,7 +73,10 @@
       <li>Press <code>Ctrl+C</code> to copy the full path.</li>
       <li>Right-click a result to open it, reveal its folder, copy its path, or copy only its name.</li>
     </ul>
-    <p>The pin in the top-right keeps Dowse visible when focus moves to another application. Pinning lasts for the current run and resets after Dowse restarts.</p>
+    <p>The pin in the top-right keeps Dowse visible when focus moves to another application. Pinning lasts for the current run and resets after Dowse restarts. Press <code>F11</code> (or use the maximize button in the top-right, or double-click the title bar) to maximize or restore the window; your custom window size is remembered and safely clamped to the active monitor.</p>
+
+    <h3>Image zoom viewer and OCR drawer</h3>
+    <p>Selecting an image displays an inline preview alongside a collapsible OCR text drawer with matched terms highlighted. Click to enlarge into the <strong>1%–800% Image Zoom &amp; Pan Viewer</strong>, supporting Fit window, Fit width, 100% zoom, and drag-to-pan. Press <code>Esc</code> to close the zoom viewer back to the preview without hiding the main window.</p>
 
     <h3>Recent searches</h3>
     <p>Clear the search box to see the last ten queries. Select one with the arrow keys and press <code>Enter</code> to run it again, or press <code>Delete</code> to remove the selected entry. This history is stored only on your computer.</p>
@@ -83,8 +86,9 @@
     <div class="table-wrap"><table>
       <thead><tr><th>Form</th><th>What it does</th><th>Example</th></tr></thead>
       <tbody>
-        <tr><td>Spaces</td><td>Require all terms (AND)</td><td><code>quarterly budget</code></td></tr>
+        <tr><td>Spaces, <code>,</code>, or <code>，</code></td><td>Require all terms (AND; commas inside quotes stay literal)</td><td><code>quarterly budget</code><br><code>"dog", "cat"</code></td></tr>
         <tr><td>Double quotes</td><td>Match an exact phrase</td><td><code>"release checklist"</code></td></tr>
+        <tr><td><code>text:</code> / <code>content:</code></td><td>Match body &amp; image OCR text only (excludes filename-only hits)</td><td><code>text:deadline</code><br><code>content:"dark mode"</code></td></tr>
         <tr><td><code>path:</code></td><td>Match a file name or folder path; quote paths containing spaces</td><td><code>budget path:reports</code><br><code>path:"My Docs"</code></td></tr>
         <tr><td><code>ext:</code></td><td>Limit results to one extension</td><td><code>deployment ext:md</code></td></tr>
         <tr><td><code>mtime:</code></td><td>Filter by modification date with <code>&gt;</code>, <code>&gt;=</code>, <code>&lt;</code>, or <code>&lt;=</code></td><td><code>contract mtime:&gt;=2026-01</code></td></tr>
@@ -100,16 +104,18 @@
       <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
       <tbody>
         <tr><td><code>Alt+`</code></td><td>Show or hide Dowse; this can be rebound in Settings</td></tr>
+        <tr><td><code>F11</code></td><td>Maximize or restore the window (or click the maximize button / double-click title bar)</td></tr>
         <tr><td><code>↑</code> / <code>↓</code></td><td>Move through results and cross page boundaries</td></tr>
         <tr><td><code>Enter</code></td><td>Open the selected file</td></tr>
         <tr><td><code>Ctrl+Enter</code></td><td>Reveal the selected file in File Explorer</td></tr>
         <tr><td><code>Ctrl+C</code></td><td>Copy the selected file's full path</td></tr>
+        <tr><td><code>Delete</code></td><td>Remove the selected entry from Recent Searches</td></tr>
         <tr><td><code>Ctrl+P</code></td><td>Open the file-type filter</td></tr>
         <tr><td><code>Ctrl+S</code></td><td>Open the sort menu</td></tr>
         <tr><td><code>Ctrl+D</code></td><td>Pin or unpin the window</td></tr>
         <tr><td><code>Ctrl+/</code></td><td>Show the in-app shortcut sheet</td></tr>
         <tr><td><code>Ctrl+,</code></td><td>Open Settings from anywhere in the window</td></tr>
-        <tr><td><code>Esc</code></td><td>Close a menu or panel, then hide the search window</td></tr>
+        <tr><td><code>Esc</code></td><td>Close the image zoom viewer, menu, or panel, then hide the search window</td></tr>
       </tbody>
     </table></div>
 
@@ -119,13 +125,15 @@
     <h3>General</h3>
     <ul>
       <li><strong>Toggle shortcut:</strong> choose “Change,” press the new combination, then confirm it. The shortcut must contain Ctrl, Alt, Shift, or Win plus a main key. If another application already owns it, Dowse keeps the old shortcut.</li>
-      <li><strong>Transparency:</strong> turn the effect off completely, or enable it and choose low, medium, or high opacity.</li>
       <li><strong>Launch at startup:</strong> decide whether Dowse starts when you sign in to Windows.</li>
       <li><strong>Language:</strong> follow the system language or select English or 中文. Restart Dowse after changing this setting.</li>
+      <li><strong>Index storage:</strong> view current disk usage and available free space, and safely migrate the index to another local folder via <code>copy → verify → switch</code>. The new path stays automatically synced across the desktop app, <code>dowse</code> CLI, and <code>dowse mcp</code>, and can also be overridden with the <code>DOWSE_INDEX_DIR</code> environment variable.</li>
     </ul>
+    <p>Note: the Dowse window is always opaque (no transparency or blur effects) to keep text and previews crisp.</p>
 
     <h3>Index rules</h3>
     <ul>
+      <li><strong>Skip cloud-only placeholders:</strong> enabled by default. Skips dehydrated OneDrive, iCloud, and Synology Drive placeholders without triggering background downloads. Toggle it in Settings or run <code>dowse rules set --skip-cloud true|false</code>.</li>
       <li><strong>Excluded folders:</strong> enter folder names separated by commas or new lines. Defaults include <code>node_modules</code>, <code>target</code>, <code>.git</code>, <code>.venv</code>, and <code>__pycache__</code>. Dot-folders are always excluded.</li>
       <li><strong>Extra text extensions:</strong> add project-specific plain-text formats such as <code>rst, adoc</code>. These extend the built-in list rather than replacing it; omit the leading dot.</li>
       <li><strong>Maximum file size:</strong> the default is 20 MB. Larger files are skipped so that an unexpectedly large file cannot dominate an indexing run.</li>
@@ -136,7 +144,7 @@
     <p>While Dowse is running, it watches for created, edited, moved, and deleted files. At the next start, it also reconciles changes made while the application was closed by comparing modification times and sizes. Routine use should not require scheduled rebuilds.</p>
     <p>To rebuild or remove a root, right-click the tray icon, open “Indexed folders,” and expand the path:</p>
     <ul>
-      <li><strong>Rebuild:</strong> scan that folder again. Use it after changing index rules or when the results are clearly out of sync with the drive.</li>
+      <li><strong>Rebuild:</strong> scan that folder again. Full rebuilds use crash-safe generational storage—writing and validating in an isolated generation before atomically switching—so an interrupted rebuild leaves the previous index readable. Use Rebuild after changing index rules or when results are clearly out of sync with the drive.</li>
       <li><strong>Remove:</strong> unregister the folder and remove its entries from the search index. It does not delete the original files.</li>
       <li><strong>Add folder…:</strong> add another root to the same index.</li>
     </ul>
@@ -145,7 +153,7 @@
     <h2 id="ocr-privacy">OCR and privacy</h2>
     <p>Dowse uses the Windows <code>Windows.Media.Ocr</code> engine for text inside PNG, JPG, WebP, and BMP images. Recognition happens locally; images are not sent to a cloud service. The Simplified Chinese Windows language pack also handles common mixed Chinese and English screenshots.</p>
     <div class="callout"><p><strong>Scanned PDFs are different.</strong> Dowse extracts an existing PDF text layer, but it does not currently run OCR over every page of an image-only scanned PDF. Use a PDF tool to add a searchable text layer first.</p></div>
-    <p>File parsing, indexing, queries, and recent-search history stay on the device. The index and configuration live under <code>%LOCALAPPDATA%\dowse\data</code>. Because the index contains extracted text, protect it as you would the source files. Dowse has no telemetry and does not upload queries. See the full <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">privacy policy</a>.</p>
+    <p>File parsing, indexing, queries, and recent-search history stay on the device. By default, the index and configuration live under <code>%LOCALAPPDATA%\dowse\data</code> (or another local folder chosen in Settings). Because the index contains extracted text, protect it as you would the source files. Dowse has no telemetry and does not upload queries. See the full <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">privacy policy</a>.</p>
 
     <h2 id="troubleshooting">Troubleshooting</h2>
     <div class="faq">
@@ -154,7 +162,8 @@
       <details><summary>The name is searchable, but the PDF or Office text is not</summary><p>A PDF needs an existing text layer; image-only scanned pages are not automatically OCRed. Office content extraction supports DOCX, XLSX, and PPTX. Damaged, encrypted, or password-protected files are skipped. Open the file in its normal application first to confirm that the text is readable.</p></details>
       <details><summary>An edited or deleted file still appears</summary><p>Leave Dowse running in the tray so its file watcher can apply changes. If a sync tool replaced many files in an unusual way, restart Dowse to run reconciliation. Rebuild that indexed root if the result remains stale.</p></details>
       <details><summary>Does Dowse require administrator rights?</summary><p>No. Normal indexing, file watching, OCR, and search work as a standard user. Administrator access is only an optional condition for the faster NTFS path.</p></details>
-      <details><summary>How much disk space does the index use?</summary><p>The index stores searchable text, so its size depends on the number and contents of your documents. Remove roots you rarely search, exclude build output, and use a reasonable file-size limit if the scope becomes too broad.</p></details>
+      <details><summary>Why are OneDrive or iCloud files skipped by default?</summary><p>To prevent indexing from triggering unexpected cloud downloads, Dowse enables “Skip cloud-only placeholders” by default and skips dehydrated OneDrive, iCloud, and Synology Drive files. Keep needed files locally on your PC, or disable the safeguard in Settings → Index rules (or via <code>dowse rules set --skip-cloud false</code>) if you explicitly want them downloaded and indexed.</p></details>
+      <details><summary>How much disk space does the index use, and can I move it off C:?</summary><p>The index stores searchable text, so its size depends on the number and contents of your documents. Remove roots you rarely search, exclude build output, and use a reasonable file-size limit if the scope becomes too broad. To move storage off <code>C:</code> (default <code>%LOCALAPPDATA%\dowse\data</code>), open Settings → General → Index storage and follow the safe <code>copy → verify → switch</code> migration wizard—CLI and MCP pick up the new folder automatically—or set <code>DOWSE_INDEX_DIR</code>.</p></details>
     </div>
 
     <h2 id="feedback">Report a problem or suggest an improvement</h2>
