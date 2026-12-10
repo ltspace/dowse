@@ -1,4 +1,4 @@
-# dowse（问渠）
+# dowse
 
 **Windows 本地文件内容全文搜索**的命令行工具，搜索文件名、PDF / Office 正文与图片 OCR 文字，基于 [tantivy](https://github.com/quickwit-oss/tantivy) + jieba 中文分词。同时可作为 [MCP](https://modelcontextprotocol.io) 服务，供 AI 客户端调用本地搜索能力。
 

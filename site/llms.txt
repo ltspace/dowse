@@ -1,4 +1,4 @@
-# Dowse（问渠）
+# Dowse
 
 > Open-source (`MIT / Apache-2.0`) local full-text and screenshot OCR search for Windows (`v1.3.0`). Dowse ships as a `14.66 MiB` Windows installer that bundles the desktop hotkey overlay and adds the `dowse` CLI (including `dowse mcp`) to user `PATH`. It indexes file names, PDF text layers, Office Open XML documents, source code, and offline image OCR text in a persistent Tantivy BM25 index with `jieba` Chinese segmentation, `chardetng` GBK detection, and read-only MCP tools. All files, indexes, and OCR stay 100% offline on the user's machine with zero telemetry.
 

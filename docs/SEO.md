@@ -70,7 +70,7 @@ Dowse 已经能通过品牌词被找到，docs.rs 也已收录 crate 描述；�
 每两周查看一次，不需要每天追排名：
 
 - 非品牌查询曝光：包含 `Windows` + `文件内容/全文搜索/OCR` 的查询数。
-- 品牌查询：`dowse`、`问渠 dowse` 的展示与点击。
+- 品牌查询：`dowse`、`dowse windows` 的展示与点击。
 - sitemap 中各页面的收录状态、canonical 选择和抓取错误。
 - 官网到 GitHub Release 的点击，以及 Release 下载量。
 - 外部引用域名数量；只计真实软件目录、文章和社区讨论，不购买垃圾链接。
