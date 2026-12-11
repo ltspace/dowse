@@ -12,8 +12,8 @@
   --cta-bg: #f4f4f5;
   --cta-hover: #ffffff;
   --cta-ink: #09090b;
-  --accent: #ff6363;
-  --accent-soft: rgba(255, 99, 99, 0.16);
+  --accent: #78c8e8;
+  --accent-soft: rgba(120, 200, 232, 0.16);
   --cyan: #38bdf8;
   --cyan-soft: rgba(56, 189, 248, 0.16);
   --sans: "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -50,7 +50,7 @@ body {
 }
 
 ::selection {
-  background: rgba(255, 99, 99, 0.28);
+  background: rgba(120, 200, 232, 0.26);
   color: var(--ink);
 }
 
@@ -478,7 +478,7 @@ pre code { padding: 0; background: none; font-size: inherit; }
 .cmd-ocr-badge {
   display: inline-block;
   margin-bottom: 6px;
-  color: #fda4af;
+  color: #8ad6f5;
   font-size: var(--t-small);
   font-weight: 600;
 }
