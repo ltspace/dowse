@@ -112,13 +112,15 @@
 
   <header class="home-hero">
     <img class="hero-backdrop" src="assets/studio-backdrop.jpg" alt="" aria-hidden="true" width="1920" height="1080">
+    <canvas class="hero-gl" data-webgl-hero aria-hidden="true"></canvas>
     <div class="hero-scrim" aria-hidden="true"></div>
     <div class="wrap">
       <div class="hero-head">
+        <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.3.0 · Rust + Tantivy · 内置只读 MCP</span></div>
         <h1>搜文件名，也搜文档正文和截图</h1>
         <p class="hero-lead">14.66 MiB 的 Windows 本地搜索工具。按 <code>Alt+`</code> 随时呼出，离线搜 PDF、Office、37 种代码文件和截图里的文字，也内置了给 AI 用的只读 MCP。</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0（14.66 MiB）</a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>下载 v1.3.0（14.66 MiB）</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">使用指南</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>
@@ -126,6 +128,8 @@
       </div>
 
       <div class="cmd-stage">
+        <div class="cmd-glow" aria-hidden="true"></div>
+        <div class="cmd-shell">
         <div class="cmd-window" data-ui="dowse-demo">
           <div class="cmd-bar">
             <span class="cmd-search-icon" aria-hidden="true">
@@ -188,6 +192,7 @@
             </div>
             <span data-demo-count>4 条本地命中 · 12 ms</span>
           </div>
+        </div>
         </div>
       </div>
     </div>
@@ -475,11 +480,12 @@
     </section>
 
     <section class="closing-cta">
+      <canvas class="closing-gl" data-webgl-closing aria-hidden="true"></canvas>
       <div class="wrap">
         <h2>文件、代码和截图，一套本地索引全搜到</h2>
         <p>14.66 MiB、MIT / Apache-2.0 开源、全程离线，桌面端和 AI 命令行工具一起用。</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0（14.66 MiB）</a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>下载 v1.3.0（14.66 MiB）</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">阅读完整使用指南</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>
