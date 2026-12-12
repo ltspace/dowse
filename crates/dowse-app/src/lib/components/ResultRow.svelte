@@ -77,18 +77,22 @@
 		cursor: default;
 		color: var(--fg-primary);
 		transition:
-			background-color 0.09s ease-out,
-			border-color 0.09s ease-out;
+			background-color 0.1s ease-out,
+			transform 0.08s ease-out;
 	}
 
-	.row:hover {
+	.row:hover:not(.selected) {
 		background: var(--row-hover);
 	}
 
-	/* 选中态只用纯色块，不加描边——border 仍占位为 transparent 是为了不
-	   在切换选中时抖动 1px 布局，视觉上跟未选中时完全一样"没有边框"。 */
+	.row:active {
+		transform: scale(0.996);
+	}
+
+	/* 选中底色与左侧水蓝指示条由父级 ResultList 的 .selection-glider 统一承载，
+	   避免上下移动时生切闪烁；当滑块尚未完成首帧测量前以透明兜底。 */
 	.row.selected {
-		background: var(--accent-soft);
+		background: transparent;
 	}
 
 	.row-icon {
@@ -134,16 +138,18 @@
 		text-overflow: ellipsis;
 	}
 
-	/* 右侧类型提示：跟图标同一行水平对齐，独立一列不挤标题——
-	   Raycast 每行右边都留一个这样的分类小字，颜色最淡、字号最小。 */
+	/* 右侧类型微标：精致等高小胶囊，不挤占标题宽度。 */
 	.row-type {
 		flex-shrink: 0;
 		align-self: flex-start;
 		margin-top: 1px;
-		font-size: 10.5px;
-		font-weight: 500;
-		letter-spacing: 0.02em;
+		padding: 1.5px 5px;
+		border-radius: 4px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.03em;
 		color: var(--fg-tertiary);
-		opacity: 0.75;
 	}
 </style>

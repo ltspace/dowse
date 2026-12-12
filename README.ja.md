@@ -96,8 +96,8 @@
       <br><sub><b>画像プレビュー &amp; OCR ドロワー</b> — 1%〜800% ズーム・パン対応ビューアーと一致 OCR 語のハイライト</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="ホットキー、自動起動、言語、インデックス保存先設定を備えた Dowse 設定パネル">
-      <br><sub><b>設定 &amp; 保存先移行</b> — ホットキー変更、インデックスルール調整、クラウドプレースホルダー除外、保存先の安全移行</sub>
+      <img src="docs/screenshots/settings.png" alt="Framed Sheet / Smoked Mica テーマ切替、ホットキー、自動起動、言語、インデックス保存先設定を備えた Dowse 設定パネル">
+      <br><sub><b>テーマ切替・設定 &amp; 保存先移行</b> — Framed Sheet / Smoked Mica テーマの即時切替、ホットキー変更、クラウド除外、保存先の安全移行</sub>
     </td>
   </tr>
 </table>

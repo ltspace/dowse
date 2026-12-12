@@ -3,15 +3,24 @@
 	import { onMount } from 'svelte';
 	import { getConfig } from '../lib/api';
 	import { initializeLanguage } from '../lib/i18n';
+	import { initializeTheme } from '../lib/theme';
 
 	let { children } = $props();
 	let languageReady = $state(false);
 
 	onMount(() => {
+		let cleanupTheme = initializeTheme();
 		getConfig()
-			.then((config) => initializeLanguage(config.lang))
-			.catch((error) => console.error('Could not load startup language', error))
-			.finally(() => { languageReady = true; });
+			.then((config) => {
+				initializeLanguage(config.lang);
+				cleanupTheme = initializeTheme(config.theme ?? 'auto');
+			})
+			.catch((error) => console.error('Could not load startup config', error))
+			.finally(() => {
+				languageReady = true;
+			});
+
+		return () => cleanupTheme();
 	});
 </script>
 

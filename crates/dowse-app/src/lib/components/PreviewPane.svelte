@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { fade } from 'svelte/transition';
 	import { convertFileSrc } from '@tauri-apps/api/core';
 	import type { SearchHit, TextSegment } from '../types';
 	import { kindOf } from '../fileKind';
@@ -18,15 +19,9 @@
 		loading: boolean;
 	} = $props();
 
-	// 代码类文件的正文用等宽字体排——对齐缩进、行号视觉上更容易对上，
-	// 文档类（md/txt 等）保持正文字体不变。
 	let isCode = $derived(hit !== null && kindOf(hit.path) === 'code');
 	let isImage = $derived(hit !== null && kindOf(hit.path) === 'image');
 
-	// 图片走 Tauri 的 asset 协议直接读本地文件（tauri.conf.json 里
-	// app.security.assetProtocol 开了 scope: ["**"]——dowse 索引的目录是用户
-	// 任意选的，没法预先收窄成一个固定范围）。同一路径每次 $derived 都会重新
-	// 转换一次 URL，代价很小，不用额外缓存。
 	let imageSrc = $derived(hit && isImage ? convertFileSrc(hit.path) : null);
 	let viewer = $state<{ src: string; name: string } | null>(null);
 	let failedSrc = $state<string | null>(null);
@@ -44,25 +39,58 @@
 		<div class="body" class:image-body={isImage}>
 			{#if isImage}
 				{#if imageSrc}
-					<button class="image-preview" disabled={failedSrc === imageSrc} aria-label={t.imageEnlarge}
-						onclick={() => { if (imageSrc && hit) viewer = { src: imageSrc, name: hit.name }; }}>
-						{#if failedSrc === imageSrc}<span>{t.imageLoadFailed}</span>
-						{:else}<img src={imageSrc} alt={hit.name} onerror={() => failedSrc = imageSrc} />{/if}
+					<button
+						class="image-preview"
+						disabled={failedSrc === imageSrc}
+						aria-label={t.imageEnlarge}
+						onclick={() => {
+							if (imageSrc && hit) viewer = { src: imageSrc, name: hit.name };
+						}}
+					>
+						{#if failedSrc === imageSrc}
+							<span>{t.imageLoadFailed}</span>
+						{:else}
+							<img src={imageSrc} alt={hit.name} onerror={() => (failedSrc = imageSrc)} />
+						{/if}
 						<span class="enlarge">{t.imageEnlarge}</span>
 					</button>
 				{/if}
 				<details class="ocr-details">
-					<summary>{t.ocrCaption}</summary>
+					<summary>
+						<svg class="ocr-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+							<path
+								d="M3.5 2.5 6.2 5l-2.7 2.5"
+								stroke="currentColor"
+								stroke-width="1.35"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						</svg>
+						<span>{t.ocrCaption}</span>
+					</summary>
 					<div class="ocr-text-wrap">
-						{#if loading}<p class="hint">{t.ocrLoading}</p>
-						{:else if segments && segments.length > 0}<p class="context ocr-text"><Segments {segments} /></p>
-						{:else}<p class="hint">{t.ocrEmpty}</p>{/if}
+						{#if loading}
+							<p class="hint">{t.ocrLoading}</p>
+						{:else if segments && segments.length > 0}
+							<p class="context ocr-text"><Segments {segments} /></p>
+						{:else}
+							<p class="hint">{t.ocrEmpty}</p>
+						{/if}
 					</div>
 				</details>
 			{:else if loading}
-				<p class="hint">{t.previewLoading}</p>
+				<div class="skeleton" aria-label={t.previewLoading}>
+					<span class="sk-line w85"></span>
+					<span class="sk-line w68"></span>
+					<span class="sk-line w92"></span>
+					<span class="sk-line w54"></span>
+				</div>
 			{:else if segments && segments.length > 0}
-				<p class="context" class:mono={isCode}><Segments {segments} /></p>
+				{#key hit.path}
+					<p class="context" class:mono={isCode} in:fade={{ duration: 85 }}>
+						<Segments {segments} />
+					</p>
+				{/key}
 			{:else}
 				<p class="hint">{t.previewEmpty}</p>
 			{/if}
@@ -71,7 +99,7 @@
 </div>
 
 {#if viewer}
-	<ImageViewer src={viewer.src} name={viewer.name} onclose={() => viewer = null} />
+	<ImageViewer src={viewer.src} name={viewer.name} onclose={() => (viewer = null)} />
 {/if}
 
 <style>
@@ -79,7 +107,7 @@
 		height: 100%;
 		display: flex;
 		flex-direction: column;
-		padding: 20px;
+		padding: 18px 20px;
 		gap: 8px;
 		overflow: hidden;
 	}
@@ -92,7 +120,8 @@
 
 	.name {
 		font-size: 13.5px;
-		font-weight: 500;
+		font-weight: 600;
+		letter-spacing: -0.01em;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -105,7 +134,7 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		padding-bottom: 8px;
+		padding-bottom: 9px;
 		border-bottom: 1px solid var(--divider);
 	}
 
@@ -118,7 +147,7 @@
 	.context {
 		margin: 0;
 		font-size: 12.5px;
-		line-height: 2;
+		line-height: 1.95;
 		color: var(--fg-secondary);
 		white-space: pre-wrap;
 		word-break: break-word;
@@ -127,6 +156,38 @@
 	.context.mono {
 		font-family: var(--font-mono);
 		font-size: 12px;
+		line-height: 1.82;
+	}
+
+	.skeleton {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding-top: 6px;
+	}
+
+	.sk-line {
+		display: block;
+		height: 10px;
+		border-radius: 4px;
+		background: linear-gradient(
+			90deg,
+			var(--row-hover) 0%,
+			color-mix(in srgb, var(--fg-tertiary) 16%, transparent) 50%,
+			var(--row-hover) 100%
+		);
+		background-size: 200% 100%;
+		animation: sk-shimmer 1.1s ease-in-out infinite;
+	}
+
+	.sk-line.w85 { width: 85%; }
+	.sk-line.w68 { width: 68%; }
+	.sk-line.w92 { width: 92%; }
+	.sk-line.w54 { width: 54%; }
+
+	@keyframes sk-shimmer {
+		0% { background-position: 100% 0; }
+		100% { background-position: -100% 0; }
 	}
 
 	.image-body {
@@ -135,6 +196,7 @@
 		gap: 10px;
 		overflow: hidden;
 	}
+
 	.image-preview {
 		position: relative;
 		flex: 1;
@@ -142,52 +204,96 @@
 		width: 100%;
 		padding: 0;
 		border: 1px solid var(--divider);
-		border-radius: 6px;
+		border-radius: 7px;
 		background: var(--row-hover);
 		color: var(--fg-secondary);
 		cursor: zoom-in;
 		overflow: hidden;
+		transition: border-color 130ms ease-out;
 	}
+
+	.image-preview:hover:not(:disabled) {
+		border-color: var(--accent-border);
+	}
+
 	.image-preview img {
 		display: block;
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
 	}
+
 	.image-preview:disabled {
 		cursor: default;
 	}
+
 	.enlarge {
 		position: absolute;
-		right: 6px;
-		bottom: 6px;
-		background: var(--solid-bg);
-		border: 1px solid var(--divider);
-		border-radius: 4px;
-		padding: 4px 8px;
+		right: 8px;
+		bottom: 8px;
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
+		border: 1px solid var(--panel-border);
+		box-shadow: var(--panel-shadow);
+		border-radius: 6px;
+		padding: 4px 9px;
 		font-size: 11px;
+		font-weight: 500;
+		color: var(--fg-secondary);
+		transition:
+			color 120ms ease-out,
+			transform 120ms var(--ease-spring);
 	}
+
+	.image-preview:hover:not(:disabled) .enlarge {
+		color: var(--fg-primary);
+		transform: translateY(-1px);
+	}
+
 	.ocr-details {
 		flex: none;
 		max-height: 45%;
 		overflow-y: auto;
 	}
+
 	summary {
+		list-style: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		cursor: pointer;
 		color: var(--fg-secondary);
 		font-size: 11px;
+		font-weight: 500;
 		padding: 4px 0;
+		transition: color 120ms ease-out;
 	}
 
-	/* OCR 文字段限高约 6~8 行，超出内部滚动——手机截图的状态栏文字、大段
-	   OCR 误识别是常态，不能让预览区被一张图的识别结果撑到没法看别的信息。 */
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	summary:hover {
+		color: var(--fg-primary);
+	}
+
+	.ocr-chev {
+		flex-shrink: 0;
+		opacity: 0.78;
+		transition: transform 150ms var(--ease-spring);
+	}
+
+	.ocr-details[open] .ocr-chev {
+		transform: rotate(90deg);
+	}
+
 	.ocr-text-wrap {
 		max-height: 200px;
 		overflow-y: auto;
+		padding-top: 2px;
 	}
 
-	/* 对比度比普通正文提一档：OCR 识别本身就有噪声，用更高对比度的主文字色
-	   帮助辨认，跟旁边的 .hint/.ocr-caption 三级灰形成清楚的层次。 */
 	.ocr-text {
 		color: var(--fg-primary);
 	}

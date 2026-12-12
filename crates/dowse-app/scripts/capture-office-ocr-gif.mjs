@@ -6,6 +6,7 @@ import { evaluate, withBrowser } from './capture-readme-screenshots.mjs';
 
 const GIF_WIDTH = 860;
 const GIF_HEIGHT = 560;
+const GIF_SCALE = 2;
 const appDir = resolve(import.meta.dirname, '..');
 const outputDir = resolve(appDir, '..', '..', 'docs', 'screenshots');
 const qaDir = 'C:\\Users\\lut\\.gemini\\antigravity\\brain\\740e175d-8f79-4e2b-841b-28e15b4669b3\\scratch\\gif-qa';
@@ -55,6 +56,7 @@ function installOfficeOcrMockRuntime(lang) {
 	const zh = lang === 'zh';
 	localStorage.clear();
 	localStorage.setItem('dowse.lang-override', lang);
+	localStorage.setItem('dowse.theme', 'light');
 	localStorage.setItem(
 		'dowse:search-history',
 		JSON.stringify(
@@ -328,7 +330,9 @@ function installOfficeOcrMockRuntime(lang) {
 				case 'get_hotkey':
 					return 'Alt+Backquote';
 				case 'get_config':
-					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang };
+					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang, theme: 'light' };
+				case 'set_theme':
+					return null;
 				case 'is_maximized':
 					return mockMaximized;
 				case 'toggle_maximize':
@@ -424,7 +428,7 @@ async function recordScenario(client, baseUrl, { file, lang, qaFile }) {
 		await client.call('Emulation.setDeviceMetricsOverride', {
 			width: GIF_WIDTH,
 			height: GIF_HEIGHT,
-			deviceScaleFactor: 1,
+			deviceScaleFactor: GIF_SCALE,
 			mobile: false,
 			screenWidth: GIF_WIDTH,
 			screenHeight: GIF_HEIGHT

@@ -62,7 +62,12 @@
 		cursor: default;
 		transition:
 			color 0.12s ease-out,
-			background-color 0.12s ease-out;
+			background-color 0.12s ease-out,
+			transform 0.08s ease-out;
+	}
+
+	.maximize:active {
+		transform: scale(0.92);
 	}
 
 	.maximize:hover,
@@ -86,9 +91,11 @@
 		right: 0;
 		z-index: 40;
 		padding: 5px 8px;
-		border: 1px solid var(--divider);
+		border: 1px solid var(--panel-border);
 		border-radius: var(--radius-chip);
-		background: var(--solid-bg);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
 		box-shadow: var(--panel-shadow);
 		color: var(--fg-secondary);
 		font-size: 11px;

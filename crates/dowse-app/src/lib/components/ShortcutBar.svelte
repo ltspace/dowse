@@ -1,16 +1,20 @@
 <script lang="ts">
 	import { t } from '../i18n';
 
-	let { hasSelection }: { hasSelection: boolean } = $props();
+	let {
+		hasSelection,
+		pressedAction = null
+	}: {
+		hasSelection: boolean;
+		pressedAction?: 'copy' | 'reveal' | 'open' | null;
+	} = $props();
 </script>
 
 <div class="bar">
-	<!-- 左侧品牌区：dowse 自己的错位圆图标（呼应"探水杖"意象的两圆叠合），
-	     不是 Raycast 的雷标——素材是自己的，只有版式抄 Raycast 的"左品牌右操作"。 -->
 	<span class="brand" aria-hidden="true">
 		<svg class="brand-mark" width="14" height="14" viewBox="0 0 18 18" fill="none">
-			<circle cx="7" cy="6.4" r="5" fill="var(--accent-strong)" />
-			<circle cx="11" cy="11.6" r="5" fill="var(--accent-strong)" />
+			<circle cx="7" cy="6.4" r="5" fill="var(--accent-strong)" opacity="0.92" />
+			<circle cx="11" cy="11.6" r="5" fill="var(--accent-strong)" opacity="0.68" />
 		</svg>
 		<span class="brand-name">dowse</span>
 	</span>
@@ -18,17 +22,24 @@
 	<span class="spacer"></span>
 
 	<span class="hint dim"><kbd>Esc</kbd> {t.scHide}</span>
-	<span class="hint" class:dim={!hasSelection}>
-		<kbd>Ctrl</kbd><kbd>C</kbd> {t.scCopyPath}
+	<span class="hint" class:dim={!hasSelection} class:active={pressedAction === 'copy'}>
+		<kbd class:is-pressed={pressedAction === 'copy'}>Ctrl</kbd><kbd
+			class:is-pressed={pressedAction === 'copy'}>C</kbd
+		>
+		{t.scCopyPath}
 	</span>
-	<span class="hint" class:dim={!hasSelection}>
-		<kbd>Ctrl</kbd><kbd>↵</kbd> {t.scReveal}
+	<span class="hint" class:dim={!hasSelection} class:active={pressedAction === 'reveal'}>
+		<kbd class:is-pressed={pressedAction === 'reveal'}>Ctrl</kbd><kbd
+			class:is-pressed={pressedAction === 'reveal'}>↵</kbd
+		>
+		{t.scReveal}
 	</span>
 
 	<span class="divider-h" aria-hidden="true"></span>
 
-	<span class="hint primary" class:dim={!hasSelection}>
-		<kbd>↵</kbd> {t.scOpen}
+	<span class="hint primary" class:dim={!hasSelection} class:active={pressedAction === 'open'}>
+		<kbd class:is-pressed={pressedAction === 'open'}>↵</kbd>
+		{t.scOpen}
 	</span>
 </div>
 
@@ -39,7 +50,8 @@
 		gap: 16px;
 		padding: 0 16px;
 		height: 44px;
-		border-top: 1px solid var(--divider);
+		background: var(--footer-bg);
+		border-top: 1px solid var(--search-border, var(--divider));
 		font-size: 11px;
 		color: var(--fg-secondary);
 		flex-shrink: 0;
@@ -50,7 +62,7 @@
 		align-items: center;
 		gap: 8px;
 		flex-shrink: 0;
-		opacity: 0.85;
+		opacity: 0.9;
 	}
 
 	.brand-mark {
@@ -59,7 +71,8 @@
 
 	.brand-name {
 		font-size: 11.5px;
-		font-weight: 500;
+		font-weight: 600;
+		letter-spacing: -0.01em;
 		color: var(--fg-secondary);
 	}
 
@@ -67,17 +80,22 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		transition: opacity 0.15s ease;
+		transition:
+			opacity 0.15s ease,
+			color 0.12s ease;
 	}
 
 	.hint.dim {
-		opacity: 0.55;
+		opacity: 0.52;
 	}
 
-	/* 主操作（打开）永远最靠右、最清楚——跟次要操作用一条竖分隔线拉开，
-	   即使它本身也因未选中而变淡，也不跟左边那串挤在一起。 */
+	.hint.active {
+		color: var(--accent-strong);
+	}
+
 	.hint.primary {
 		font-weight: 500;
+		color: var(--fg-primary);
 	}
 
 	.spacer {
@@ -89,15 +107,5 @@
 		height: 14px;
 		background: var(--divider);
 		flex-shrink: 0;
-	}
-
-	kbd {
-		font-family: inherit;
-		font-size: 10.5px;
-		line-height: 1;
-		padding: 4px 8px;
-		border-radius: var(--radius-chip);
-		background: var(--shortcut-chip-bg);
-		color: var(--shortcut-chip-fg);
 	}
 </style>

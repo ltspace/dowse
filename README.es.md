@@ -74,6 +74,10 @@
   <br><sub><b>Demo de OCR en capturas + búsqueda en PDF</b> — Localiza <code>ERR_TAX_403</code> dentro de una captura de error, inspecciona el texto OCR resaltado y salta al PDF</sub>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="Superposición de escritorio de dowse con resultados en tiempo real y vista previa resaltada">
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center">
@@ -81,8 +85,8 @@
       <br><sub><b>Vista previa de imagen y panel OCR</b> — Visor con zoom/paneo del 1 % al 800 % y términos OCR resaltados</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="Panel de Ajustes de dowse con atajo, inicio automático, idioma y ubicación de almacenamiento del índice">
-      <br><sub><b>Ajustes y migración de almacenamiento</b> — Personaliza atajos, reglas, omisión de archivos en la nube y ruta del índice</sub>
+      <img src="docs/screenshots/settings.png" alt="Panel de Ajustes de dowse con temas Framed Sheet y Smoked Mica, atajo, inicio automático, idioma y ubicación del índice">
+      <br><sub><b>Temas, ajustes y migración</b> — Cambia en vivo entre Framed Sheet y Smoked Mica, personaliza atajos, reglas y ruta del índice</sub>
     </td>
   </tr>
 </table>

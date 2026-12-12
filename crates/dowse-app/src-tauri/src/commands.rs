@@ -318,9 +318,10 @@ pub struct SettingsDto {
     pub hotkey: String,
     pub autostart_enabled: bool,
     pub lang: String,
+    pub theme: String,
 }
 
-/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言）。
+/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题）。
 #[tauri::command]
 pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
     let cfg = app.state::<ConfigState>().get();
@@ -329,6 +330,7 @@ pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
         hotkey: cfg.hotkey,
         autostart_enabled,
         lang: cfg.lang,
+        theme: cfg.theme,
     }
 }
 
@@ -393,6 +395,20 @@ pub fn set_lang(config: State<ConfigState>, lang: String) -> Result<(), String> 
         return Err(format!("不支持的语言取值：{lang}"));
     }
     config.set_lang(lang).map_err(|e| e.to_string())
+}
+
+/// 设置面板"外观主题"：即时同步窗口深浅色属性并持久化（auto / light / dark）。
+#[tauri::command]
+pub fn set_theme(
+    window: tauri::WebviewWindow,
+    config: State<ConfigState>,
+    theme: String,
+) -> Result<(), String> {
+    if !matches!(theme.as_str(), "auto" | "light" | "dark") {
+        return Err(format!("不支持的主题取值：{theme}"));
+    }
+    window_fx::apply_window_theme(&window, &theme);
+    config.set_theme(theme).map_err(|e| e.to_string())
 }
 
 /// Esc 收起浮窗。前端原先直接调 JS 侧 `getCurrentWindow().hide()`，那是

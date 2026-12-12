@@ -1,49 +1,171 @@
 @import url('./assets/fonts/fonts.css');
 
-:root {
+:root,
+:root[data-theme='framed-sheet'] {
 	--font-ui:
 		'Inter', 'MiSans', 'HarmonyOS Sans SC', 'Segoe UI Variable Text', 'Segoe UI Variable',
 		'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
-
-	/* 等宽场景（结果行路径、预览区代码正文）用系统自带的 Cascadia Mono——
-	   Win11 装机自带，零内嵌成本；中文字符不在等宽字体的覆盖范围内，
-	   自然回落到上面 --font-ui 的 MiSans。 */
 	--font-mono: 'Cascadia Mono', Consolas, monospace;
 
-	/* 固定浅色不透明背景 */
-	--fg-primary: #101014;
-	--fg-secondary: #6b6b75;
-	--fg-tertiary: #9494a0;
-	--divider: rgba(0, 0, 0, 0.08);
-	--panel-bg: linear-gradient(180deg, #f8fbfe 0%, #e6f2fb 100%);
-	--solid-bg: #eef6fb;
-	--row-hover: rgba(0, 0, 0, 0.035);
-	--scrollbar-thumb: rgba(0, 0, 0, 0.16);
+	/* ── 方案 B · Framed Sheet（极简白昼画纸） ─────────────────────────────
+	   冷矿灰外框包裹纯白内嵌画纸工作区，代码预览井再退半阶冷白，告别整窗单层浅蓝渐变。 */
+	--fg-primary: #0f141c;
+	--fg-secondary: #525c6a;
+	--fg-tertiary: #6b7584;
+	--divider: #e4e9f0;
 
-	/* 面板满铺窗口，以描边区分桌面背景。 */
-	--panel-border: rgba(0, 0, 0, 0.07);
+	--panel-bg: #eff3f7;
+	--solid-bg: #eff3f7;
+	--panel-border: rgba(15, 23, 42, 0.12);
+	--panel-inner-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 
-	--accent-soft: rgba(58, 154, 194, 0.14);
-	--accent-border: rgba(58, 154, 194, 0.4);
-	--accent-strong: #1e7da6;
-	--accent-caret: #2a8cba;
+	--workspace-bg: #ffffff;
+	--workspace-border: 1px solid #e1e7ef;
+	--workspace-inset: 0 8px;
+	--workspace-radius: 8px;
+	--search-border: transparent;
+	--preview-bg: #f8fafc;
+	--footer-bg: #eff3f7;
 
-	--shortcut-chip-bg: rgba(0, 0, 0, 0.055);
-	--shortcut-chip-fg: var(--fg-secondary);
+	--surface-elevated: rgba(255, 255, 255, 0.98);
+	--surface-backdrop: blur(12px) saturate(130%);
+	--panel-shadow:
+		0 16px 36px rgba(15, 28, 46, 0.14),
+		0 1px 3px rgba(15, 28, 46, 0.06),
+		inset 0 1px 0 rgba(255, 255, 255, 0.92);
+	--scrim-bg: rgba(15, 23, 42, 0.18);
 
-	--toast-bg: rgba(28, 28, 32, 0.92);
-	--toast-fg: #f1f1f4;
+	--row-hover: rgba(15, 23, 42, 0.04);
+	--scrollbar-thumb: rgba(15, 23, 42, 0.18);
 
-	/* 占位符字色：不是单独一档浅灰，而是前景色本身降到 40～50% 不透明度——
-	   Raycast 的输入框占位符就是这么处理的，颜色跟主题走，不需要单独调。 */
-	--fg-placeholder: color-mix(in srgb, var(--fg-primary) 45%, transparent);
+	--accent-soft: rgba(22, 117, 158, 0.12);
+	--accent-border: rgba(22, 117, 158, 0.32);
+	--accent-strong: #14739c;
+	--accent-caret: #16759e;
 
-	/* Win11 系统原生窗口圆角半径，跟 DWM 的 DWMWCP_ROUND 裁切对齐——
-	   面板自己的圆角和窗口本体被裁掉的形状必须是同一个数，否则四角
-	   会露出"窗口直角 - 面板圆角"的三角形缝隙。 */
+	--row-sel-bg: #edf6fb;
+	--row-sel-border: rgba(22, 117, 158, 0.24);
+	--row-sel-shadow: 0 1px 2px rgba(15, 28, 46, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+	--row-sel-bar: #16759e;
+
+	--hl-bg: rgba(22, 117, 158, 0.13);
+	--hl-fg: #0e6388;
+
+	/* 立体双倒角白瓷机械键帽 */
+	--shortcut-chip-bg: linear-gradient(180deg, #ffffff 0%, #f3f6fa 100%);
+	--shortcut-chip-fg: #46505e;
+	--kbd-border: #d1dae5;
+	--kbd-shadow: inset 0 1px 0 #ffffff, 0 1.5px 0 #c3cedc;
+
+	--badge-bg: #f1f5f9;
+	--badge-border: #e2e8f0;
+
+	--seg-track-bg: #e7ecf2;
+	--seg-pill-bg: #ffffff;
+	--seg-pill-fg: #0f141c;
+	--seg-pill-shadow: 0 1px 3px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.05);
+
+	--input-bg: #f8fafc;
+	--input-border: #d5dde7;
+
+	--toast-bg: rgba(15, 20, 28, 0.92);
+	--toast-fg: #f4f7fb;
+	--toast-border: rgba(255, 255, 255, 0.12);
+
+	--fg-placeholder: color-mix(in srgb, var(--fg-primary) 42%, transparent);
+
+	/* 与 Win11 DWM DWMWCP_ROUND 原生圆角裁切严格对齐 */
 	--radius-window: 8px;
 	--radius-row: 8px;
 	--radius-chip: 5px;
+	--ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme='smoked-mica'] {
+	/* ── 方案 C · Smoked Mica（稳健内渲染 Win11 烟熏云母） ─────────────────
+	   保持不透明窗口防闪烁，以静态多点冰蓝/深靛云母散射层 + 内部磨砂浮层 + 高对比预览井呈现。 */
+	--fg-primary: #f3f7fc;
+	--fg-secondary: #b1bfd0;
+	--fg-tertiary: #8293a7;
+	--divider: rgba(255, 255, 255, 0.1);
+
+	--panel-bg:
+		radial-gradient(
+			120% 95% at 15% 12%,
+			rgba(56, 152, 206, 0.2) 0%,
+			rgba(26, 74, 120, 0.1) 44%,
+			transparent 74%
+		),
+		radial-gradient(95% 85% at 86% 86%, rgba(62, 108, 182, 0.14) 0%, transparent 66%),
+		linear-gradient(155deg, #0c131f 0%, #101b2c 52%, #0a101a 100%);
+	--solid-bg: #0d1522;
+	--panel-border: rgba(255, 255, 255, 0.15);
+	--panel-inner-rim: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+
+	--workspace-bg: transparent;
+	--workspace-border: none;
+	--workspace-inset: 0;
+	--workspace-radius: 0;
+	--search-border: rgba(255, 255, 255, 0.1);
+	--preview-bg: rgba(8, 12, 20, 0.58);
+	--footer-bg: rgba(8, 12, 20, 0.34);
+
+	--surface-elevated: rgba(17, 24, 36, 0.96);
+	--surface-backdrop: blur(18px) saturate(145%);
+	--panel-shadow:
+		0 20px 48px rgba(0, 0, 0, 0.58),
+		0 2px 6px rgba(0, 0, 0, 0.32),
+		inset 0 1px 0 rgba(255, 255, 255, 0.11);
+	--scrim-bg: rgba(4, 7, 13, 0.54);
+
+	--row-hover: rgba(255, 255, 255, 0.055);
+	--scrollbar-thumb: rgba(255, 255, 255, 0.2);
+
+	--accent-soft: rgba(120, 200, 232, 0.16);
+	--accent-border: rgba(138, 214, 245, 0.36);
+	--accent-strong: #8ad6f5;
+	--accent-caret: #8ad6f5;
+
+	--row-sel-bg: linear-gradient(
+		90deg,
+		rgba(120, 200, 232, 0.18) 0%,
+		rgba(120, 200, 232, 0.07) 100%
+	);
+	--row-sel-border: rgba(138, 214, 245, 0.28);
+	--row-sel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	--row-sel-bar: #8ad6f5;
+
+	--hl-bg: rgba(120, 200, 232, 0.21);
+	--hl-fg: #a1e4fd;
+
+	/* 烟熏半透立体双倒角键帽 */
+	--shortcut-chip-bg: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.1) 0%,
+		rgba(255, 255, 255, 0.055) 100%
+	);
+	--shortcut-chip-fg: #cedbe9;
+	--kbd-border: rgba(255, 255, 255, 0.15);
+	--kbd-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 1.5px 0 rgba(0, 0, 0, 0.48);
+
+	--badge-bg: rgba(255, 255, 255, 0.06);
+	--badge-border: rgba(255, 255, 255, 0.11);
+
+	--seg-track-bg: rgba(7, 11, 18, 0.56);
+	--seg-pill-bg: rgba(120, 200, 232, 0.2);
+	--seg-pill-fg: #f3f7fc;
+	--seg-pill-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.12),
+		0 0 0 1px rgba(138, 214, 245, 0.28);
+
+	--input-bg: rgba(7, 11, 18, 0.5);
+	--input-border: rgba(255, 255, 255, 0.13);
+
+	--toast-bg: rgba(20, 28, 40, 0.92);
+	--toast-fg: #f3f7fc;
+	--toast-border: rgba(138, 214, 245, 0.24);
+
+	--fg-placeholder: color-mix(in srgb, var(--fg-primary) 42%, transparent);
 }
 
 * {
@@ -63,7 +185,6 @@ body {
 	color: var(--fg-primary);
 	-webkit-font-smoothing: antialiased;
 	text-rendering: optimizeLegibility;
-	/* 等宽数字：路径里的文件大小、行号、修改时间这些数字场景对齐更整齐 */
 	font-feature-settings: 'tnum' 1;
 	font-variant-numeric: tabular-nums;
 	user-select: none;
@@ -74,10 +195,6 @@ body {
 	background: var(--accent-soft);
 }
 
-/* 悬浮 overlay 式滚动条：细、圆角、半透明，不滚动/不悬停时几乎看不见——
-   不占版面宽度（track 始终透明，内容不用为滚动条让出空间），只在真的要用
-   的时候才现身。WebView2 是 Chromium 内核，-webkit-scrollbar 这套在这里
-   直接生效，不需要额外的 JS 方案。 */
 ::-webkit-scrollbar {
 	width: 6px;
 	height: 6px;
@@ -95,8 +212,6 @@ body {
 	background: transparent;
 }
 
-/* 只有正在悬停"这个具体的滚动容器"时才淡入 thumb——避免全局一把梭导致
-   任何带 overflow 的元素都常驻一根若隐若现的滚动条。 */
 *:hover::-webkit-scrollbar-thumb,
 *:focus-within::-webkit-scrollbar-thumb {
 	background-color: var(--scrollbar-thumb);
@@ -107,13 +222,41 @@ input {
 	color: inherit;
 }
 
-/* 命中词高亮：两种做法都留着，用 html[data-highlight] 切换，默认淡底方案。
-   黄色系不用——高亮色跟品牌水蓝走同一套变量（--accent-soft/--accent-strong），
-   跟选中态、聚焦态是同一个色系，视觉上克制，不抢戏。 */
-mark.hl {
-	background: var(--accent-soft);
-	color: var(--accent-strong);
+/* 统一立体双倒角键帽（ShortcutBar / ShortcutOverlay / SettingsPanel 共用） */
+kbd {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-family: var(--font-ui);
+	font-size: 10.5px;
 	font-weight: 500;
+	line-height: 1;
+	padding: 4px 7px;
+	border-radius: var(--radius-chip);
+	background: var(--shortcut-chip-bg);
+	color: var(--shortcut-chip-fg);
+	border: 1px solid var(--kbd-border);
+	box-shadow: var(--kbd-shadow);
+	transition:
+		transform 85ms var(--ease-spring),
+		box-shadow 85ms var(--ease-spring),
+		border-color 110ms ease-out,
+		color 110ms ease-out;
+}
+
+kbd.is-pressed {
+	transform: translateY(1.5px);
+	box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.12);
+	border-color: var(--accent-border);
+	color: var(--accent-strong);
+}
+
+/* 命中词高亮：水蓝体系，保持字宽与换行圆角 */
+mark.hl {
+	background: var(--hl-bg);
+	color: var(--hl-fg);
+	font-weight: 500;
+	padding: 0 2px;
 	border-radius: 3px;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;
@@ -121,6 +264,7 @@ mark.hl {
 
 :root[data-highlight='underline'] mark.hl {
 	background: transparent;
+	padding: 0;
 	border-bottom: 1.5px solid var(--accent-border);
 	border-radius: 0;
 }

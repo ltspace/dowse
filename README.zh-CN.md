@@ -104,8 +104,8 @@
       <br><sub><b>图片预览与 OCR 抽屉</b> — 一键放大至 1%–800% 缩放平移查看器，高亮显示命中的 OCR 识别文字</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.zh-CN.png" alt="dowse 中文设置面板，支持呼出快捷键、开机自启、界面语言与索引存储位置管理">
-      <br><sub><b>设置与存储迁移</b> — 自定义呼出快捷键、调整索引规则、跳过云盘占位文件并安全迁移索引存储目录</sub>
+      <img src="docs/screenshots/settings.zh-CN.png" alt="dowse 中文设置面板，支持白昼画纸与烟熏云母双主题切换、呼出快捷键、开机自启、界面语言与索引存储位置管理">
+      <br><sub><b>双主题、设置与存储迁移</b> — 实时切换白昼画纸 / 烟熏云母主题（或跟随系统），自定义快捷键、跳过云盘占位文件并安全迁移索引目录</sub>
     </td>
   </tr>
 </table>

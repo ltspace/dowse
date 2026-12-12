@@ -43,6 +43,41 @@ pub fn apply_rounded_corners(window: &WebviewWindow) {
     }
 }
 
+/// 同步窗口的深浅色系统提示（原生菜单、对话框与 DWM 边框深色位），不开启窗口透明。
+pub fn apply_window_theme(window: &WebviewWindow, theme: &str) {
+    let target = match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    let _ = window.set_theme(target);
+
+    #[cfg(target_os = "windows")]
+    if let Some(t) = target {
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: *mut core::ffi::c_void,
+                dw_attribute: u32,
+                pv_attribute: *const core::ffi::c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+        if let Ok(hwnd) = window.hwnd() {
+            let use_dark: i32 = i32::from(matches!(t, tauri::Theme::Dark));
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &use_dark as *const i32 as *const core::ffi::c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+}
+
 /// 在工作区范围内计算居中偏上的窗口坐标：
 /// - 默认窗口放在屏幕工作区约 22% 高度处；
 /// - 用户把窗口拉高后（Issue #64），底部绝不超出工作区下沿（优先保证整窗完整可见）。

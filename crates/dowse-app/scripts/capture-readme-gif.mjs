@@ -6,6 +6,7 @@ import { evaluate, installMockRuntime, withBrowser } from './capture-readme-scre
 
 const GIF_WIDTH = 860;
 const GIF_HEIGHT = 560;
+const GIF_SCALE = 2;
 const appDir = resolve(import.meta.dirname, '..');
 const outputDir = resolve(appDir, '..', '..', 'docs', 'screenshots');
 
@@ -25,10 +26,12 @@ durations = [int(item['duration']) for item in frames_spec]
 # so delta-frame optimization has zero palette flicker and zero speckled dithering.
 sample_indices = sorted(set([
     0,
-    len(rgb_frames) // 3,
-    (len(rgb_frames) * 2) // 3,
-    len(rgb_frames) - 3,
-    len(rgb_frames) - 2,
+    len(rgb_frames) // 4,
+    len(rgb_frames) // 2,
+    (len(rgb_frames) * 3) // 4,
+    max(0, len(rgb_frames) - 4),
+    max(0, len(rgb_frames) - 3),
+    max(0, len(rgb_frames) - 2),
     len(rgb_frames) - 1,
 ]))
 sample_imgs = [rgb_frames[i] for i in sample_indices if 0 <= i < len(rgb_frames)]
@@ -107,14 +110,14 @@ async function recordScenario(client, baseUrl, { file, lang }) {
 		await client.call('Emulation.setDeviceMetricsOverride', {
 			width: GIF_WIDTH,
 			height: GIF_HEIGHT,
-			deviceScaleFactor: 1,
+			deviceScaleFactor: GIF_SCALE,
 			mobile: false,
 			screenWidth: GIF_WIDTH,
 			screenHeight: GIF_HEIGHT
 		});
 		await client.call('Page.navigate', { url: 'about:blank' });
 		const preload = await client.call('Page.addScriptToEvaluateOnNewDocument', {
-			source: `(${installMockRuntime.toString()})(${JSON.stringify(lang)}, 'gif');`
+			source: `(${installMockRuntime.toString()})(${JSON.stringify(lang)}, 'gif', 'light');`
 		});
 		await client.call('Page.navigate', { url: baseUrl });
 		await evaluate(
@@ -181,14 +184,28 @@ async function recordScenario(client, baseUrl, { file, lang }) {
 		await sleep(180);
 		await captureFrame(client, framesDir, frames, 450);
 
-		// 8. Click Settings gear button -> Settings General (with custom Index storage)
+		// 8. Click Settings gear button -> Settings General (starts in Framed Sheet)
 		await evaluate(client, `document.querySelector('button.settings')?.click();`);
 		await sleep(240);
 		await evaluate(client, `if (document.activeElement instanceof HTMLElement) document.activeElement.blur();`);
 		await sleep(40);
-		await captureFrame(client, framesDir, frames, 1350);
+		await captureFrame(client, framesDir, frames, 950);
 
-		// 9. Switch to Index rules tab (shows Skip cloud-only placeholders)
+		// 8b. Live-switch theme to Smoked Mica right inside Settings!
+		await evaluate(
+			client,
+			`(() => {
+				const target = ${zh ? "'烟熏云母'" : "'Smoked Mica'"};
+				const btn = Array.from(document.querySelectorAll('.seg-btn')).find((b) => b.textContent.trim() === target);
+				if (btn) btn.click();
+			})()`
+		);
+		await sleep(240);
+		await evaluate(client, `if (document.activeElement instanceof HTMLElement) document.activeElement.blur();`);
+		await sleep(40);
+		await captureFrame(client, framesDir, frames, 1250);
+
+		// 9. Switch to Index rules tab (shows Skip cloud-only placeholders in Smoked Mica)
 		await evaluate(
 			client,
 			`(() => {
@@ -196,16 +213,16 @@ async function recordScenario(client, baseUrl, { file, lang }) {
 				if (tabs[1]) tabs[1].click();
 			})()`
 		);
-		await sleep(200);
+		await sleep(220);
 		await evaluate(client, `if (document.activeElement instanceof HTMLElement) document.activeElement.blur();`);
 		await sleep(40);
-		await captureFrame(client, framesDir, frames, 1300);
+		await captureFrame(client, framesDir, frames, 1250);
 
-		// 10. Esc closes Settings back to search for clean loop
+		// 10. Esc closes Settings back to Smoked Mica search window
 		await evaluate(client, `document.querySelector('.card')?.focus();`);
 		await pressKey(client, 'Escape', 'Escape', 27);
 		await sleep(180);
-		await captureFrame(client, framesDir, frames, 500);
+		await captureFrame(client, framesDir, frames, 950);
 
 		await client.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: preload.identifier });
 

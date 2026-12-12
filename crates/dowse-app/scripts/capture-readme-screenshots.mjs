@@ -8,7 +8,7 @@ import { extname, join, resolve, sep } from 'node:path';
 
 const APP_WIDTH = 860;
 const APP_HEIGHT = 560;
-const SCALE = 2;
+const SCALE = 3;
 const appDir = resolve(import.meta.dirname, '..');
 const buildDir = join(appDir, 'build');
 const outputDir = resolve(appDir, '..', '..', 'docs', 'screenshots');
@@ -126,9 +126,10 @@ async function waitForDebugger(port) {
 	throw new Error('Timed out waiting for the browser debugger.');
 }
 
-export function installMockRuntime(lang, mode) {
+export function installMockRuntime(lang, mode, theme = 'light') {
 	localStorage.clear();
 	localStorage.setItem('dowse.lang-override', lang);
+	localStorage.setItem('dowse.theme', theme);
 	if (mode === 'gif') {
 		localStorage.setItem(
 			'dowse:search-history',
@@ -445,7 +446,9 @@ export function installMockRuntime(lang, mode) {
 				case 'get_hotkey':
 					return 'Alt+Backquote';
 				case 'get_config':
-					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang };
+					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang, theme };
+				case 'set_theme':
+					return null;
 				case 'get_storage_info':
 					return {
 						storage_dir: 'D:\\dev\\dowse-index',
@@ -511,10 +514,10 @@ export async function evaluate(client, expression) {
 	return result.result?.value;
 }
 
-async function capture(client, baseUrl, { file, lang, mode }) {
+async function capture(client, baseUrl, { file, lang, mode, theme = 'light' }) {
 	await client.call('Page.navigate', { url: 'about:blank' });
 	const preload = await client.call('Page.addScriptToEvaluateOnNewDocument', {
-		source: `(${installMockRuntime.toString()})(${JSON.stringify(lang)}, ${JSON.stringify(mode)});`
+		source: `(${installMockRuntime.toString()})(${JSON.stringify(lang)}, ${JSON.stringify(mode)}, ${JSON.stringify(theme)});`
 	});
 	await client.call('Page.navigate', { url: baseUrl });
 	const rendered = await evaluate(
@@ -626,12 +629,12 @@ export async function withBrowser(run) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	await withBrowser(async (client, baseUrl) => {
 		for (const target of [
-			{ file: 'hero.png', lang: 'en', mode: 'hero' },
-			{ file: 'hero.zh-CN.png', lang: 'zh', mode: 'hero' },
-			{ file: 'settings.png', lang: 'en', mode: 'settings' },
-			{ file: 'settings.zh-CN.png', lang: 'zh', mode: 'settings' },
-			{ file: 'ocr-preview.png', lang: 'en', mode: 'ocr' },
-			{ file: 'ocr-preview.zh-CN.png', lang: 'zh', mode: 'ocr' }
+			{ file: 'hero.png', lang: 'en', mode: 'hero', theme: 'dark' },
+			{ file: 'hero.zh-CN.png', lang: 'zh', mode: 'hero', theme: 'dark' },
+			{ file: 'settings.png', lang: 'en', mode: 'settings', theme: 'dark' },
+			{ file: 'settings.zh-CN.png', lang: 'zh', mode: 'settings', theme: 'dark' },
+			{ file: 'ocr-preview.png', lang: 'en', mode: 'ocr', theme: 'light' },
+			{ file: 'ocr-preview.zh-CN.png', lang: 'zh', mode: 'ocr', theme: 'light' }
 		]) {
 			await capture(client, baseUrl, target);
 		}

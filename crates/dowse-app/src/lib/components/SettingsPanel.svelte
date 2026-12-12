@@ -21,10 +21,12 @@
 	// 按键不会漏进面板背后的搜索 UI。扩成设置面板后这套约定原样保留。
 
 	import { onMount, tick } from 'svelte';
+	import { fade, scale } from 'svelte/transition';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
-	import type { IndexRules, LangOption, StorageInfo } from '../types';
+	import type { IndexRules, LangOption, StorageInfo, ThemeOption } from '../types';
 	import { t, LANG_OVERRIDE_KEY } from '../i18n';
+	import { applyThemePreference, getThemePreference } from '../theme';
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 
@@ -55,6 +57,7 @@
 	// ── 通用区状态（初值从 get_config 拉一次） ──────────────────────────────
 	let hotkeyLabel = $state(''); // 展示用（formatHotkey 之后）
 	let autostartEnabled = $state(false);
+	let theme = $state<ThemeOption>(getThemePreference());
 	let lang = $state<LangOption>('auto');
 	let langChanged = $state(false); // 改过语言 → 显示"重启后生效"
 
@@ -87,7 +90,12 @@
 		'OSRight'
 	]);
 
-	// 自启/语言分段控件的选项表。
+	// 主题/自启/语言分段控件的选项表。
+	const THEME_OPTIONS: { value: ThemeOption; label: string }[] = [
+		{ value: 'auto', label: t.setThemeAuto },
+		{ value: 'light', label: t.setThemeLight },
+		{ value: 'dark', label: t.setThemeDark }
+	];
 	const LANG_OPTIONS: { value: LangOption; label: string }[] = [
 		{ value: 'auto', label: t.setLangAuto },
 		{ value: 'zh', label: t.setLangZh },
@@ -265,6 +273,13 @@
 		});
 	}
 
+	function pickTheme(next: ThemeOption) {
+		if (next === theme) return;
+		theme = next;
+		applyThemePreference(next);
+		api.setTheme(next).catch((e) => console.error('setTheme failed', e));
+	}
+
 	function pickLang(next: LangOption) {
 		if (next === lang) return;
 		lang = next;
@@ -373,6 +388,10 @@
 				hotkeyLabel = formatHotkey(cfg.hotkey);
 				autostartEnabled = cfg.autostart_enabled;
 				lang = cfg.lang;
+				if (cfg.theme) {
+					theme = cfg.theme;
+					applyThemePreference(cfg.theme);
+				}
 			})
 			.catch(() => {
 				// 静默：通用区退回默认展示值即可。
@@ -401,7 +420,13 @@
 	onpick: (v: string) => void,
 	disabled: boolean
 )}
-	<div class="seg" role="group">
+	{@const activeIdx = Math.max(0, options.findIndex((o) => o.value === current))}
+	<div
+		class="seg"
+		role="group"
+		style="--seg-count: {options.length}; --seg-idx: {activeIdx};"
+	>
+		<span class="seg-pill" aria-hidden="true"></span>
 		{#each options as opt (opt.value)}
 			<button
 				type="button"
@@ -419,7 +444,14 @@
 <!-- 遮罩点击关闭，卡片上 stopPropagation 挡住冒泡，交互上等价于"点卡片外面
      才关"。遮罩用 div 而不是 <button> 包一切——面板里是真实表单控件，不能被
      外层按钮抢走点击事件。 -->
-<div class="scrim" role="presentation" onclick={requestClose} onkeydown={handleKeydown}>
+<div
+	class="scrim"
+	role="presentation"
+	onclick={requestClose}
+	onkeydown={handleKeydown}
+	in:fade={{ duration: 95 }}
+	out:fade={{ duration: 70 }}
+>
 	<div
 		bind:this={cardEl}
 		class="card"
@@ -429,9 +461,11 @@
 		tabindex="-1"
 		onclick={(e) => e.stopPropagation()}
 		onkeydown={handleKeydown}
+		in:scale={{ duration: 130, start: 0.97, opacity: 0 }}
 	>
 		<div class="head">
-			<div class="tabs" role="tablist">
+			<div class="tabs" role="tablist" style="--tab-idx: {tab === 'general' ? 0 : 1};">
+				<span class="tab-pill" aria-hidden="true"></span>
 				<button
 					type="button"
 					class="tab"
@@ -514,6 +548,14 @@
 				{/if}
 			</div>
 
+
+			<!-- 外观主题（实时热切换：跟随系统 / 白昼画纸 / 烟熏云母） -->
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.setThemeLabel}</span>
+					{@render segmented(THEME_OPTIONS, theme, (v) => pickTheme(v as ThemeOption), false)}
+				</div>
+			</div>
 
 			<!-- 开机自启 -->
 			<div class="field">
@@ -700,26 +742,27 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		background: color-mix(in srgb, var(--solid-bg) 45%, transparent);
-		backdrop-filter: blur(6px);
-		-webkit-backdrop-filter: blur(6px);
-		animation: scrim-in 0.1s ease-out;
+		background: var(--scrim-bg);
+		backdrop-filter: blur(8px);
+		-webkit-backdrop-filter: blur(8px);
 	}
 
 	.card {
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
-		width: min(440px, calc(100% - 48px));
+		width: min(452px, calc(100% - 48px));
 		max-height: calc(100% - 36px);
 		overflow-y: auto;
 		padding: 18px 22px 20px;
 		text-align: left;
-		background: var(--panel-bg);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
 		border: 1px solid var(--panel-border);
 		border-radius: var(--radius-row);
 		box-shadow: var(--panel-shadow);
-		animation: card-in 0.12s ease-out;
+		outline: none;
 	}
 
 	.head {
@@ -728,24 +771,45 @@
 		justify-content: space-between;
 	}
 
-	/* 分区切换：两个克制的文字 tab，非当前项更淡；下方一条发丝线兜底分隔。
-	   不做底色块或大按钮——跟主面板"幽灵控件"的克制一致。 */
+	/* 分区切换：带物理弹簧滑块的凹槽双联 Tab。 */
 	.tabs {
-		display: flex;
-		gap: 4px;
+		position: relative;
+		display: inline-grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		padding: 2px;
+		background: var(--seg-track-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: 7px;
+	}
+
+	.tab-pill {
+		position: absolute;
+		top: 2px;
+		bottom: 2px;
+		left: 2px;
+		width: calc((100% - 4px) / 2);
+		border-radius: 5px;
+		background: var(--seg-pill-bg);
+		box-shadow: var(--seg-pill-shadow);
+		transform: translate3d(calc(var(--tab-idx, 0) * 100%), 0, 0);
+		transition: transform 165ms var(--ease-spring);
+		pointer-events: none;
 	}
 
 	.tab {
+		position: relative;
+		z-index: 1;
 		font: inherit;
 		font-size: 12px;
 		font-weight: 500;
 		letter-spacing: 0.02em;
-		padding: 4px 10px;
+		padding: 4px 12px;
 		border: none;
 		background: transparent;
-		border-radius: var(--radius-chip);
+		border-radius: 5px;
 		color: var(--fg-tertiary);
 		cursor: default;
+		transition: color 130ms ease-out;
 	}
 
 	.tab:hover {
@@ -753,8 +817,7 @@
 	}
 
 	.tab.active {
-		color: var(--fg-primary);
-		background: var(--row-hover);
+		color: var(--seg-pill-fg);
 	}
 
 	/* 关闭按钮：跟标题同一档淡，只有 hover 才提亮——Esc/点遮罩才是关闭主路径，
@@ -812,37 +875,52 @@
 		opacity: 1;
 	}
 
-	/* 分段控件：一圈描边、内部按钮平铺，当前项一个低调的填充。跟托盘三档
-	   同一套心智模型，视觉上收在一颗 chip 的重量里。 */
+	/* 分段控件：凹槽导轨 + 等宽物理弹簧滑块胶囊。 */
 	.seg {
-		display: inline-flex;
+		position: relative;
+		display: inline-grid;
+		grid-template-columns: repeat(var(--seg-count, 2), minmax(0, 1fr));
+		padding: 2px;
+		background: var(--seg-track-bg);
 		border: 1px solid var(--panel-border);
-		border-radius: var(--radius-chip);
-		overflow: hidden;
+		border-radius: 7px;
+	}
+
+	.seg-pill {
+		position: absolute;
+		top: 2px;
+		bottom: 2px;
+		left: 2px;
+		width: calc((100% - 4px) / var(--seg-count, 2));
+		border-radius: 5px;
+		background: var(--seg-pill-bg);
+		box-shadow: var(--seg-pill-shadow);
+		transform: translate3d(calc(var(--seg-idx, 0) * 100%), 0, 0);
+		transition: transform 165ms var(--ease-spring);
+		pointer-events: none;
 	}
 
 	.seg-btn {
+		position: relative;
+		z-index: 1;
 		font: inherit;
 		font-size: 11.5px;
-		padding: 4px 11px;
+		font-weight: 500;
+		padding: 4px 10px;
 		border: none;
 		background: transparent;
 		color: var(--fg-secondary);
 		cursor: default;
-	}
-
-	.seg-btn:not(:last-child) {
-		border-right: 1px solid var(--panel-border);
+		white-space: nowrap;
+		transition: color 130ms ease-out;
 	}
 
 	.seg-btn:hover:not(:disabled):not(.active) {
-		background: var(--row-hover);
 		color: var(--fg-primary);
 	}
 
 	.seg-btn.active {
-		background: var(--accent-soft);
-		color: var(--accent-strong);
+		color: var(--seg-pill-fg);
 	}
 
 	.seg-btn:disabled {
@@ -912,12 +990,13 @@
 		font: inherit;
 		font-size: 12.5px;
 		color: var(--fg-primary);
-		background: var(--row-hover);
-		border: 1px solid var(--panel-border);
+		background: var(--input-bg);
+		border: 1px solid var(--input-border);
 		border-radius: var(--radius-chip);
 		padding: 7px 9px;
 		outline: none;
 		resize: none;
+		transition: border-color 120ms ease-out;
 	}
 
 	textarea:focus,
@@ -1023,25 +1102,5 @@
 	.mini-btn:disabled,
 	.close:disabled {
 		opacity: 0.45;
-	}
-
-	@keyframes scrim-in {
-		from {
-			opacity: 0;
-		}
-		to {
-			opacity: 1;
-		}
-	}
-
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: scale(0.98);
-		}
-		to {
-			opacity: 1;
-			transform: scale(1);
-		}
 	}
 </style>

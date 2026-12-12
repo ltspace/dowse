@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { fade, fly } from 'svelte/transition';
 	import { listen } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { open } from '@tauri-apps/plugin-dialog';
@@ -150,6 +151,17 @@
 	 * 表单字段，打开时 DOM 焦点会移进面板本身（见 SettingsPanel 组件顶部
 	 * 注释），不是靠 handleKeydown 拦截键盘。 */
 	let settingsPanelOpen = $state(false);
+	let pressedAction = $state<'copy' | 'reveal' | 'open' | null>(null);
+	let pressedActionTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function flashShortcutKey(action: 'copy' | 'reveal' | 'open') {
+		pressedAction = action;
+		if (pressedActionTimer !== null) clearTimeout(pressedActionTimer);
+		pressedActionTimer = setTimeout(() => {
+			pressedAction = null;
+			pressedActionTimer = null;
+		}, 140);
+	}
 
 	// 搜索历史：只在"打开了某条结果"的那一刻记（见 recordSearchHistory），
 	// 不在击键/出结果时记。只在输入框为空时展示（historyMode），跟结果列表的
@@ -755,8 +767,13 @@
 		}
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			if (e.ctrlKey) revealSelected();
-			else openSelected();
+			if (e.ctrlKey) {
+				flashShortcutKey('reveal');
+				revealSelected();
+			} else {
+				flashShortcutKey('open');
+				openSelected();
+			}
 			return;
 		}
 		if (e.key.toLowerCase() === 'c' && e.ctrlKey) {
@@ -766,6 +783,7 @@
 				inputEl && inputEl.selectionStart !== null && inputEl.selectionStart !== inputEl.selectionEnd;
 			if (!hasTextSelection && selectedHit) {
 				e.preventDefault();
+				flashShortcutKey('copy');
 				copySelectedPath();
 			}
 		}
@@ -1030,6 +1048,7 @@
 
 		return () => {
 			if (saveSizeTimer !== null) clearTimeout(saveSizeTimer);
+			if (pressedActionTimer !== null) clearTimeout(pressedActionTimer);
 			window.removeEventListener('resize', handleWindowSizeChange);
 			splitResizeObserver.disconnect();
 			document.body.classList.remove('split-resizing');
@@ -1223,10 +1242,10 @@
 		<IndexingStrip processed={indexingOcrProcessed} total={indexingOcrTotal} />
 	{/if}
 
-	<ShortcutBar hasSelection={selectedHit !== null} />
+	<ShortcutBar hasSelection={selectedHit !== null} {pressedAction} />
 
 	{#if toast}
-		<div class="toast">{toast}</div>
+		<div class="toast" in:fly={{ y: 6, duration: 140 }} out:fade={{ duration: 110 }}>{toast}</div>
 	{/if}
 
 	{#if shortcutOverlayOpen}
@@ -1249,7 +1268,7 @@
 </div>
 
 <style>
-	/* 不透明面板满铺窗口，圆角与原生窗口裁切对齐。 */
+	/* 不透明面板满铺窗口，圆角与原生窗口裁切对齐，顶棱叠 1px 镜面内高光。 */
 	.panel {
 		position: absolute;
 		inset: 0;
@@ -1258,6 +1277,7 @@
 		background: var(--panel-bg);
 		border-radius: var(--radius-window);
 		border: 1px solid var(--panel-border);
+		box-shadow: var(--panel-inner-rim);
 		overflow: hidden;
 	}
 
@@ -1311,13 +1331,18 @@
 		align-items: center;
 		gap: 10px;
 		padding: 15px 24px;
-		border-bottom: 1px solid var(--divider);
+		border-bottom: 1px solid var(--search-border);
 		flex-shrink: 0;
 	}
 
 	.search-icon {
 		color: var(--fg-tertiary);
 		flex-shrink: 0;
+		transition: color 140ms ease-out;
+	}
+
+	.search-row:focus-within .search-icon {
+		color: var(--accent-strong);
 	}
 
 	.input-wrap {
@@ -1368,6 +1393,11 @@
 		flex: 1;
 		display: flex;
 		min-height: 0;
+		margin: var(--workspace-inset);
+		background: var(--workspace-bg);
+		border: var(--workspace-border);
+		border-radius: var(--workspace-radius);
+		overflow: hidden;
 	}
 
 	.body.has-results {
@@ -1504,15 +1534,39 @@
 		cursor: col-resize;
 	}
 
+	.divider-v::after {
+		content: '';
+		position: absolute;
+		left: 3px;
+		top: 50%;
+		width: 3px;
+		height: 26px;
+		border-radius: 999px;
+		transform: translateY(-50%) scaleY(0.75);
+		background: var(--accent-strong);
+		opacity: 0;
+		pointer-events: none;
+		transition:
+			opacity 130ms ease-out,
+			transform 150ms var(--ease-spring);
+	}
+
+	.divider-v:hover::after,
+	.divider-v:focus-visible::after,
+	.divider-v.resizing::after {
+		opacity: 0.75;
+		transform: translateY(-50%) scaleY(1);
+	}
+
 	.divider-v:hover,
 	.divider-v:focus-visible,
 	.divider-v.resizing {
 		background: linear-gradient(
 			to right,
-			transparent 3px,
-			color-mix(in srgb, var(--accent-strong) 18%, transparent) 3px,
-			color-mix(in srgb, var(--accent-strong) 18%, transparent) 6px,
-			transparent 6px
+			transparent 4px,
+			color-mix(in srgb, var(--accent-strong) 34%, transparent) 4px,
+			color-mix(in srgb, var(--accent-strong) 34%, transparent) 5px,
+			transparent 5px
 		);
 	}
 
@@ -1525,31 +1579,26 @@
 	.preview-col {
 		flex: 1;
 		min-width: 240px;
+		background: var(--preview-bg);
 		overflow: hidden;
 	}
 
 	.toast {
 		position: absolute;
-		bottom: 48px;
+		bottom: 52px;
 		left: 50%;
 		transform: translateX(-50%);
 		background: var(--toast-bg);
 		color: var(--toast-fg);
+		border: 1px solid var(--toast-border);
+		box-shadow: var(--panel-shadow);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
 		font-size: 12px;
-		padding: 8px 16px;
-		border-radius: 8px;
+		font-weight: 500;
+		padding: 7px 15px;
+		border-radius: 999px;
 		pointer-events: none;
-		animation: toast-in 0.12s ease-out;
-	}
-
-	@keyframes toast-in {
-		from {
-			opacity: 0;
-			transform: translate(-50%, 4px);
-		}
-		to {
-			opacity: 1;
-			transform: translate(-50%, 0);
-		}
+		z-index: 60;
 	}
 </style>

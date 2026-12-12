@@ -103,8 +103,8 @@ Most Windows users end up juggling two incomplete halves: filename launchers tha
       <br><sub><b>Image Preview &amp; OCR Drawer</b> — Enlarge to 1%–800% zoom/pan viewer and highlight matched OCR terms</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="Dowse Settings panel with hotkey, startup, language, and index storage location controls">
-      <br><sub><b>Settings &amp; Storage Migration</b> — Rebind hotkeys, customize rules, skip cloud placeholders, and migrate index storage</sub>
+      <img src="docs/screenshots/settings.png" alt="Dowse Settings panel with Framed Sheet and Smoked Mica themes, hotkey, startup, language, and index storage location controls">
+      <br><sub><b>Dual Themes, Settings &amp; Storage Migration</b> — Switch live between Framed Sheet &amp; Smoked Mica themes, rebind hotkeys, skip cloud placeholders, and migrate index storage</sub>
     </td>
   </tr>
 </table>

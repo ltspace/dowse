@@ -28,6 +28,10 @@ pub struct AppConfig {
     /// 响应式，本轮不做），所以这里只负责持久化选择。
     #[serde(default = "default_lang")]
     pub lang: String,
+    /// 外观主题："auto"（默认，浅色系统→白昼画纸，深色系统→烟熏云母）、
+    /// "light"（白昼画纸 Framed Sheet）或 "dark"（烟熏云母 Smoked Mica）。
+    #[serde(default = "default_theme")]
+    pub theme: String,
     /// 自定义索引存储根目录（Issue #71）。`None` 表示沿用默认数据目录
     /// `%LOCALAPPDATA%\dowse\data`；配置为自定义目录时，索引及兄弟状态文件
     /// 统一放在 `<storage_dir>\index*`，而 `config.json` 仍固定留在默认数据目录，
@@ -48,6 +52,10 @@ fn default_lang() -> String {
     "auto".to_string()
 }
 
+fn default_theme() -> String {
+    "auto".to_string()
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -55,6 +63,7 @@ impl Default for AppConfig {
             autostart_user_disabled: false,
             hotkey: default_hotkey(),
             lang: default_lang(),
+            theme: default_theme(),
             storage_dir: None,
             window_size: None,
         }
@@ -155,6 +164,13 @@ impl ConfigState {
         save(&guard)
     }
 
+    /// 设置面板"外观主题"落盘（auto / light / dark），前端同时实时热切换。
+    pub fn set_theme(&self, theme: String) -> Result<()> {
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        guard.theme = theme;
+        save(&guard)
+    }
+
     /// 设置面板"自定义索引存储位置"落盘：`None` 或等于默认数据目录时统一存为
     /// `None`，避免把系统默认路径硬编码进 `config.json`。
     pub fn set_storage_dir(&self, dir: Option<PathBuf>) -> Result<()> {
@@ -211,5 +227,20 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.storage_dir, Some(PathBuf::from(r"D:\DowseIndex")));
         assert_eq!(parsed.window_size, Some((1120, 740)));
+        assert_eq!(parsed.theme, "auto");
+    }
+
+    #[test]
+    fn theme_round_trips_and_defaults_when_missing() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"lang":"zh"}"#).unwrap();
+        assert_eq!(legacy.theme, "auto");
+
+        let dark = AppConfig {
+            theme: "dark".to_string(),
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&dark).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.theme, "dark");
     }
 }
