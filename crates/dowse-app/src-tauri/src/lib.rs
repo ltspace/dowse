@@ -136,6 +136,7 @@ pub fn run() {
             commands::set_hotkey,
             commands::set_autostart,
             commands::set_lang,
+            commands::set_theme,
             commands::get_storage_info,
             commands::migrate_storage,
             commands::open_storage_dir,
@@ -174,6 +175,7 @@ pub fn run() {
             let cfg = app.state::<ConfigState>().get();
             #[cfg(windows)]
             window_fx::apply_rounded_corners(&window);
+            window_fx::apply_window_theme(&window, &cfg.theme);
             window_fx::restore_saved_size(&window, &cfg);
             let _ = window_fx::position_upper_center(&window);
 

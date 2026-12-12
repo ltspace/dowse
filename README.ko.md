@@ -96,8 +96,8 @@
       <br><sub><b>이미지 미리보기 &amp; OCR 서랍</b> — 1%–800% 확대/이동 뷰어 및 일치 OCR 단어 강조</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="단축키, 시작 시 실행, 언어, 인덱스 저장 위치 설정이 포함된 Dowse 설정 패널">
-      <br><sub><b>설정 &amp; 저장 위치 이전</b> — 단축키 재설정, 인덱싱 규칙 관리, 클라우드 자리 표시자 제외 및 저장 경로 이전</sub>
+      <img src="docs/screenshots/settings.png" alt="Framed Sheet / Smoked Mica 테마 전환, 단축키, 시작 시 실행, 언어, 인덱스 저장 위치 설정이 포함된 Dowse 설정 패널">
+      <br><sub><b>듀얼 테마 · 설정 &amp; 저장 위치 이전</b> — Framed Sheet / Smoked Mica 테마 실시간 전환, 단축키 재설정, 클라우드 제외 및 저장 경로 이전</sub>
     </td>
   </tr>
 </table>

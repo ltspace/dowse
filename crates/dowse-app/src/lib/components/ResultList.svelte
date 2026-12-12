@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { animate, stagger } from 'motion';
 	import type { SearchHit } from '../types';
 	import ResultRow from './ResultRow.svelte';
@@ -20,39 +20,74 @@
 	} = $props();
 
 	let listEl: HTMLDivElement | undefined = $state();
+	let gliderTop = $state(0);
+	let gliderHeight = $state(0);
+	let gliderVisible = $state(false);
+	let gliderAnimated = $state(false);
 
-	// 选中项变了就把它滚进可视区——键盘走天下的场景下，用户不该需要手动滚动
-	// 去找选中行在哪。
+	function measureGlider(animateGlide: boolean) {
+		if (!listEl || hits.length === 0 || selectedIndex < 0 || selectedIndex >= hits.length) {
+			gliderVisible = false;
+			return;
+		}
+		const target = listEl.querySelector<HTMLElement>(`[data-idx="${selectedIndex}"]`);
+		if (!target) {
+			gliderVisible = false;
+			return;
+		}
+		gliderAnimated = animateGlide && gliderVisible;
+		gliderTop = target.offsetTop;
+		gliderHeight = target.offsetHeight;
+		gliderVisible = true;
+	}
+
+	// 选中项变化时：滚入可视区并驱动 GPU transform 选中胶囊平滑跟手移动。
 	$effect(() => {
-		selectedIndex;
-		if (!listEl) return;
-		const row = listEl.querySelector<HTMLElement>(`[data-idx="${selectedIndex}"]`);
+		const idx = selectedIndex;
+		if (!listEl || idx < 0) return;
+		const row = listEl.querySelector<HTMLElement>(`[data-idx="${idx}"]`);
 		row?.scrollIntoView({ block: 'nearest' });
+		measureGlider(true);
 	});
 
-	// 新的一批结果上屏时做极短的错峰滑入——只给前 10 行做，结果多时不能让
-	// 用户等一串错峰跑完才看到东西；弹簧动画本身也要控制在 150ms 内。
+	// 新一批结果上屏时：重置滑块位置（不从旧批次位置飞越）并对前 10 行做克制错峰浮现。
 	let lastRevealKey = '';
 	$effect(() => {
 		const key = hits.map((h) => h.path).join('|');
 		if (key === lastRevealKey || !listEl) return;
 		lastRevealKey = key;
 		tick().then(() => {
+			measureGlider(false);
 			if (!listEl) return;
 			const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.row')).slice(0, 10);
 			if (rows.length === 0) return;
 			animate(
 				rows,
-				{ opacity: [0, 1], y: [6, 0] },
-				{ type: 'spring', bounce: 0.15, duration: 0.12, delay: stagger(0.012) }
+				{ opacity: [0, 1], y: [5, 0] },
+				{ type: 'spring', bounce: 0.14, duration: 0.12, delay: stagger(0.011) }
 			);
 		});
+	});
+
+	onMount(() => {
+		if (!listEl) return;
+		const ro = new ResizeObserver(() => measureGlider(false));
+		ro.observe(listEl);
+		return () => ro.disconnect();
 	});
 </script>
 
 <div class="list" bind:this={listEl} role="listbox" aria-label={t.resultListLabel}>
+	{#if gliderVisible}
+		<div
+			class="selection-glider"
+			class:animated={gliderAnimated}
+			style="transform: translate3d(0, {gliderTop}px, 0); height: {gliderHeight}px;"
+			aria-hidden="true"
+		></div>
+	{/if}
 	{#each hits as hit, i (hit.path)}
-		<div data-idx={i}>
+		<div class="row-slot" data-idx={i}>
 			<ResultRow
 				{hit}
 				selected={i === selectedIndex}
@@ -66,12 +101,49 @@
 
 <style>
 	.list {
+		position: relative;
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
-		padding: 8px;
+		gap: 2px;
+		padding: 6px 8px 8px;
+	}
+
+	.row-slot {
+		position: relative;
+		z-index: 1;
+	}
+
+	.selection-glider {
+		position: absolute;
+		top: 0;
+		left: 8px;
+		right: 8px;
+		z-index: 0;
+		border-radius: var(--radius-row);
+		background: var(--row-sel-bg);
+		border: 1px solid var(--row-sel-border);
+		box-shadow: var(--row-sel-shadow);
+		pointer-events: none;
+		will-change: transform, height;
+	}
+
+	.selection-glider.animated {
+		transition:
+			transform 130ms var(--ease-spring),
+			height 130ms var(--ease-spring);
+	}
+
+	.selection-glider::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 9px;
+		bottom: 9px;
+		width: 2.5px;
+		border-radius: 99px;
+		background: var(--row-sel-bar);
 	}
 </style>

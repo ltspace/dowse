@@ -12,6 +12,7 @@ import type {
 	SearchPage,
 	SortOption,
 	StorageInfo,
+	ThemeOption,
 } from './types';
 
 export function indexStatus(): Promise<IndexStatus> {
@@ -150,6 +151,11 @@ export function setAutostart(enabled: boolean): Promise<void> {
 /// 设置面板"界面语言"：只落盘，重启后生效（不做运行时热切换，见 i18n.ts）。
 export function setLang(lang: LangOption): Promise<void> {
 	return invoke('set_lang', { lang });
+}
+
+/// 设置面板"外观主题"：落盘并同步窗口原生深浅色提示，前端立即热切换。
+export function setTheme(theme: ThemeOption): Promise<void> {
+	return invoke('set_theme', { theme });
 }
 
 /// 查询当前索引存储目录、可用性、落盘占用与磁盘剩余空间。

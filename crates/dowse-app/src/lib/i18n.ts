@@ -148,6 +148,11 @@ interface Strings {
 	setHotkeyFailed: (err: string) => string;
 	// 通用区 - 开机自启
 	setAutostartLabel: string;
+	// 通用区 - 外观主题
+	setThemeLabel: string;
+	setThemeAuto: string;
+	setThemeLight: string;
+	setThemeDark: string;
 	// 通用区 - 界面语言
 	setLangLabel: string;
 	setLangAuto: string;
@@ -302,6 +307,10 @@ const zh: Strings = {
 	setHotkeySaved: '快捷键已更新。',
 	setHotkeyFailed: (err) => `改键失败：${err}`,
 	setAutostartLabel: '开机自启',
+	setThemeLabel: '外观主题',
+	setThemeAuto: '跟随系统',
+	setThemeLight: '白昼画纸',
+	setThemeDark: '烟熏云母',
 	setLangLabel: '界面语言',
 	setLangAuto: '跟随系统',
 	setLangZh: '中文',
@@ -459,6 +468,10 @@ const en: Strings = {
 	setHotkeySaved: 'Shortcut updated.',
 	setHotkeyFailed: (err) => `Rebind failed: ${err}`,
 	setAutostartLabel: 'Launch at startup',
+	setThemeLabel: 'Appearance',
+	setThemeAuto: 'System',
+	setThemeLight: 'Framed Sheet',
+	setThemeDark: 'Smoked Mica',
 	setLangLabel: 'Language',
 	setLangAuto: 'System',
 	setLangZh: '中文',

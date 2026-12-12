@@ -49,7 +49,12 @@
 		cursor: default;
 		transition:
 			color 0.12s ease-out,
-			background-color 0.12s ease-out;
+			background-color 0.12s ease-out,
+			transform 0.08s ease-out;
+	}
+
+	.pin:active {
+		transform: scale(0.92);
 	}
 
 	.pin:hover {

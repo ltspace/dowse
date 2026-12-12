@@ -28,6 +28,7 @@
 	.strip {
 		flex-shrink: 0;
 		padding: 8px 24px 10px;
+		background: var(--footer-bg);
 	}
 
 	.line {

@@ -5,6 +5,7 @@
 	// （+page.svelte 的 handleKeydown，浮层打开期间拦截所有按键）负责，
 	// 这里只处理鼠标点击。
 
+	import { fade, scale } from 'svelte/transition';
 	import { t } from '../i18n';
 
 	type Row = { label: string; keys: string[] };
@@ -36,8 +37,21 @@
      真实按钮元素的惯例，不用另外补键盘事件处理器：键盘那半由父组件在浮层
      打开期间拦截输入框的所有按键完成（搜索框全程持有焦点，见 +page.svelte
      的 handleKeydown），这个按钮只负责鼠标点击这一半。 -->
-<button type="button" class="scrim" onclick={onclose} aria-label={t.soScrimLabel}>
-	<div class="card" role="dialog" aria-modal="true" aria-label={t.soDialogLabel}>
+<button
+	type="button"
+	class="scrim"
+	onclick={onclose}
+	aria-label={t.soScrimLabel}
+	in:fade={{ duration: 100 }}
+	out:fade={{ duration: 75 }}
+>
+	<div
+		class="card"
+		role="dialog"
+		aria-modal="true"
+		aria-label={t.soDialogLabel}
+		in:scale={{ duration: 130, start: 0.97, opacity: 0 }}
+	>
 		<p class="card-title">{t.soCardTitle}</p>
 		<div class="columns">
 			{#each columns as col, i (i)}
@@ -68,10 +82,9 @@
 		margin: 0;
 		font: inherit;
 		cursor: default;
-		background: color-mix(in srgb, var(--solid-bg) 45%, transparent);
-		backdrop-filter: blur(6px);
-		-webkit-backdrop-filter: blur(6px);
-		animation: scrim-in 0.1s ease-out;
+		background: var(--scrim-bg);
+		backdrop-filter: blur(8px);
+		-webkit-backdrop-filter: blur(8px);
 	}
 
 	.card {
@@ -80,11 +93,12 @@
 		gap: 14px;
 		padding: 20px 26px;
 		text-align: left;
-		background: var(--panel-bg);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
 		border: 1px solid var(--panel-border);
 		border-radius: var(--radius-row);
 		box-shadow: var(--panel-shadow);
-		animation: card-in 0.12s ease-out;
 	}
 
 	.card-title {
@@ -125,35 +139,5 @@
 		display: inline-flex;
 		gap: 4px;
 		flex-shrink: 0;
-	}
-
-	kbd {
-		font-family: inherit;
-		font-size: 10.5px;
-		line-height: 1;
-		padding: 4px 8px;
-		border-radius: var(--radius-chip);
-		background: var(--shortcut-chip-bg);
-		color: var(--shortcut-chip-fg);
-	}
-
-	@keyframes scrim-in {
-		from {
-			opacity: 0;
-		}
-		to {
-			opacity: 1;
-		}
-	}
-
-	@keyframes card-in {
-		from {
-			opacity: 0;
-			transform: scale(0.98);
-		}
-		to {
-			opacity: 1;
-			transform: scale(1);
-		}
 	}
 </style>
