@@ -529,15 +529,15 @@
     const syncOcr = (triggerBeam) => {
       ocrToggle.setAttribute("aria-pressed", String(highlighted));
       ocrToggle.textContent = highlighted
-        ? (isZh ? "再扫一次识别词" : "Run OCR highlight pass")
-        : (isZh ? "查看 OCR 高亮" : "Show OCR highlights");
+        ? (isZh ? "重播扫描高亮" : "Replay OCR scan")
+        : (isZh ? "显示识别高亮" : "Show OCR highlights");
       ocrReadout.textContent = highlighted
         ? (isZh
-            ? "Windows.Media.Ocr 已提取图中 4 行文字，侧边抽屉可直接复制关键词"
-            : "Windows.Media.Ocr extracted 4 lines locally; click highlighted terms in the drawer to copy")
+            ? "本机已识别图中 4 行文字，可在侧栏点选复制命中词"
+            : "4 lines recognized locally via Windows.Media.Ocr · copy straight from the drawer")
         : (isZh
-            ? "点击放大后可在 1%–800% 查看器中逐行核对截图细节"
-            : "Zoom from 1% to 800% to inspect fine print on dense screenshots");
+            ? "支持 1%–800% 无级放大拖拽，密排小字也能逐行核对"
+            : "Zoom from 1% to 800% to verify tiny text on dense screenshots");
       if (triggerBeam) {
         ocrWrap.classList.remove("is-scanning");
         void ocrWrap.offsetWidth;
