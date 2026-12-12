@@ -104,13 +104,15 @@
 
   <header class="home-hero">
     <img class="hero-backdrop" src="../assets/studio-backdrop.jpg" alt="" aria-hidden="true" width="1920" height="1080">
+    <canvas class="hero-gl" data-webgl-hero aria-hidden="true"></canvas>
     <div class="hero-scrim" aria-hidden="true"></div>
     <div class="wrap">
       <div class="hero-head">
+        <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.3.0 · Rust + Tantivy · Read-only MCP</span></div>
         <h1>Search docs and screenshots offline</h1>
         <p class="hero-lead">A 14.66 MiB Windows search app built with Rust and Tantivy. Press <code>Alt+`</code> to search PDFs, Office files, 37 code formats, and screenshot text offline, with a read-only MCP server included.</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest">Download v1.3.0 (14.66 MiB)</a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.3.0 (14.66 MiB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">User guide</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>
@@ -118,6 +120,8 @@
       </div>
 
       <div class="cmd-stage">
+        <div class="cmd-glow" aria-hidden="true"></div>
+        <div class="cmd-shell">
         <div class="cmd-window" data-ui="dowse-demo">
           <div class="cmd-bar">
             <span class="cmd-search-icon" aria-hidden="true">
@@ -181,6 +185,7 @@
             <span data-demo-count>2 local hits · 12 ms</span>
           </div>
         </div>
+        </div>
       </div>
     </div>
   </header>
@@ -241,10 +246,10 @@
               <div class="stage-panel">
                 <img class="studio-shot" src="../assets/ocr-preview.png" alt="Dowse offline screenshot OCR drawer and 1% to 800% zoom viewer" width="1720" height="1120" loading="lazy">
               </div>
-              <div class="ocr-toolbar">
-                <span class="ocr-readout" data-ocr-readout>Windows.Media.Ocr extracted 4 lines locally; click highlighted terms in the drawer to copy</span>
-                <button type="button" class="pill-toggle" data-ocr-toggle aria-pressed="true">Run OCR highlight pass</button>
-              </div>
+            </div>
+            <div class="ocr-toolbar">
+              <span class="ocr-readout" data-ocr-readout>Windows.Media.Ocr extracted 4 lines locally; click highlighted terms in the drawer to copy</span>
+              <button type="button" class="pill-toggle" data-ocr-toggle aria-pressed="true">Run OCR highlight pass</button>
             </div>
           </div>
         </div>
@@ -466,11 +471,12 @@
     </section>
 
     <section class="closing-cta">
+      <canvas class="closing-gl" data-webgl-closing aria-hidden="true"></canvas>
       <div class="wrap">
         <h2>Stop digging through folders</h2>
         <p>14.66 MiB, open source, and offline, with one local index shared across your keyboard overlay and AI tools.</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest">Download v1.3.0 (14.66 MiB)</a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.3.0 (14.66 MiB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">Read user guide</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>
