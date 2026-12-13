@@ -86,6 +86,7 @@ mod mft;
 mod ocr;
 mod ocr_queue;
 mod ocr_worker;
+mod pinyin;
 mod query;
 mod reconcile;
 mod roots;
@@ -114,6 +115,7 @@ pub use meta::{
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
 pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};
+pub use pinyin::pinyin_match_char_ranges;
 pub use reconcile::{ReconcileStats, reconcile, reconcile_orphans};
 pub use roots::{
     AddRootStats, RemoveRootStats, add_root, add_root_with_progress, index_root_incremental,
@@ -201,6 +203,11 @@ pub(crate) fn build_schema() -> (Schema, Fields) {
         .set_tokenizer("cjk_chars")
         .set_index_option(IndexRecordOption::WithFreqsAndPositions);
     let cjk_chars_indexed_only = TextOptions::default().set_indexing_options(cjk_chars_indexing);
+    let name_autocomplete_prefix_indexing = TextFieldIndexing::default()
+        .set_tokenizer("name_autocomplete_prefix")
+        .set_index_option(IndexRecordOption::WithFreqs);
+    let name_autocomplete_prefix_indexed_only =
+        TextOptions::default().set_indexing_options(name_autocomplete_prefix_indexing);
     let autocomplete_prefix_indexing = TextFieldIndexing::default()
         .set_tokenizer("autocomplete_prefix")
         .set_index_option(IndexRecordOption::WithFreqs);
@@ -219,7 +226,7 @@ pub(crate) fn build_schema() -> (Schema, Fields) {
         name_chars: builder.add_text_field("name_chars", cjk_chars_indexed_only.clone()),
         content_chars: builder.add_text_field("content_chars", cjk_chars_indexed_only),
         name_prefixes: builder
-            .add_text_field("name_prefixes", autocomplete_prefix_indexed_only.clone()),
+            .add_text_field("name_prefixes", name_autocomplete_prefix_indexed_only),
         content_prefixes: builder
             .add_text_field("content_prefixes", autocomplete_prefix_indexed_only),
     };
@@ -238,6 +245,10 @@ pub(crate) fn register_tokenizers(index: &tantivy::Index) {
     index.tokenizers().register(
         "autocomplete_prefix",
         tokenizer::AutocompletePrefixTokenizer,
+    );
+    index.tokenizers().register(
+        "name_autocomplete_prefix",
+        tokenizer::NameAutocompletePrefixTokenizer,
     );
 }
 

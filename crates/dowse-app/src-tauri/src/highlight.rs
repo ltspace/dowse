@@ -100,6 +100,7 @@ pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
         if term.is_empty() {
             continue;
         }
+        let before_len = ranges.len();
         let mut cursor = 0usize;
         while cursor < lower.len() {
             let Some(pos) = lower[cursor..].find(term.as_str()) else {
@@ -109,6 +110,10 @@ pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
             let end = start + term.len();
             ranges.push(start..end);
             cursor = end.max(start + 1);
+        }
+        // 字面优先：仅当纯 ASCII 字母查询词未命中字面字符时，回退检查文件名汉字拼音区间。
+        if ranges.len() == before_len && term.bytes().all(|b| b.is_ascii_alphabetic()) {
+            ranges.extend(dowse::pinyin_match_char_ranges(name, term));
         }
     }
 
@@ -212,5 +217,35 @@ mod tests {
 
         let body_only = highlight_name("dog_and_cat.png", "text:dog, content:cat");
         assert!(body_only.iter().all(|s| !s.highlighted));
+    }
+
+    #[test]
+    fn highlight_name_falls_back_to_pinyin_keeping_literal_priority() {
+        let name = "2026财务报销规范_终版.docx";
+
+        let initials = highlight_name(name, "bxgf");
+        let hl_initials: Vec<&str> = initials
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_initials, vec!["报销规范"]);
+
+        let full = highlight_name(name, "2026 baoxiao");
+        let hl_full: Vec<&str> = full
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_full, vec!["2026", "报销"]);
+
+        // 字面优先："docx" 命中扩展名字面字符，不误走拼音匹配。
+        let literal = highlight_name("单据说明.docx", "docx");
+        let hl_literal: Vec<&str> = literal
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_literal, vec!["docx"]);
     }
 }

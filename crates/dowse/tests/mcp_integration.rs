@@ -60,6 +60,15 @@ async fn stdio_handshake_lists_tools_and_search_returns_structured_hit() {
         .expect("initialize 应返回 serverInfo");
     assert_eq!(implementation.name, "dowse");
     assert_eq!(implementation.version, env!("CARGO_PKG_VERSION"));
+    let instructions = server_info
+        .as_ref()
+        .and_then(|info| info.instructions.as_deref())
+        .expect("initialize 应返回非空 instructions 引导 LLM 词法检索");
+    assert!(!instructions.trim().is_empty());
+    assert!(
+        instructions.contains("BM25") && instructions.contains("path_prefix"),
+        "instructions 应说明 BM25 词法特性与 path_prefix 用法: {instructions}"
+    );
 
     // tools/list：四个只读工具都应该在，且不应该有任何变更类工具。
     let tools = client
@@ -107,6 +116,11 @@ async fn stdio_handshake_lists_tools_and_search_returns_structured_hit() {
     assert_eq!(
         search_tool.input_schema["properties"]["offset"]["maximum"],
         10000
+    );
+    assert!(
+        search_tool.input_schema["properties"]["path_prefix"].is_object(),
+        "search 工具 input_schema 应暴露 path_prefix 参数: {:#?}",
+        search_tool.input_schema
     );
     let read_tool = tools
         .tools
@@ -205,6 +219,126 @@ async fn tools_call_index_status_on_missing_index_returns_tool_level_error_with_
     assert!(
         hint.contains("dowse index"),
         "hint 字段应带建库指引: {structured:#?}"
+    );
+
+    client.cancel().await.expect("关闭 MCP client 失败");
+}
+
+#[tokio::test]
+async fn stdio_search_path_prefix_isolates_sibling_dirs_and_paginates_accurately() {
+    let index_dir = tempfile::tempdir().expect("创建索引临时目录失败");
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-mcp-it-pfx-")
+        .tempdir()
+        .expect("创建被索引临时目录失败");
+
+    let docs = target_dir.path().join("docs");
+    let docs_sub = docs.join("sub");
+    let docs_cn = target_dir.path().join("docs中文");
+    let docs_archive = target_dir.path().join("docs_archive");
+    for d in [&docs_sub, &docs_cn, &docs_archive] {
+        std::fs::create_dir_all(d).expect("创建测试子目录失败");
+    }
+    std::fs::write(docs.join("first.md"), "报销规范 alpha_body_aaaaaaaa").unwrap();
+    std::fs::write(docs_sub.join("2026财务报销规范.md"), "beta_body").unwrap();
+    std::fs::write(docs_cn.join("leak_cn.md"), "报销规范 leak_cn").unwrap();
+    std::fs::write(docs_archive.join("leak_arch.md"), "报销规范 leak_arch").unwrap();
+
+    dowse::rebuild_index(index_dir.path(), target_dir.path()).expect("建索引失败");
+    let index_dir_arg = index_dir.path().to_string_lossy().into_owned();
+
+    let client = ()
+        .serve(
+            TokioChildProcess::new(Command::new(mcp_binary()).configure(|cmd| {
+                cmd.arg("mcp").env("DOWSE_INDEX_DIR", &index_dir_arg);
+            }))
+            .expect("构造子进程 transport 失败"),
+        )
+        .await
+        .expect("MCP initialize 握手失败");
+
+    let prefix_arg = docs.to_string_lossy().replace('\\', "/");
+
+    let page1 = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "报销规范",
+                    "path_prefix": prefix_arg,
+                    "limit": 1,
+                    "offset": 0,
+                    "sort": "size"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("第 1 页 search 调用失败");
+    assert_ne!(page1.is_error, Some(true));
+    let out1 = page1.structured_content.expect("应返回 structured_content");
+    assert_eq!(out1["total_hits"], 2, "docs 内只应匹配 2 篇: {out1:#?}");
+    assert_eq!(out1["total_docs"], 4);
+    assert_eq!(out1["hits"].as_array().unwrap().len(), 1);
+    assert!(
+        out1["hits"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("first.md")
+    );
+
+    let page2 = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "报销规范",
+                    "path_prefix": prefix_arg,
+                    "limit": 1,
+                    "offset": 1,
+                    "sort": "size"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("第 2 页 search 调用失败");
+    assert_ne!(page2.is_error, Some(true));
+    let out2 = page2.structured_content.expect("应返回 structured_content");
+    assert_eq!(out2["total_hits"], 2);
+    assert_eq!(out2["hits"].as_array().unwrap().len(), 1);
+    assert!(
+        out2["hits"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("2026财务报销规范.md")
+    );
+
+    // 通过 MCP 搜索拼音首字母 "bxgf" + path_prefix 同样精确召回中文文件名文档。
+    let py_res = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "2026 bxgf",
+                    "path_prefix": docs.to_string_lossy()
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("拼音 search 调用失败");
+    assert_ne!(py_res.is_error, Some(true));
+    let py_out = py_res.structured_content.unwrap();
+    assert_eq!(py_out["total_hits"], 1);
+    assert!(
+        py_out["hits"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("2026财务报销规范.md")
     );
 
     client.cancel().await.expect("关闭 MCP client 失败");
