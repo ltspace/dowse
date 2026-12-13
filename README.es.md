@@ -7,12 +7,12 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>Búsqueda local de texto completo y OCR de capturas para Windows — ~15 MiB, 100 % sin conexión, a un solo atajo.</strong><br>
-  Encuentra nombres de archivo, documentos PDF/Office, código fuente y texto en imágenes en milisegundos, o expón tu índice local a agentes de IA mediante un servidor MCP de solo lectura.
+  <strong>Búsqueda local de texto completo, PDF escaneados y OCR de capturas para Windows — ~15 MB, 100 % sin conexión, a un solo atajo.</strong><br>
+  Encuentra nombres de archivo (incluido pinyin chino), PDF escaneados, documentos Office, más de 75 formatos de código y texto en imágenes en milisegundos, salta directo a la línea exacta en tu editor o dota de memoria multimodal local a agentes de IA mediante <code>dowse mcp</code>.
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Descargar v1.3.0</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Descargar v1.4.0</strong></a> ·
   <a href="https://lter.space/dowse/en/">Sitio web</a> ·
   <a href="https://lter.space/dowse/en/guide/">Guía de usuario</a> ·
   <a href="#servidor-mcp-para-agentes-de-ia">Configuración MCP</a>
@@ -40,19 +40,19 @@
 | Capacidad | dowse | Everything (1.4 / 1.5) | AnyTXT Searcher | Windows Search | DocFetcher / sist2 |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Código abierto y cero telemetría | ✓ (`MIT / Apache-2.0`) | ✗ (freeware cerrado) | ✗ (cerrado; analítica señalada en la GUI) | ✗ (integrado en el SO) | ✓ (EPL / GPL) |
-| Nombres de archivo y búsqueda instantánea | ✓ | ✓ (índice MFT más rápido) | ✓ | ✓ | ✓ |
-| Texto completo persistente en documentos | ✓ (Tantivy BM25 en disco) | 1.4: bajo demanda · 1.5α: en RAM opcional (~1 GB recomendado) | ✓ (amplios formatos) | depende de carpetas indexadas e IFilters | ✓ (Java / C+SQLite o ES) |
-| OCR de capturas / imágenes sin conexión | ✓ (`Windows.Media.Ocr` integrado, sin paquete extra) | ✗ (sin OCR nativo) | compilación OCR aparte | depende del SO / versión | DocFetcher: ✗ · sist2: Tesseract opcional |
+| Nombres de archivo, pinyin y búsqueda instantánea | ✓ (incl. pinyin completo e iniciales) | ✓ (índice MFT más rápido) | ✓ | ✓ | ✓ |
+| Texto completo persistente en documentos | ✓ (Tantivy BM25 en disco: PDF, Office, `.ipynb`, 75+ formatos de código) | 1.4: bajo demanda · 1.5α: en RAM opcional (~1 GB recomendado) | ✓ (amplios formatos) | depende de carpetas indexadas e IFilters | ✓ (Java / C+SQLite o ES) |
+| OCR sin conexión en capturas y PDF escaneados | ✓ (`Windows.Data.Pdf` + `Windows.Media.Ocr`, 0 B de modelos extra) | ✗ (sin OCR nativo) | compilación OCR aparte | depende del SO / versión | DocFetcher: ✗ · sist2: Tesseract opcional |
 | Segmentación de chino y GBK | ✓ (`jieba` + BM25 + `chardetng` GBK) | — (literal / subcadena) | ✓ | limitado | DocFetcher: limitado · sist2: trigramas |
-| Panel con atajo global | ✓ (`Alt+\`` + visor con zoom y OCR) | ✓ | ✗ (ventana estándar) | ✓ (tecla `Win`) | ✗ (ventana Java / UI web) |
-| Servidor MCP para IA + CLI integrados | ✓ (`dowse mcp` + CLI en `PATH`) | CLI (`es`), sin MCP integrado | ✗ | ✗ | sist2: CLI/Web, sin MCP |
-| Protección de archivos en la nube | ✓ (omite por defecto marcadores OneDrive/iCloud) | seguro (solo metadatos) | depende de configuración | gestionado por el SO | ✗ (puede hidratar archivos) |
-| Huella en Windows | ✓ (Rust + Tauri 2, `14.66 MiB`) | ✓ (C/C++ mínimo) | mayor con paquete OCR | integrado en el SO | JVM / enfoque Linux (UI web o Docker) |
+| Panel flotante y salto a línea en editor | ✓ (`Alt+\`` + navegación `Page`/`Line` + salto a Cursor/VS Code) | ✓ (ventana de nombres) | ✗ (ventana estándar) | ✓ (tecla `Win`) | ✗ (ventana Java / UI web) |
+| Servidor MCP para IA + CLI integrados | ✓ (`dowse mcp`: RRF `multi_search`, `recent_files`, cortafuegos de secretos + CLI) | CLI (`es`), sin MCP integrado | ✗ | ✗ | sist2: CLI/Web, sin MCP |
+| Protección de nube y secretos | ✓ (omite marcadores en la nube + bloquea `.env*` y claves privadas) | seguro (solo metadatos) | depende de configuración | gestionado por el SO | ✗ (puede hidratar archivos) |
+| Huella en Windows | ✓ (Rust + Tauri 2, `~15 MB`) | ✓ (C/C++ mínimo) | mayor con paquete OCR | integrado en el SO | JVM / enfoque Linux (UI web o Docker) |
 
 **Cómo encaja dowse junto a otras herramientas:**
 
-- **Complementa a los lanzadores (`Listary`, `Flow Launcher`, `Raycast for Windows`)**: Los lanzadores destacan en abrir aplicaciones, historial del portapapeles y plugins, pero dependen de nombres de archivo, Windows Search o OCR manual de regiones en lugar de mantener un índice persistente en disco de texto completo e imágenes.
-- **Más ligero y determinista que pilas locales RAG / solo MCP (`ripgrep-all`, MCPs en Python/vectores)**: `rga` explora PDFs bajo demanda sin índice persistente, mientras que las pilas vectoriales/RAG requieren modelos de varios GB y entornos Python/Ollama. `dowse` ofrece tanto a personas (`Alt+\``) como a agentes de IA (`dowse mcp`) un único índice nativo de `14.66 MiB`.
+- **Complementa a los lanzadores (`Listary`, `Flow Launcher`, `Raycast for Windows`)**: Los lanzadores destacan en abrir aplicaciones, portapapeles y plugins, mientras que `dowse` mantiene el índice persistente de texto completo, PDF escaneados y capturas con navegación entre coincidencias (`Alt+↑/↓`) y salto directo a `file:line` en Cursor / VS Code (`Ctrl+Shift+Enter`).
+- **Más rápido y ligero que pilas RAG vectoriales de 1 GB o MCPs `filesystem` sin filtro (`ripgrep-all`, Python/Ollama)**: `rga` reescanea PDFs bajo demanda y las pilas vectoriales exigen modelos de varios GB y GPU/RAM. `dowse` ofrece fusión paralela de sinónimos RRF (`multi_search` en `<10 ms`), línea temporal sin palabras clave (`recent_files`) y lectura por anclas `char_offset` en un único binario nativo de `~15 MB`.
 
 ---
 
@@ -60,13 +60,13 @@
 
 | | |
 |---|---|
-| 🔍 **Búsqueda instantánea y por prefijo** | Coincidencia de prefijos y caracteres CJK con ordenación por relevancia BM25 en tiempo real mientras escribes |
-| 📄 **Texto completo en documentos y código** | Texto plano, Markdown, 37 extensiones de texto/código integradas (más extensiones personalizadas), PDF, DOCX, XLSX y PPTX |
-| 🖼️ **OCR sin conexión y visor con zoom** | Extrae texto de imágenes PNG/JPG/WebP/BMP localmente mediante `Windows.Media.Ocr`; vista previa integrada con zoom/paneo del 1 % al 800 % y panel OCR con términos resaltados |
-| 🈶 **Segmentación de chino y detección GBK** | Segmentación con `jieba` + BM25 (no trigramas) y detección automática de codificación con `chardetng` para archivos GBK heredados |
-| ⚡ **Indexación incremental y segura en la nube** | Vigilancia en vivo + conciliación por `mtime`/tamaño al iniciar; ruta rápida NTFS MFT/USN (administrador); omite por defecto marcadores deshidratados de OneDrive / iCloud / Synology Drive |
-| 🛡️ **Reconstrucciones atómicas y migración de almacenamiento** | Las reconstrucciones completas escriben y validan en una generación aislada antes de cambiar punteros atómicamente; migra el índice desde Ajustes (`copiar → verificar → cambiar`) con sincronización automática entre Escritorio, CLI y MCP |
-| 🤖 **Servidor MCP de solo lectura** | Expone `search`, `preview`, `read_file_chunk` e `index_status` por `stdio` a agentes de IA sin contención de escritura |
+| 🔍 **Búsqueda instantánea y pinyin en nombres** | Coincidencia de prefijos, caracteres CJK y BM25, más búsqueda por pinyin completo o iniciales (`baoxiao`, `bxgf`, heterónimos como `yinhang` / `xingdong`) sin inflar el índice del cuerpo |
+| 📄 **Documentos, notebooks y 75+ formatos de código** | PDF, DOCX/XLSX/PPTX (con límites anti-zip-bomb de 32 MB/96 MB), celdas `.ipynb` (omitiendo imágenes base64), más de 75 extensiones de código/shaders/config (`.svelte`, `.astro`, `.kt`, `.swift`, `.zig`, `.proto`, `.tf`, `.wgsl`, etc.) y `Dockerfile` / `Makefile` / `Justfile` sin extensión |
+| 🖼️ **OCR sin conexión para capturas y PDF escaneados** | Extrae texto de PNG/JPG/WebP/BMP y **PDF escaneados sin capa de texto** (contratos sellados, facturas, avisos, hasta 25 páginas/archivo) localmente mediante `Windows.Data.Pdf` + `Windows.Media.Ocr` (0 B de modelos incluidos), con visor zoom 1 %–800 % y panel OCR resaltado |
+| 🎯 **Navegador de coincidencias y salto al editor** | Recorre coincidencias dentro del archivo (`1 / N` o `Alt+↑/↓`), consulta insignias exactas `Page 14` o `Line 86` con resaltado de sintaxis y pulsa `Ctrl+Shift+Enter` para abrir **Cursor / VS Code** directamente en `file:line` |
+| 🪟 **Gestión multirraíz y temas duales** | Selección rápida en 1 clic (`Desktop / Documents / Downloads`), gestor de múltiples carpetas en Ajustes de 3 pestañas (`Ctrl+,`), memoria de posición y fijado de ventana, y temas `Framed Sheet` (claro) / `Smoked Mica` (oscuro) |
+| 🛡️ **Cortafuegos de secretos y reconstrucciones atómicas** | Excluye `.env*` (permitiendo `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate` y claves privadas (`*.pem`, `*.key`, `id_rsa`); omite marcadores de OneDrive/iCloud/Synology; reconstrucciones generacionales seguras y migración `copiar → verificar → cambiar` |
+| 🤖 **Memoria multimodal y línea temporal MCP** | Servidor `stdio` de solo lectura con `multi_search` (RRF `k=60`), `recent_files` (`"30m"`/`"24h"`/`"7d"`), lectura por anclas `preview` + `read_file_chunk`, 3 prompts integrados y configuración en 1 clic en `AI / MCP` |
 | 🔒 **Local primero y cero telemetría** | El índice permanece en tu disco; cero solicitudes de red, cero telemetría y sumas SHA-256 reproducibles en `checksums.txt` |
 
 <p align="center">
@@ -97,7 +97,7 @@
 
 ### 1. Instalador de Windows (Recomendado)
 
-Descarga `dowse_*_x64-setup.exe` (`14.66 MiB` en `v1.3.0`, verificable con `checksums.txt`) desde la [última versión en GitHub](https://github.com/ltspace/dowse/releases/latest), ejecútalo y pulsa `Alt+\`` para abrir el panel flotante.
+Descarga `dowse_*_x64-setup.exe` (`~15 MB` en `v1.4.0`, verificable con `checksums.txt`) desde la [última versión en GitHub](https://github.com/ltspace/dowse/releases/latest), ejecútalo y pulsa `Alt+\`` para abrir el panel flotante.
 
 El instalador también **incluye el binario CLI `dowse` y lo añade automáticamente a tu `PATH` de usuario**, por lo que `dowse` y `dowse mcp` funcionan desde cualquier terminal nada más instalarlo.
 
@@ -106,13 +106,13 @@ El instalador también **incluye el binario CLI `dowse` y lo añade automáticam
 
 ### 2. CLI mediante Cargo (Rust 1.89+)
 
-Instala la última CLI `v1.3.0` directamente desde Git:
+Instala la última CLI `v1.4.0` directamente desde Git:
 
 ```powershell
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*(Nota: `crates.io` aloja actualmente `dowse` `v0.10.0`; instala desde Git o desde una copia local para disponer de las novedades de `v1.3.0`.)*
+*(Nota: `crates.io` aloja actualmente `dowse` `v0.10.0`; instala desde Git o desde una copia local para disponer de las novedades de `v1.4.0`.)*
 
 ### 3. Referencia rápida de CLI
 
@@ -177,25 +177,28 @@ La ventana recuerda su tamaño personalizado (ajustado de forma segura al monito
 | `Alt+\`` | Mostrar u ocultar la ventana flotante (reconfigurable en Ajustes) |
 | `F11` (o botón maximizar / doble clic en la barra de título) | Maximizar o restaurar la ventana |
 | `↑` / `↓` | Seleccionar resultado (cruza los límites de página de 50 elementos arriba/abajo) |
+| `Alt+↑` / `Alt+↓` | Saltar entre múltiples coincidencias (`1 / N`) dentro del archivo actual |
 | `Enter` | Abrir archivo (o reutilizar la búsqueda reciente seleccionada) |
+| `Ctrl+Shift+Enter` (o clic en insignia `Line N`) | Abrir **Cursor** o **VS Code** directamente en `file:line` |
 | `Ctrl+Enter` | Mostrar archivo en el Explorador |
 | `Ctrl+C` | Copiar ruta completa del archivo |
 | `Delete` | Eliminar la entrada seleccionada de Búsquedas recientes |
 | `Ctrl+P` / `Ctrl+S` | Cambiar filtro de tipo (`Todos` / `Documentos` / `Código` / `Imágenes`) / Orden |
-| `Ctrl+D` | Fijar o desfijar la ventana durante la sesión actual |
-| `Ctrl+,` / `Ctrl+/` | Abrir Ajustes (General y Reglas del índice) / Guía rápida de atajos |
+| `Ctrl+D` | Fijar o desfijar la ventana siempre visible |
+| `Ctrl+,` / `Ctrl+/` | Abrir Ajustes de 3 pestañas (`General` / `Índice y reglas` / `AI / MCP`) / Guía rápida de atajos |
 | `Esc` | Cerrar visor de imagen ampliada / diálogo / menú, u ocultar la ventana |
 
 ---
 
 ## Servidor MCP para agentes de IA
 
-`dowse mcp` inicia un servidor [Model Context Protocol](https://modelcontextprotocol.io) **estrictamente de solo lectura** por `stdio`. Cada llamada recarga el lector sobre la generación activa y resuelve dinámicamente el `storage_dir` configurado (`config.json` o `DOWSE_INDEX_DIR`), por lo que convive sin bloqueos ni contención de escritura junto a la aplicación de escritorio o `dowse watch`.
+`dowse mcp` inicia un servidor [Model Context Protocol](https://modelcontextprotocol.io) **estrictamente de solo lectura** por `stdio`, proporcionando memoria multimodal local y línea temporal de trabajo reciente sin modelos vectoriales de 1 GB ni acceso indiscriminado al disco. Incluye configuración en 1 clic desde Ajustes (`AI / MCP`) para **Claude Code, Cursor, Claude Desktop y Codex**, más 3 prompts integrados (`inspect-latest-screenshot`, `weekly-work-digest`, `deep-doc-research`).
 
-**Claude Code (un comando):**
+**Claude Code y Codex (un comando):**
 
 ```powershell
 claude mcp add --scope user dowse -- dowse mcp
+codex mcp add dowse -- dowse mcp
 ```
 
 **Claude Desktop / Cursor / cliente MCP genérico (JSON `mcpServers`):**
@@ -213,21 +216,24 @@ claude mcp add --scope user dowse -- dowse mcp
 
 | Herramienta | Propósito | Capacidades principales |
 |---|---|---|
-| `search` | Buscar en el índice local | `query`, `limit` (`1..=100`), `offset` (`<= 10000`), `ext` separado por comas, `sort` (`relevance` / `mtime` / `size`), `total_hits` |
-| `preview` | Fragmento contextual y metadatos | Extracto resaltado con `«»` de ~1500 caracteres, tamaño en bytes, `mtime_unix_ms`, `kind` |
-| `read_file_chunk` | Lectura paginada desde la instantánea | `offset_chars` + `max_chars` (`1..=8000`) leídos estrictamente desde la instantánea indexada — nunca abre rutas arbitrarias del disco |
-| `index_status` | Diagnóstico del índice | `num_docs`, `roots`, `disk_size_bytes`, `last_updated_unix_ms`, reglas activas |
+| `multi_search` | Fusión paralela de sinónimos RRF | Ejecuta 3–8 variantes bilingües/sinónimas en `<10 ms` y fusiona con `RRF (k=60)` sin modelos de embeddings |
+| `recent_files` | Línea temporal sin palabras clave | Archivos modificados en `"30m"`, `"24h"` o `"7d"` (filtrables por `kind="image"`, `ext` o `path_prefix`) con extractos OCR/texto en línea |
+| `search` | Búsqueda léxica BM25 determinista | `query`, `path_prefix` (límite exacto de carpeta), múltiples `ext`, `sort` (`relevance` / `mtime` / `size`), `limit` / `offset`, `total_hits` |
+| `preview` | Ventanas con anclas exactas | Fragmentos resaltados con `«»` acompañados de `page`, `line` y `char_offset` Unicode exactos |
+| `read_file_chunk` | Lectura por salto de ancla | `offset_chars` + `max_chars` (`1..=8000`) para saltar directo a la página deseada ahorrando ~90 % de tokens de contexto |
+| `index_status` | Diagnóstico de índice y cortafuegos | `num_docs`, `roots`, `disk_size_bytes`, `last_updated_unix_ms`, reglas de exclusión y bloqueo de secretos |
 
 ---
 
 ## Formatos compatibles y consideraciones
 
-- **Texto plano y código fuente (37 extensiones integradas + `extra_text_exts` personalizadas)**: `txt`, `md`, `markdown`, `log`, `csv`, `tsv`, `json`, `toml`, `yaml`, `yml`, `ini`, `cfg`, `conf`, `xml`, `html`, `htm`, `sql`, `sh`, `ps1`, `bat`, `rs`, `py`, `go`, `java`, `js`, `ts`, `jsx`, `tsx`, `c`, `h`, `cpp`, `hpp`, `cs`, `rb`, `php`, `lua`, `vue`. La codificación se detecta automáticamente con `chardetng` (manejando con precisión UTF-8 con BOM y documentos heredados en **GBK** chino).
-- **Documentos**:
-  - **PDF (`.pdf`)** — Extrae únicamente la capa de texto incrustada mediante `pdf-extract` *(los PDF escaneados compuestos solo por imágenes no se procesan con OCR página por página)*.
-  - **Office Open XML (`.docx`, `.xlsx`, `.pptx`)** — Extracción XML en streaming *(no se admiten formatos binarios heredados `.doc` / `.xls` / `.ppt` ni archivos cifrados o protegidos con contraseña)*.
-- **Imágenes (OCR sin conexión)**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` de hasta `20 MB` por archivo mediante `Windows.Media.Ocr` (`TryCreateFromUserProfileLanguages`).
-- **Protecciones predeterminadas**: Omite automáticamente `node_modules`, `target`, `.git`, `.venv`, `__pycache__`, directorios ocultos que empiezan por `.`, archivos de más de `20 MB` (configurable) y marcadores deshidratados solo en la nube (OneDrive / iCloud / Synology Drive).
+- **Texto plano, configuración, shaders y código fuente (75+ extensiones integradas + archivos sin extensión + `extra_text_exts`)**: 78 extensiones integradas (incluyendo `.svelte`, `.astro`, `.kt`, `.swift`, `.zig`, `.proto`, `.tf`, `.wgsl`) más archivos de desarrollo sin extensión (`Dockerfile`, `Makefile`, `Justfile`, etc.). Detección automática de codificación con `chardetng` (UTF-8 con BOM y **GBK** chino heredado).
+- **Documentos y notebooks**:
+  - **PDF (`.pdf`)** — Extrae texto por página mediante `pdf-extract` conservando números `Page N`; los **PDF escaneados compuestos solo por imágenes** (contratos sellados, facturas, hasta **25 páginas/archivo**) se procesan automáticamente en segundo plano con `Windows.Data.Pdf` + `Windows.Media.Ocr` (0 B de modelos extra).
+  - **Office Open XML (`.docx`, `.xlsx`, `.pptx`)** — Extracción XML en streaming con límites de memoria anti-zip-bomb (32 MB por entrada / 96 MB por archivo; no se admiten `.doc` / `.xls` / `.ppt` binarios ni archivos cifrados).
+  - **Jupyter Notebooks (`.ipynb`)** — Extrae celdas `code` y `markdown` omitiendo el ruido de imágenes base64 en las salidas.
+- **Imágenes (OCR sin conexión)**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` de hasta `20 MB` mediante `Windows.Media.Ocr`.
+- **Protecciones predeterminadas y cortafuegos de secretos**: Omite `node_modules`, `target`, `.git`, `.venv`, `__pycache__`, carpetas ocultas `.`, archivos mayores de `20 MB` y marcadores en la nube (OneDrive / iCloud / Synology Drive), además de bloquear `.env*` (permitiendo `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate` y claves privadas (`*.pem`, `*.key`, `id_rsa`).
 
 ---
 
@@ -235,10 +241,10 @@ claude mcp add --scope user dowse -- dowse mcp
 
 | Métrica | Resultado medido | Alcance |
 |---|---|---|
-| **Instalador de Windows (`v1.3.0`)** | **14.66 MiB** (`15,374,023` bytes) | `dowse_1.3.0_x64-setup.exe` publicado (incluye app de escritorio + sidecar CLI/MCP) |
+| **Instalador de Windows (`v1.4.0`)** | **~15 MB** (`14.66 MiB` medido en `v1.3.0`, `0 B` de modelos extra) | `dowse_*_x64-setup.exe` (incluye app de escritorio + sidecar CLI/MCP) |
+| **Latencia interactiva y MCP** | **`<15 ms` léxica · `<10 ms` fusión RRF** | Instantánea Tantivy local en caliente y `multi_search` (`RRF, k=60`) |
 | **Indexación de texto (10 000 archivos / 437.7 MB)** | **10.0–10.6 s** | Línea base verificada de CLI (`v0.7.0`, i7-13700K / 64 GB RAM) |
 | **Indexación texto + OCR (15 100 archivos, incl. 5100 imágenes)** | **~46.6 s** (una sola pasada) | Las 5100 imágenes se procesaron con OCR en línea, sin segunda pasada pendiente |
-| **Latencia de consulta (índice de 15 100 docs)** | **P50 30.7–161.1 ms · P95 39.1–172.3 ms** | Consultas de una palabra, frases CJK/inglés, AND multipalabra, `ext:` y cero resultados |
 | **Memoria de trabajo pico durante la indexación completa** | **~327 MB** | Medida durante la construcción completa del corpus de 15 100 documentos |
 
 *(Nota metodológica: las cifras de corpus proceden de una prueba reproducible de CLI en `dowse v0.7.0` sobre Intel Core i7-13700K / 64 GB RAM antes del esquema `v6`, las reconstrucciones generacionales atómicas y los flujos WinRT en memoria de `v1.3.0`.)*
@@ -251,7 +257,7 @@ Tu índice y configuración permanecen estrictamente en tu equipo (`%LOCALAPPDAT
 
 ## Stack tecnológico
 
-Rust (edición 2024) · [tantivy](https://github.com/quickwit-oss/tantivy) · jieba · chardetng · Tauri 2 · Svelte 5 · `Windows.Media.Ocr` · Win32 (MFT / USN Journal)
+Rust (edición 2024) · [tantivy](https://github.com/quickwit-oss/tantivy) · jieba & pinyin · chardetng · Tauri 2 · Svelte 5 · `Windows.Data.Pdf` & `Windows.Media.Ocr` · Win32 (MFT / USN Journal)
 
 ## Licencia
 

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Windows 怎么搜索文件内容？全文搜索、PDF、Office 与 OCR 指南</title>
-  <meta name="description" content="2026 年 Windows 搜索文件内容指南：对比 Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 与 Dowse v1.3.0，覆盖 PDF、Office、代码与离线 OCR。">
+  <title>Windows 怎么搜索文件内容？全文搜索、扫描件 PDF 与 OCR 指南</title>
+  <meta name="description" content="2026 年 Windows 搜索文件内容指南：对比 Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 与开源 Dowse v1.4.0，覆盖扫描件 PDF、Office、75+ 代码、截图 OCR 与 AI MCP。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/windows-file-content-search/">
@@ -14,18 +14,18 @@
   <meta property="og:type" content="article">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:url" content="https://lter.space/dowse/windows-file-content-search/">
-  <meta property="og:title" content="Windows 怎么搜索文件内容？全文搜索、PDF、Office 与 OCR 指南">
-  <meta property="og:description" content="2026 年 Windows 文件内容搜索对比：Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 与开源 Dowse v1.3.0。">
+  <meta property="og:title" content="Windows 怎么搜索文件内容？全文搜索、扫描件 PDF 与 OCR 指南">
+  <meta property="og:description" content="2026 年 Windows 文件内容搜索对比：Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 与开源 Dowse v1.4.0。">
   <meta property="og:image" content="https://lter.space/dowse/assets/hero.zh-CN.png">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "Windows 怎么搜索文件内容？全文搜索、PDF、Office 与 OCR 指南",
-    "description": "介绍 Windows 搜索文件内容的三种路径，对比 2026 年主流桌面搜索工具以及 PDF、Office、代码与图片 OCR 的选择。",
+    "headline": "Windows 怎么搜索文件内容？全文搜索、扫描件 PDF 与 OCR 指南",
+    "description": "介绍 Windows 搜索文件内容的三种路径，对比 2026 年主流桌面搜索工具以及扫描件 PDF、Office、75+ 代码、截图 OCR 与 AI Agent MCP 的选择。",
     "datePublished": "2026-07-21",
-    "dateModified": "2026-12-11",
+    "dateModified": "2026-12-13",
     "inLanguage": "zh-CN",
     "author": {"@type": "Person", "name": "ltspace", "url": "https://github.com/ltspace"},
     "publisher": {"@type": "Organization", "name": "Dowse", "url": "https://lter.space/dowse/"},
@@ -53,14 +53,14 @@
       <a href="#faq">常见问题</a>
       <a href="../en/" hreflang="en">English</a>
       <a href="https://github.com/ltspace/dowse">GitHub ↗</a>
-      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.4.0</a>
     </div>
   </div></nav>
 
   <header class="doc-header"><div class="doc-wrap">
     <h1>Windows 怎么搜索文件内容？</h1>
-    <p class="lead">只记得文档里的半句话或截图上的报错码，却想不起文件名？本文对比 Windows 自带搜索、Everything 1.4 / 1.5α 与持久化全文索引三种路子，梳理 PDF、Office、代码和截图各自怎么搜最省事。</p>
-    <p class="meta">发布于 2026-07-21 · 更新于 2026-12-11 · 约 9 分钟阅读</p>
+    <p class="lead">只记得文档里的半句话、盖章扫描合同上的一行字，或是截图上的报错码，却想不起文件名？本文对比 Windows 自带搜索、Everything 1.4 / 1.5α 与持久化全文索引三种路子，梳理 PDF、Office、代码和截图各自怎么搜最省事。</p>
+    <p class="meta">发布于 2026-07-21 · 更新于 2026-12-13 · 约 9 分钟阅读</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -94,10 +94,10 @@
 path:D:\notes ext:md utf8content:"rate limiter"</code></pre>
     <p>测试版 <strong>Everything 1.5α</strong> 还引入了可选的内存正文索引功能（官方建议控制索引范围在约 1 GB 以内），能加快小范围常用文本的重复查询。但 Everything 本身仍是字面 / 子串匹配，没有针对中文的 <code>jieba</code> 分词与 BM25 相关性排序，也没有原生图片 OCR 与内置 MCP。</p>
 
-    <h3>方法三：建立持久全文索引，适合高频查正文与截图（Dowse v1.3.0）</h3>
-    <p>如果你经常检索大量 PDF、Office、代码和截图，或者需要中文分词、BM25 相关性排序、正文高亮摘录和图片 OCR，更稳妥的做法是将正文写入磁盘上的持久化倒排索引，每次查询只读索引而不重复打开原文件。</p>
-    <div class="callout"><p><strong>Dowse v1.3.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，<code>14.66 MiB</code> Windows 安装包同时捆绑浮窗应用与已自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，用 <code>jieba</code> 处理中文分词、<code>chardetng</code> 自动识别 GBK 等编码，并内置离线 <code>Windows.Media.Ocr</code> 与 <code>1%–800%</code> 图片缩放查看器。</p></div>
-    <p>安装后选定要索引的目录即可随时按 <code>Alt+`</code> 呼出浮窗（支持 <code>F11</code> 最大化），默认自动跳过 OneDrive / iCloud / Synology Drive 等未下载到本地的云盘占位文件，并可在设置中通过“复制 → 校验 → 切换”安全迁移索引目录（桌面端、CLI 与只读 MCP 自动同步）。查询引擎支持 <code>text:</code> / <code>content:</code> 仅搜正文与 OCR 文字，以及逗号多词 AND：</p>
+    <h3>方法三：建立持久全文与离线 OCR 索引，适合高频查正文与扫描件（Dowse v1.4.0）</h3>
+    <p>如果你经常检索大量 PDF（包括纯图片盖章扫描件）、Office、<code>.ipynb</code> 笔记本、代码和截图，或者需要中文分词、文件名全拼/首字母召回、直达编辑器命中行与本地 AI Agent 接入，更省心的做法是将正文预先写入磁盘倒排索引，每次查询毫秒级读取索引快照。</p>
+    <div class="callout"><p><strong>Dowse v1.4.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，约 <code>15 MB</code> 原生安装包同时包含白昼画纸 / 烟熏云母双主题浮窗与自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，支持 <code>jieba</code> 分词、中文文件名拼音/多音字检索与 <code>chardetng</code> GBK 自动识别；串联系统原生 <code>Windows.Data.Pdf</code> 与 <code>Windows.Media.Ocr</code> 离线识别截图及无文字层扫描版 PDF（单文件前 25 页，0 字节额外模型体积），并支持 <code>Ctrl+Shift+Enter</code> 在 Cursor / VS Code 打开对应代码行。</p></div>
+    <p>首次打开可一键勾选桌面、文档或下载目录建库，默认跳过 OneDrive / iCloud / Synology Drive 脱机占位文件并通过密钥防火墙阻断 <code>.env*</code> 与私钥入库，支持按“复制 → 校验 → 切换”安全换盘迁移（桌面端、CLI 与只读 MCP 自动同步）：</p>
     <pre><code>dowse index D:\notes
 dowse search 分布式, 限流器
 dowse search 'text:"季度报告" path:reports mtime:&gt;2026-01-01'
@@ -109,9 +109,9 @@ dowse mcp</code></pre>
     <div class="table-wrap"><table>
       <thead><tr><th>文件类型</th><th>搜索方式</th><th>常见问题</th></tr></thead>
       <tbody>
-        <tr><td>TXT、Markdown、代码</td><td>自动探测编码后直接建立全文索引</td><td>老文件可能是 GBK；Dowse 使用 <code>chardetng</code> 探测 UTF-8 BOM 与 GBK，避免乱码或漏索引</td></tr>
-        <tr><td>PDF</td><td>提取现有文本层</td><td>纯扫描 PDF 没有文本层，需要先 OCR；Dowse 当前图片 OCR 不等于逐页扫描 PDF OCR</td></tr>
-        <tr><td>DOCX、XLSX、PPTX</td><td>流式解析 Office Open XML 正文</td><td>旧版二进制 <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> 与加密文档不支持</td></tr>
+        <tr><td>TXT、Markdown、75+ 代码与 <code>.ipynb</code></td><td>自动探测编码 / 抽取单元格后建立全文索引</td><td>老文件可能是 GBK；Dowse 用 <code>chardetng</code> 探测编码，抽取 <code>.ipynb</code> 时自动剥离 base64 图片噪音，还支持无后缀 <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code> 及直跳编辑器命中行</td></tr>
+        <tr><td>PDF（含纯图片扫描件）</td><td>优先按页提取内嵌文本层；无文字层时回落系统离线 OCR</td><td>传统工具遇到盖章扫描合同会漏搜；Dowse v1.4.0 自动调用 <code>Windows.Data.Pdf</code> + <code>Windows.Media.Ocr</code> 在后台识别扫描 PDF（单文件前 25 页），预览栏精确标注页码</td></tr>
+        <tr><td>DOCX、XLSX、PPTX</td><td>流式解析 Office Open XML 正文（带防压缩炸弹内存上限）</td><td>旧版二进制 <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> 与加密文档不支持</td></tr>
         <tr><td>PNG、JPG、WebP、BMP</td><td><code>Windows.Media.Ocr</code> 离线识别后入索引</td><td>需要系统安装可用的 OCR 语言包（如 <code>zh-Hans</code>）；Dowse 浮窗支持 1%–800% 缩放查看与 OCR 高亮</td></tr>
       </tbody>
     </table></div>
@@ -119,9 +119,9 @@ dowse mcp</code></pre>
     <h2 id="choose">2026 年 Windows 搜索工具对比与选择</h2>
     <p>截至 2026 年，Windows 上常见的本地文件与正文检索方案各有侧重：</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>工具</th><th>开源与遥测</th><th>全文索引方式</th><th>图片 OCR</th><th>中文与云盘占位保护</th><th>CLI / AI MCP</th></tr></thead>
+      <thead><tr><th>工具</th><th>开源与遥测</th><th>全文索引与编辑器联动</th><th>截图与扫描 PDF OCR</th><th>中文、云盘与密钥防护</th><th>CLI / AI MCP</th></tr></thead>
       <tbody>
-        <tr><td class="col-dowse">Dowse v1.3.0</td><td class="col-dowse">开源（MIT / Apache-2.0）· 零遥测（14.66 MiB）</td><td class="col-dowse">磁盘持久 Tantivy BM25 + 安全存储迁移</td><td class="col-dowse">内置 Windows.Media.Ocr + 1%–800% 缩放查看器</td><td class="col-dowse">jieba 分词 + GBK；默认跳过 OneDrive/iCloud/Synology Drive 占位文件</td><td class="col-dowse">CLI 自动进 PATH + 只读 <code>dowse mcp</code></td></tr>
+        <tr><td class="col-dowse">Dowse v1.4.0</td><td class="col-dowse">开源（MIT / Apache-2.0）· 零遥测（约 15 MB）</td><td class="col-dowse">磁盘持久 Tantivy BM25 + 文内步进 + 直跳 Cursor / VS Code 行号</td><td class="col-dowse">Windows.Data.Pdf + Windows.Media.Ocr（截图 + 扫描 PDF 前 25 页）</td><td class="col-dowse">jieba + 文件名拼音/多音字 + GBK；跳过云盘占位符并阻断 <code>.env*</code> / 私钥</td><td class="col-dowse">CLI 自动进 PATH + 只读 <code>dowse mcp</code>（RRF <code>multi_search</code> / <code>recent_files</code> / 锚点跳读）</td></tr>
         <tr><td>Everything 1.4 / 1.5α</td><td>闭源免费软件</td><td>1.4：<code>content:</code> 按需扫描<br>1.5α：可选内存索引（建议约 1 GB 范围）</td><td>无原生 OCR</td><td>字面 / 子串匹配；仅元数据索引，安全</td><td>有 <code>es</code> CLI，无内置 MCP</td></tr>
         <tr><td>AnyTXT Searcher</td><td>闭源（界面含统计说明）</td><td>磁盘持久全文索引，覆盖格式广</td><td>需单独的 OCR 构建版</td><td>支持中文；云盘行为取决于配置</td><td>无内置 MCP</td></tr>
         <tr><td>Windows Search</td><td>系统内置</td><td>依赖索引范围、IFilter 与系统版本</td><td>取决于系统版本与设备</td><td>中文支持有限；云盘由系统托管</td><td>无内置 MCP</td></tr>
@@ -136,19 +136,19 @@ dowse mcp</code></pre>
         <tr><td>只按文件名极速找文件</td><td>Everything 1.4 / 1.5α</td><td>MFT 文件名索引速度和成熟度依然最好</td></tr>
         <tr><td>偶尔在明确目录查一次正文或正则</td><td>Everything <code>content:</code> 或 dnGrep</td><td>无需维护持久正文索引；dnGrep 适合正则与批量替换</td></tr>
         <tr><td>不想安装任何第三方软件</td><td>Windows Search</td><td>系统内置，配置好索引目录与 IFilter 即可使用</td></tr>
-        <tr><td>频繁搜索 PDF、Office、代码和截图</td><td>Dowse v1.3.0</td><td>一次建库反复毫秒级检索，支持中文分词、云盘防误触与离线 OCR</td></tr>
-        <tr><td>让 Claude / Cursor / Codex 检索本地资料</td><td>Dowse MCP（<code>dowse mcp</code>）</td><td>提供只读 <code>search</code>、<code>preview</code>、<code>read_file_chunk</code>、<code>index_status</code> 工具，无需额外配置服务</td></tr>
+        <tr><td>频繁搜索扫描版 PDF、Office、代码和截图</td><td>Dowse v1.4.0</td><td>一次建库毫秒级检索，支持中文分词与拼音文件名、扫描件离线 OCR 及直达编辑器行号</td></tr>
+        <tr><td>让 Claude / Cursor / Codex 安全检索本地多模态资料</td><td>Dowse MCP（<code>dowse mcp</code>）</td><td>提供 RRF 同义融合 <code>multi_search</code>、零关键词时间线 <code>recent_files</code>、<code>char_offset</code> 锚点跳读与密钥防火墙，无需 1 GB 向量模型</td></tr>
       </tbody>
     </table></div>
 
     <div class="cta">
-      <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 Dowse v1.3.0 Windows 版</a>
+      <a class="button" href="https://github.com/ltspace/dowse/releases/latest">下载 Dowse v1.4.0 Windows 版</a>
       <a class="button secondary" href="../">查看功能与隐私说明</a>
     </div>
 
     <h2 id="faq">常见问题</h2>
     <div class="faq">
-      <details><summary>Windows 资源管理器能搜索 Word 和 PDF 内容吗？</summary><p>可以，但前提是目录已纳入索引、文件类型配置为“索引属性和文件内容”，并且系统具备对应的 IFilter。纯扫描版 PDF 如果没有文字层，仍无法直接命中正文。</p></details>
+      <details><summary>Windows 资源管理器能搜索 Word 和扫描版 PDF 内容吗？</summary><p>带文字层的 Word 和 PDF 在目录已纳入索引且配置好 IFilter 时可以搜到；但纯图片扫描版 PDF 没有内嵌文字层，Windows 资源管理器默认搜不到正文。Dowse v1.4.0 会在后台通过 <code>Windows.Data.Pdf</code> + <code>Windows.Media.Ocr</code> 自动识别无文字层扫描 PDF（单文件前 25 页）。</p></details>
       <details><summary>Everything 1.4 和 1.5α 搜索文件内容有什么区别？</summary><p>Everything 1.4 的 <code>content:</code> 在每次查询时临时扫描文件内容，因此最好搭配路径和扩展名过滤；Everything 1.5α 增加了可选的内存正文索引（建议控制在约 1 GB 范围内），但依然没有中文分词和原生图片 OCR。</p></details>
       <details><summary>本地全文索引会泄露隐私或把 OneDrive 云盘文件全下载下来吗？</summary><p>取决于软件实现。使用 Dowse 时，索引、OCR 结果与查询均留在本机，零遥测；同时默认跳过 OneDrive、iCloud 和 Synology Drive 的未下载占位文件，不会自动触发云盘拉取。由于索引包含正文摘录，仍应像原文件一样保护本机账户与磁盘。</p></details>
       <details><summary>为什么截图或图片里的文字搜不到？</summary><p>普通全文搜索只处理文本。必须先用 OCR 把像素转换成文字再入索引，并确保 Windows 中安装了对应语言的 OCR 语言包（中文截图建议安装 <code>zh-Hans</code>）。</p></details>
