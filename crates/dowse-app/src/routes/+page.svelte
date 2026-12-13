@@ -13,6 +13,7 @@
 		IndexingSnapshot,
 		IndexingStage,
 		IndexProgress,
+		PreviewWindow,
 		RecommendedDir,
 		SearchHit,
 		SortOption,
@@ -77,6 +78,9 @@
 	let recommendedDirs = $state<RecommendedDir[]>([]);
 	let searchRevision = $state(0);
 	let previewSegments = $state<TextSegment[] | null>(null);
+	let previewWindows = $state<PreviewWindow[]>([]);
+	let activePreviewWindowIdx = $state(0);
+	let lineEditor = $state<string | null>(null);
 	let previewLoading = $state(false);
 	let rebuildState = $state<'idle' | 'rebuilding' | 'error'>('idle');
 	let rebuildError = $state('');
@@ -188,6 +192,9 @@
 	const SPLIT_RATIO_KEY = 'dowse:results-preview-split';
 
 	let selectedHit = $derived(hits[selectedIndex] ?? null);
+	let currentPreviewWindow = $derived(
+		previewWindows[activePreviewWindowIdx] ?? previewWindows[0] ?? null
+	);
 	let totalPages = $derived(pageCount(totalHits));
 
 	// 文本阶段（'text'）无论触发源（浮窗按钮/托盘"重建索引"/托盘"更改索引
@@ -372,13 +379,21 @@
 
 	// 选中行变了就换一份更长的预览上下文；轻微防抖避免按住方向键连续刷。
 	let previewToken = 0;
+	let lastPreviewPath = '';
 	$effect(() => {
 		const hit = selectedHit;
 		const q = query;
 		if (!hit) {
+			lastPreviewPath = '';
 			previewSegments = null;
+			previewWindows = [];
+			activePreviewWindowIdx = 0;
 			previewLoading = false;
 			return;
+		}
+		if (hit.path !== lastPreviewPath) {
+			lastPreviewPath = hit.path;
+			activePreviewWindowIdx = 0;
 		}
 		previewLoading = true;
 		const token = ++previewToken;
@@ -387,9 +402,19 @@
 				const result = await api.preview(hit.path, q);
 				if (token !== previewToken) return;
 				previewSegments = result?.segments ?? null;
+				const nextWindows =
+					result?.windows && result.windows.length > 0
+						? result.windows
+						: result?.segments
+							? [{ segments: result.segments, line: null, page: null }]
+							: [];
+				previewWindows = nextWindows;
+				activePreviewWindowIdx = 0;
 			} catch (err) {
 				if (token !== previewToken) return;
 				previewSegments = null;
+				previewWindows = [];
+				activePreviewWindowIdx = 0;
 				console.error('preview failed', err);
 			} finally {
 				if (token === previewToken) previewLoading = false;
@@ -538,6 +563,25 @@
 			void toggleMaximized();
 			return;
 		}
+		if (
+			e.target !== inputEl &&
+			!shortcutOverlayOpen &&
+			!settingsPanelOpen &&
+			!typeMenuOpen &&
+			!sortMenuOpen
+		) {
+			if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+				e.preventDefault();
+				stepPreviewWindow(e.key === 'ArrowDown' ? 1 : -1);
+				return;
+			}
+			if (e.ctrlKey && e.shiftKey && e.key === 'Enter' && selectedHit) {
+				e.preventDefault();
+				flashShortcutKey('open');
+				openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+				return;
+			}
+		}
 		if (!e.ctrlKey || (e.key !== ',' && e.code !== 'Comma')) return;
 		e.preventDefault();
 		openSettingsPanel();
@@ -597,6 +641,19 @@
 		if (!selectedHit) return;
 		recordSearchHistory();
 		api.openFile(selectedHit.path).catch((err) => showToast(t.toastOpenFailed(String(err))));
+	}
+
+	function openAtLine(path: string, line: number | null) {
+		recordSearchHistory();
+		api
+			.openFileAtLine(path, line)
+			.catch((err) => showToast(t.toastOpenFailed(String(err))));
+	}
+
+	function stepPreviewWindow(delta: 1 | -1) {
+		if (previewWindows.length <= 1) return;
+		activePreviewWindowIdx =
+			(activePreviewWindowIdx + delta + previewWindows.length) % previewWindows.length;
 	}
 
 	function revealSelected() {
@@ -787,6 +844,11 @@
 			api.hideWindow().catch((err) => console.error('hideWindow failed', err));
 			return;
 		}
+		if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+			e.preventDefault();
+			stepPreviewWindow(e.key === 'ArrowDown' ? 1 : -1);
+			return;
+		}
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			if (hits.length > 0 && selectedIndex === hits.length - 1 && pageIndex + 1 < totalPages) {
@@ -807,7 +869,12 @@
 		}
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			if (e.ctrlKey) {
+			if (e.ctrlKey && e.shiftKey) {
+				flashShortcutKey('open');
+				if (selectedHit) {
+					openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+				}
+			} else if (e.ctrlKey) {
 				flashShortcutKey('reveal');
 				revealSelected();
 			} else {
@@ -1007,6 +1074,12 @@
 			.getRecommendedDirs()
 			.then((dirs) => {
 				if (Array.isArray(dirs)) recommendedDirs = dirs;
+			})
+			.catch(() => {});
+		api
+			.detectLineEditor()
+			.then((name) => {
+				lineEditor = name ?? null;
 			})
 			.catch(() => {});
 		api
@@ -1287,7 +1360,16 @@
 				onkeydown={handleDividerKeydown}
 			/>
 			<div class="preview-col">
-				<PreviewPane hit={selectedHit} segments={previewSegments} loading={previewLoading} />
+				<PreviewPane
+					hit={selectedHit}
+					segments={previewSegments}
+					windows={previewWindows}
+					activeWindowIdx={activePreviewWindowIdx}
+					{lineEditor}
+					loading={previewLoading}
+					onselectwindow={(idx) => (activePreviewWindowIdx = idx)}
+					onopenatline={(path, line) => openAtLine(path, line)}
+				/>
 			</div>
 		{/if}
 	</div>

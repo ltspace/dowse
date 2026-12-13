@@ -23,8 +23,16 @@ export interface SearchPage {
 	total: number;
 }
 
+export interface PreviewWindow {
+	segments: TextSegment[];
+	line: number | null;
+	page: number | null;
+}
+
 export interface PreviewResult {
 	segments: TextSegment[];
+	windows?: PreviewWindow[];
+	match_count?: number;
 }
 
 export interface IndexStats {

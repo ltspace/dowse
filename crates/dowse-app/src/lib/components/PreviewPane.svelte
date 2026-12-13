@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { fade } from 'svelte/transition';
 	import { convertFileSrc } from '@tauri-apps/api/core';
-	import type { SearchHit, TextSegment } from '../types';
-	import { kindOf } from '../fileKind';
+	import type { PreviewWindow, SearchHit, TextSegment } from '../types';
+	import { colorizeCodeSegments } from '../codeHighlight';
+	import { extOf, kindOf } from '../fileKind';
 	import { middleEllipsis } from '../pathTruncate';
 	import ImageViewer from './ImageViewer.svelte';
 	import FileIcon from './FileIcon.svelte';
@@ -12,19 +13,63 @@
 	let {
 		hit,
 		segments,
-		loading
+		windows = [],
+		activeWindowIdx = 0,
+		lineEditor = null,
+		loading,
+		onselectwindow,
+		onopenatline
 	}: {
 		hit: SearchHit | null;
 		segments: TextSegment[] | null;
+		windows?: PreviewWindow[];
+		activeWindowIdx?: number;
+		lineEditor?: string | null;
 		loading: boolean;
+		onselectwindow?: (index: number) => void;
+		onopenatline?: (path: string, line: number) => void;
 	} = $props();
 
 	let isCode = $derived(hit !== null && kindOf(hit.path) === 'code');
 	let isImage = $derived(hit !== null && kindOf(hit.path) === 'image');
+	let fileExt = $derived(hit ? extOf(hit.path) : '');
+
+	let clampedIdx = $derived(
+		windows.length > 0 ? Math.min(Math.max(0, activeWindowIdx), windows.length - 1) : 0
+	);
+	let currentWindow = $derived(windows.length > 0 ? (windows[clampedIdx] ?? null) : null);
+	let activeSegments = $derived(currentWindow ? currentWindow.segments : segments);
+	let renderedSegments = $derived(
+		isCode && activeSegments ? colorizeCodeSegments(activeSegments, fileExt) : activeSegments
+	);
+
+	let activePage = $derived(currentWindow?.page ?? null);
+	let activeLine = $derived(currentWindow?.line ?? null);
+	let windowCount = $derived(windows.length);
+	let showToolbar = $derived(
+		!isImage && !loading && (activePage !== null || activeLine !== null || windowCount > 1)
+	);
 
 	let imageSrc = $derived(hit && isImage ? convertFileSrc(hit.path) : null);
 	let viewer = $state<{ src: string; name: string } | null>(null);
 	let failedSrc = $state<string | null>(null);
+	let bodyEl = $state<HTMLDivElement | undefined>();
+
+	$effect(() => {
+		void hit?.path;
+		void clampedIdx;
+		if (bodyEl) bodyEl.scrollTop = 0;
+	});
+
+	function stepPrev() {
+		if (windowCount <= 1) return;
+		onselectwindow?.((clampedIdx - 1 + windowCount) % windowCount);
+	}
+
+	function stepNext() {
+		if (windowCount <= 1) return;
+		onselectwindow?.((clampedIdx + 1) % windowCount);
+	}
 </script>
 
 <div class="preview">
@@ -35,8 +80,65 @@
 			<FileIcon path={hit.path} />
 			<span class="name"><Segments segments={hit.name_segments} /></span>
 		</div>
-		<div class="path">{middleEllipsis(hit.display_path)}</div>
-		<div class="body" class:image-body={isImage}>
+		<div class="meta-block">
+			<div class="path">{middleEllipsis(hit.display_path)}</div>
+			{#if showToolbar}
+				<div class="preview-toolbar">
+					{#if activePage !== null}
+						<span class="loc-badge">{t.previewPageBadge(activePage)}</span>
+					{:else if activeLine !== null}
+						{#if lineEditor}
+							<button
+								type="button"
+								class="loc-badge loc-jump"
+								title={t.previewOpenAtLineHint(lineEditor, activeLine)}
+								onmousedown={(e) => e.preventDefault()}
+								onclick={() => hit && onopenatline?.(hit.path, activeLine)}
+							>
+								{t.previewLineJumpBadge(activeLine, lineEditor)}
+							</button>
+						{:else}
+							<span class="loc-badge">{t.previewLineBadge(activeLine)}</span>
+						{/if}
+					{/if}
+
+					{#if windowCount > 1}
+						<div
+							class="match-stepper"
+							role="group"
+							aria-label={t.previewMatchNavLabel(clampedIdx + 1, windowCount)}
+						>
+							<button
+								type="button"
+								class="step-btn"
+								aria-label={t.previewPrevMatch}
+								title={t.previewPrevMatchHint}
+								onmousedown={(e) => e.preventDefault()}
+								onclick={stepPrev}
+							>
+								<svg viewBox="0 0 12 12" aria-hidden="true">
+									<path d="M7.5 2.5 4 6l3.5 3.5" />
+								</svg>
+							</button>
+							<span class="step-count" aria-live="polite">{clampedIdx + 1} / {windowCount}</span>
+							<button
+								type="button"
+								class="step-btn"
+								aria-label={t.previewNextMatch}
+								title={t.previewNextMatchHint}
+								onmousedown={(e) => e.preventDefault()}
+								onclick={stepNext}
+							>
+								<svg viewBox="0 0 12 12" aria-hidden="true">
+									<path d="M4.5 2.5 8 6l-3.5 3.5" />
+								</svg>
+							</button>
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+		<div class="body" class:image-body={isImage} bind:this={bodyEl}>
 			{#if isImage}
 				{#if imageSrc}
 					<button
@@ -71,8 +173,8 @@
 					<div class="ocr-text-wrap">
 						{#if loading}
 							<p class="hint">{t.ocrLoading}</p>
-						{:else if segments && segments.length > 0}
-							<p class="context ocr-text"><Segments {segments} /></p>
+						{:else if activeSegments && activeSegments.length > 0}
+							<p class="context ocr-text"><Segments segments={activeSegments} /></p>
 						{:else}
 							<p class="hint">{t.ocrEmpty}</p>
 						{/if}
@@ -85,10 +187,10 @@
 					<span class="sk-line w92"></span>
 					<span class="sk-line w54"></span>
 				</div>
-			{:else if segments && segments.length > 0}
-				{#key hit.path}
-					<p class="context" class:mono={isCode} in:fade={{ duration: 85 }}>
-						<Segments {segments} />
+			{:else if renderedSegments && renderedSegments.length > 0}
+				{#key `${hit.path}:${clampedIdx}`}
+					<p class="context" class:mono={isCode} in:fade={{ duration: 75 }}>
+						<Segments segments={renderedSegments} />
 					</p>
 				{/key}
 			{:else}
@@ -127,6 +229,15 @@
 		text-overflow: ellipsis;
 	}
 
+	.meta-block {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+		padding-bottom: 9px;
+		border-bottom: 1px solid var(--divider);
+		flex-shrink: 0;
+	}
+
 	.path {
 		font-family: var(--font-mono);
 		font-size: 11px;
@@ -134,8 +245,123 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		padding-bottom: 9px;
-		border-bottom: 1px solid var(--divider);
+	}
+
+	.preview-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		min-height: 22px;
+	}
+
+	.loc-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 22px;
+		padding: 0 8px;
+		font-family: var(--font-ui);
+		font-size: 11px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		color: var(--fg-secondary);
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		border-radius: var(--radius-chip);
+		white-space: nowrap;
+	}
+
+	.loc-jump {
+		cursor: pointer;
+		color: var(--fg-primary);
+		background: var(--shortcut-chip-bg);
+		border-color: var(--kbd-border);
+		box-shadow: var(--kbd-shadow);
+		transition:
+			color 110ms ease-out,
+			border-color 110ms ease-out,
+			background 110ms ease-out,
+			transform 85ms var(--ease-spring),
+			box-shadow 85ms var(--ease-spring);
+	}
+
+	.loc-jump:hover {
+		color: var(--accent-strong);
+		border-color: var(--accent-border);
+	}
+
+	.loc-jump:active {
+		transform: translateY(1px);
+		box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.1);
+	}
+
+	.loc-jump:focus-visible {
+		outline: 1px solid var(--accent-border);
+		outline-offset: 1px;
+	}
+
+	.match-stepper {
+		margin-left: auto;
+		display: inline-flex;
+		align-items: center;
+		height: 22px;
+		padding: 0 2px;
+		background: var(--shortcut-chip-bg);
+		border: 1px solid var(--kbd-border);
+		border-radius: var(--radius-chip);
+		box-shadow: var(--kbd-shadow);
+		flex-shrink: 0;
+	}
+
+	.step-btn {
+		display: grid;
+		place-items: center;
+		width: 19px;
+		height: 18px;
+		padding: 0;
+		border: 0;
+		border-radius: 3px;
+		background: transparent;
+		color: var(--fg-secondary);
+		cursor: pointer;
+		transition:
+			background 90ms ease-out,
+			color 90ms ease-out;
+	}
+
+	.step-btn:hover {
+		background: var(--row-hover);
+		color: var(--fg-primary);
+	}
+
+	.step-btn:active {
+		color: var(--accent-strong);
+	}
+
+	.step-btn:focus-visible {
+		outline: 1px solid var(--accent-border);
+		outline-offset: -1px;
+	}
+
+	.step-btn svg {
+		width: 11px;
+		height: 11px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.5;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.step-count {
+		min-width: 38px;
+		padding: 0 4px;
+		text-align: center;
+		font-size: 10.5px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		color: var(--fg-secondary);
 	}
 
 	.body {
@@ -157,6 +383,7 @@
 		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.82;
+		color: color-mix(in srgb, var(--fg-primary) 88%, var(--fg-secondary));
 	}
 
 	.skeleton {

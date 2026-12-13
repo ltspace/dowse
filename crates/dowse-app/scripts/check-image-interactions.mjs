@@ -99,6 +99,24 @@ await withBrowser(async (client, baseUrl) => {
     await assert(hideCount+'===2 && !document.querySelector(".scrim")', 'settings consumes Escape before window hide');
     await assert(`window.__screenshotErrors.length===0`, 'no runtime errors after settings & MCP interactions');
 
+    // Verify code preview syntax coloring, multi-match stepper, Alt+ArrowDown navigation, editor line jump, and PDF page badge
+    await evaluate(client, `(() => {
+        const rows = document.querySelectorAll('.results .row');
+        if (rows[2]) rows[2].dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    })()`);
+    await assert(`document.querySelector('.loc-jump')?.textContent.includes('Line 14 · VS Code')`, 'code preview renders interactive line jump pill');
+    await assert(`document.querySelector('.step-count')?.textContent.trim() === '1 / 2'`, 'multi-match stepper shows 1 / 2');
+    await assert(`!!document.querySelector('.context.mono .tok-keyword') && !!document.querySelector('.context.mono mark.hl')`, 'code syntax coloring coexists with search <mark>');
+    await evaluate(client, `document.querySelector('.search-input').focus(); document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))`);
+    await assert(`document.querySelector('.step-count')?.textContent.trim() === '2 / 2' && document.querySelector('.loc-jump')?.textContent.includes('Line 86 · VS Code')`, 'Alt+ArrowDown steps to second match window and updates line number');
+    await evaluate(client, `document.querySelector('.loc-jump').click()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'open_file_at_line' && x.args?.line === 86)`, 'clicking line pill invokes open_file_at_line at active window line');
+    await evaluate(client, `(() => {
+        const rows = document.querySelectorAll('.results .row');
+        if (rows[5]) rows[5].dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    })()`);
+    await assert(`document.querySelector('.loc-badge')?.textContent.trim() === 'Page 4'`, 'PDF preview renders 1-based page badge');
+
     // Verify cold-start no-index quick-pick chips and 2+ root Settings rebuild enablement.
     await client.call('Page.navigate', {url: 'about:blank'});
     await client.call('Page.addScriptToEvaluateOnNewDocument', {source: `

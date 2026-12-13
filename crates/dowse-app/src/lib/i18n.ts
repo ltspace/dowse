@@ -69,6 +69,15 @@ interface Strings {
 	ocrEmpty: string;
 	previewLoading: string;
 	previewEmpty: string;
+	previewPageBadge: (page: number) => string;
+	previewLineBadge: (line: number) => string;
+	previewLineJumpBadge: (line: number, editor: string) => string;
+	previewOpenAtLineHint: (editor: string, line: number) => string;
+	previewPrevMatch: string;
+	previewNextMatch: string;
+	previewPrevMatchHint: string;
+	previewNextMatchHint: string;
+	previewMatchNavLabel: (current: number, total: number) => string;
 	resizePreviewPane: string;
 	// 结果列表 aria
 	resultListLabel: string;
@@ -123,7 +132,9 @@ interface Strings {
 	soHide: string;
 	soMaximize: string;
 	soNavigate: string;
+	soPreviewMatches: string;
 	soOpen: string;
+	soOpenAtLine: string;
 	soRevealFolder: string;
 	soCopyPath: string;
 	soFilterType: string;
@@ -276,6 +287,16 @@ const zh: Strings = {
 	ocrEmpty: '没有识别到文字，或者还在后台排队处理。',
 	previewLoading: '加载中…',
 	previewEmpty: '没有可预览的文本内容。',
+	previewPageBadge: (page) => `第 ${page} 页`,
+	previewLineBadge: (line) => `第 ${line} 行`,
+	previewLineJumpBadge: (line, editor) => `第 ${line} 行 · ${editor} ↗`,
+	previewOpenAtLineHint: (editor, line) =>
+		`在 ${editor} 中直达第 ${line} 行（点击或 Ctrl+Shift+Enter）`,
+	previewPrevMatch: '上一处命中',
+	previewNextMatch: '下一处命中',
+	previewPrevMatchHint: '上一处命中 (Alt+↑)',
+	previewNextMatchHint: '下一处命中 (Alt+↓)',
+	previewMatchNavLabel: (current, total) => `文内命中 ${current} / ${total}`,
 	resizePreviewPane: '调整结果与预览区域宽度',
 	resultListLabel: '搜索结果',
 	pinUnpin: '取消固定（恢复失焦自动隐藏）',
@@ -322,7 +343,9 @@ const zh: Strings = {
 	soHide: '隐藏',
 	soMaximize: '最大化',
 	soNavigate: '导航',
+	soPreviewMatches: '文内命中跳转',
 	soOpen: '打开',
+	soOpenAtLine: '直达命中行',
 	soRevealFolder: '跳转文件夹',
 	soCopyPath: '复制路径',
 	soFilterType: '筛选类型',
@@ -475,6 +498,16 @@ const en: Strings = {
 	ocrEmpty: 'No text recognized, or still queued in the background.',
 	previewLoading: 'Loading…',
 	previewEmpty: 'No previewable text content.',
+	previewPageBadge: (page) => `Page ${page}`,
+	previewLineBadge: (line) => `Line ${line}`,
+	previewLineJumpBadge: (line, editor) => `Line ${line} · ${editor} ↗`,
+	previewOpenAtLineHint: (editor, line) =>
+		`Open directly at line ${line} in ${editor} (Click or Ctrl+Shift+Enter)`,
+	previewPrevMatch: 'Previous match',
+	previewNextMatch: 'Next match',
+	previewPrevMatchHint: 'Previous match (Alt+↑)',
+	previewNextMatchHint: 'Next match (Alt+↓)',
+	previewMatchNavLabel: (current, total) => `Match ${current} of ${total} in file`,
 	resizePreviewPane: 'Resize results and preview panes',
 	resultListLabel: 'Search results',
 	pinUnpin: 'Unpin (resume auto-hide on blur)',
@@ -521,7 +554,9 @@ const en: Strings = {
 	soHide: 'Hide',
 	soMaximize: 'Maximize',
 	soNavigate: 'Navigate',
+	soPreviewMatches: 'Step matches',
 	soOpen: 'Open',
+	soOpenAtLine: 'Open at line',
 	soRevealFolder: 'Reveal folder',
 	soCopyPath: 'Copy path',
 	soFilterType: 'Filter type',

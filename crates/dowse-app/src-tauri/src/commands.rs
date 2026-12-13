@@ -41,9 +41,20 @@ pub struct SearchPageDto {
     pub total: usize,
 }
 
-#[derive(Serialize)]
+const MAX_PREVIEW_WINDOWS: usize = 24;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PreviewWindowDto {
+    pub segments: Vec<TextSegment>,
+    pub line: Option<usize>,
+    pub page: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PreviewDto {
     pub segments: Vec<TextSegment>,
+    pub windows: Vec<PreviewWindowDto>,
+    pub match_count: usize,
 }
 
 #[derive(Serialize)]
@@ -160,7 +171,7 @@ pub fn search(
     })
 }
 
-/// 结果列表选中一行后，取更长的命中上下文给预览区。
+/// 结果列表选中一行后，取更长的命中上下文（支持同文件多处命中窗口与行号/页码定位）给预览区。
 #[tauri::command]
 pub fn preview(
     search: State<SearchState>,
@@ -171,12 +182,65 @@ pub fn preview(
     let Some(searcher) = guard.as_ref() else {
         return Ok(None);
     };
-    let Some(hit) = searcher.preview(&path, &query).map_err(|e| e.to_string())? else {
+    let Some(detail) = searcher
+        .preview_windows(&path, &query, MAX_PREVIEW_WINDOWS)
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(None);
     };
+    let windows: Vec<PreviewWindowDto> = detail
+        .windows
+        .into_iter()
+        .map(|w| PreviewWindowDto {
+            segments: segments_from_ranges(&w.snippet, &w.highlighted),
+            line: w.line,
+            page: w.page,
+        })
+        .collect();
+    let segments = windows
+        .first()
+        .map(|w| w.segments.clone())
+        .unwrap_or_default();
     Ok(Some(PreviewDto {
-        segments: segments_from_ranges(&hit.snippet, &hit.highlighted),
+        segments,
+        windows,
+        match_count: detail.match_count,
     }))
+}
+
+/// 探测本机是否安装了支持 `--goto file:line` 的代码编辑器（`"Cursor"` / `"VS Code"`）。
+#[tauri::command]
+pub fn detect_line_editor() -> Option<String> {
+    crate::editor::detect_editor_name().map(str::to_string)
+}
+
+/// 用检测到的代码编辑器直达指定 1-based 行号；未传行号、未检测到编辑器或启动失败时，
+/// 平滑回退到系统默认程序打开原文件。
+#[tauri::command]
+pub fn open_file_at_line(
+    app: tauri::AppHandle,
+    path: String,
+    line: Option<usize>,
+) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err("目标路径不存在".to_string());
+    }
+    if let Some(line_num) = line.filter(|&l| l > 0)
+        && let Some(editor) = crate::editor::detected_editor()
+    {
+        match editor.open_at_line(&path, line_num) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                logging::log_line(
+                    "editor",
+                    &format!("调用 {} --goto 打开失败，回退默认程序: {err}", editor.name),
+                );
+            }
+        }
+    }
+    app.opener()
+        .open_path(&path, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// 按扩展名取系统关联图标（PNG base64 data URI），取不到返回 `None`——前端据此
