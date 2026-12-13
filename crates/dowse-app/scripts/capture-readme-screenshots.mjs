@@ -475,7 +475,9 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 						claude_code_command:
 							'claude mcp add --transport stdio dowse -- "C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe" mcp',
 						mcp_json:
-							'{\n  "mcpServers": {\n    "dowse": {\n      "command": "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}'
+							'{\n  "mcpServers": {\n    "dowse": {\n      "command": "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}',
+						codex_toml:
+							'[mcp_servers.dowse]\ncommand = "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe"\nargs = ["mcp"]'
 					};
 				case 'rebuild_all_roots':
 				case 'rebuild_single_root':

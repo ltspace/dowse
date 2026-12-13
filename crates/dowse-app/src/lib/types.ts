@@ -167,4 +167,5 @@ export interface McpInfo {
 	binary_path: string;
 	claude_code_command: string;
 	mcp_json: string;
+	codex_toml: string;
 }

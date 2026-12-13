@@ -22,11 +22,15 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.setTabGeneral, '通用');
 		assert.equal(dictionary.t.setTabRules, '索引与规则');
 		assert.equal(dictionary.t.setTabMcp, 'AI / MCP');
+		assert.equal(dictionary.t.mcpPillSecurity, '只读快照 · 敏感凭据隔离 (.env / .ssh / 私钥)');
+		assert.equal(dictionary.t.mcpCopyToml, '复制 TOML');
 		assert.equal(dictionary.t.esQuickDesktop, '桌面');
 		dictionary.initializeLanguage('en');
 		assert.equal(dictionary.t.setTabGeneral, 'General');
 		assert.equal(dictionary.t.setTabRules, 'Index & Rules');
 		assert.equal(dictionary.t.setTabMcp, 'AI / MCP');
+		assert.equal(dictionary.t.mcpPillSecurity, 'Read-only snapshot · Secret Firewall (.env / .ssh / keys)');
+		assert.equal(dictionary.t.mcpCopyToml, 'Copy TOML');
 		assert.equal(dictionary.t.esQuickDesktop, 'Desktop');
 		assert.equal(dictionary.t.mcpCopied, 'Copied ✓');
 		assert.equal(dictionary.t.scHide, 'Hide');
