@@ -6,7 +6,11 @@ const CODE_EXTS = new Set([
 	'py',
 	'go',
 	'js',
+	'mjs',
+	'cjs',
 	'ts',
+	'mts',
+	'cts',
 	'jsx',
 	'tsx',
 	'c',
@@ -18,21 +22,82 @@ const CODE_EXTS = new Set([
 	'php',
 	'lua',
 	'vue',
+	'svelte',
+	'astro',
 	'java',
+	'kt',
+	'kts',
+	'swift',
+	'dart',
+	'zig',
+	'scala',
+	'r',
 	'json',
 	'toml',
 	'yaml',
 	'yml',
+	'graphql',
+	'gql',
+	'proto',
+	'tf',
+	'tfvars',
+	'hcl',
+	'nix',
+	'cmake',
+	'gradle',
+	'properties',
+	'gitignore',
+	'dockerignore',
+	'editorconfig',
 	'sh',
 	'ps1',
+	'psm1',
+	'psd1',
 	'bat',
+	'cmd',
 	'sql',
 	'html',
 	'htm',
 	'xml',
-	'css'
+	'css',
+	'scss',
+	'sass',
+	'less',
+	'glsl',
+	'wgsl',
+	'hlsl',
+	'ipynb'
 ]);
-const DOC_EXTS = new Set(['md', 'markdown', 'txt', 'log', 'csv', 'tsv', 'ini', 'cfg', 'conf']);
+const CODE_FILENAMES = new Set([
+	'dockerfile',
+	'containerfile',
+	'makefile',
+	'gnumakefile',
+	'justfile',
+	'procfile',
+	'rakefile',
+	'gemfile',
+	'vagrantfile',
+	'jenkinsfile'
+]);
+const DOC_EXTS = new Set([
+	'md',
+	'markdown',
+	'txt',
+	'log',
+	'csv',
+	'tsv',
+	'ini',
+	'cfg',
+	'conf',
+	'rst',
+	'adoc',
+	'tex',
+	'org',
+	'docx',
+	'xlsx',
+	'pptx'
+]);
 
 // 跟 Rust 侧 dowse-core::ocr 的 IMAGE_EXTS 保持一致（png/jpg/jpeg/webp/bmp，
 // 见 docs/DESIGN-M4-OCR管线.md 第三节"范围"）。前端没有单独的 command 去问
@@ -54,5 +119,10 @@ export function kindOf(path: string): FileKind {
 	if (IMAGE_EXTS.has(ext)) return 'image';
 	if (CODE_EXTS.has(ext)) return 'code';
 	if (DOC_EXTS.has(ext)) return 'doc';
+	if (ext === '') {
+		const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+		const base = path.slice(slash + 1).toLowerCase();
+		if (CODE_FILENAMES.has(base)) return 'code';
+	}
 	return 'file';
 }

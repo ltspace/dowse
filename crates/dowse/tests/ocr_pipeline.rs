@@ -64,6 +64,12 @@ const SENTINEL: &str = "dowsemagictoken7391";
 const SENTINEL_SHOT0: &str = "dowsemagictokenquokka";
 const SENTINEL_SHOT1: &str = "dowsemagictokenwombat";
 
+// 扫描件 PDF 经过 `Windows.Data.Pdf` 页面栅格化重采样后再喂给 `Windows.Media.Ocr`：
+// 避开 Consolas 在二次插值后易把 `o` 误识为 `0`、`l/i` 误识为 `1` 的字形（同上方注释原则），
+// 选用零 `o/0`、零 `l/1/i` 歧义字符的纯小写哨兵词，保证本机与 CI 各版本语言包稳定 100% 命中。
+#[cfg(windows)]
+const PDF_OCR_SENTINEL: &str = "pdfscanmarker";
+
 fn generate_test_image(path: &Path, sentinel: &str) -> Result<()> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -460,6 +466,270 @@ fn legacy_empty_ocr_cache_recovers_on_startup_without_rebuild() -> Result<()> {
         wait_until_searchable(&upgraded_index, SENTINEL, |n| n > 0),
         "不重建恢复后应能直接搜到图片内文字"
     );
+
+    common::close_tempdir_retrying(sandbox);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn build_minimal_pdf_from_objects(objects: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (idx, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// 将渲染好哨兵词的测试 PNG 解码为裸 24-bit RGB 像素流，封装进不含任何文本操作符的
+/// 单页 PDF（仅含 `/Subtype /Image` XObject），模拟真实扫描仪产出的纯图像扫描件 PDF。
+#[cfg(windows)]
+fn generate_scanned_image_only_pdf(pdf_path: &Path, sentinel: &str) -> Result<()> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
+    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+
+    let tmp_dir = tempfile::tempdir()?;
+    let png_path = tmp_dir.path().join("page.png");
+    generate_test_image(&png_path, sentinel)?;
+    let png_bytes = std::fs::read(&png_path)?;
+
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(&png_bytes)?;
+    pollster::block_on(writer.StoreAsync()?.into_future())?;
+    pollster::block_on(writer.FlushAsync()?.into_future())?;
+    let _ = writer.DetachStream()?;
+    stream.Seek(0)?;
+
+    let decoder = pollster::block_on(BitmapDecoder::CreateAsync(&stream)?.into_future())?;
+    let width = decoder.PixelWidth()?;
+    let height = decoder.PixelHeight()?;
+    let transform = BitmapTransform::new()?;
+    let provider = pollster::block_on(
+        decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Rgba8,
+                BitmapAlphaMode::Straight,
+                &transform,
+                ExifOrientationMode::IgnoreExifOrientation,
+                ColorManagementMode::DoNotColorManage,
+            )?
+            .into_future(),
+    )?;
+    let rgba = provider.DetachPixelData()?;
+    let _ = stream.Close();
+
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&[px[0], px[1], px[2]]);
+    }
+
+    let mut img_xobj = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        rgb.len()
+    )
+    .into_bytes();
+    img_xobj.extend_from_slice(&rgb);
+    img_xobj.extend_from_slice(b"\nendstream");
+
+    let content_ops = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+    let mut content_obj = format!("<< /Length {} >>\nstream\n", content_ops.len()).into_bytes();
+    content_obj.extend_from_slice(content_ops.as_bytes());
+    content_obj.extend_from_slice(b"\nendstream");
+
+    let page_obj = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+    )
+    .into_bytes();
+
+    let pdf_bytes = build_minimal_pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page_obj,
+        img_xobj,
+        content_obj,
+    ]);
+    std::fs::write(pdf_path, pdf_bytes)?;
+    Ok(())
+}
+
+/// 扫描件 PDF 离线自动 OCR 全链路集成测试：
+/// 1. 纯图片 XObject 的扫描件 PDF 无原生文本层，`rebuild_index` 先写 `ext == "pdf"` 占位文档并排入 `OcrQueue`；
+/// 2. `drain_ocr_queue` 通过 `Windows.Data.Pdf` 渲染 + `Windows.Media.Ocr` 识别回填正文；
+/// 3. `Searcher` 按正文词条以及 `doc` 分组均可命中该 PDF 且 `hit.ext == "pdf"`；
+/// 4. 重启对账 `reconcile` 判定无差异，既不误删也不重复入队死循环。
+#[cfg(windows)]
+#[test]
+fn scanned_image_only_pdf_is_ocr_indexed_as_pdf_doc_and_stable_across_reconcile() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!(
+            "跳过 scanned_image_only_pdf_is_ocr_indexed_as_pdf_doc_and_stable_across_reconcile：\
+             本机没有可用的 OCR 语言包"
+        );
+        return Ok(());
+    }
+
+    let index_dir = tempfile::tempdir()?;
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-scanned-pdf-")
+        .tempdir()?;
+    let pdf_path = target_dir.path().join("scanned_contract.pdf");
+    generate_scanned_image_only_pdf(&pdf_path, PDF_OCR_SENTINEL)?;
+
+    let stats = dowse::rebuild_index(index_dir.path(), target_dir.path())?;
+    assert_eq!(stats.indexed, 1, "扫描件 PDF 应先以占位文档收录");
+    assert_eq!(
+        dowse::OcrQueue::for_index_dir(index_dir.path()).pending_len(),
+        1,
+        "无文本层的扫描件 PDF 应自动排入 OcrQueue"
+    );
+
+    // OCR 完成前：按文件名可搜且 ext == "pdf"，按正文哨兵词尚不可搜。
+    {
+        let searcher = dowse::Searcher::open(index_dir.path())?;
+        let by_name = searcher.search("scanned_contract", 10)?;
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].ext, "pdf");
+        assert!(
+            searcher.search(PDF_OCR_SENTINEL, 10)?.is_empty(),
+            "OCR 前纯图像 PDF 不应抽到任何原生文本层"
+        );
+    }
+
+    let drain_stats = dowse::drain_ocr_queue(index_dir.path(), 2)?;
+    assert!(drain_stats.available);
+    assert_eq!(drain_stats.processed, 1, "扫描件 PDF 应由系统 OCR 处理完成");
+    assert_eq!(drain_stats.failed, 0, "扫描件 PDF OCR 不应报错");
+    assert_eq!(
+        dowse::OcrQueue::for_index_dir(index_dir.path()).pending_len(),
+        0
+    );
+
+    assert!(
+        wait_until_searchable(index_dir.path(), PDF_OCR_SENTINEL, |n| n == 1),
+        "OCR 完成后应能在扫描件 PDF 中搜到正文哨兵词"
+    );
+
+    {
+        let searcher = dowse::Searcher::open(index_dir.path())?;
+        let hits = searcher.search(PDF_OCR_SENTINEL, 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].ext, "pdf", "写回后文档 ext 必须保持 pdf");
+        assert!(hits[0].path.ends_with("scanned_contract.pdf"));
+
+        // 验证文档类（doc）筛选器照常命中（底层 kind 保持 "text"、ext 为 "pdf"）。
+        let doc_hits = searcher.search_advanced(
+            PDF_OCR_SENTINEL,
+            10,
+            dowse::ext_group_by_name(Some("doc")),
+            dowse::SortMode::Relevance,
+        )?;
+        assert_eq!(doc_hits.len(), 1, "扫描件 PDF 应归属 doc 分组筛选");
+        let img_hits = searcher.search_advanced(
+            PDF_OCR_SENTINEL,
+            10,
+            dowse::ext_group_by_name(Some("image")),
+            dowse::SortMode::Relevance,
+        )?;
+        assert!(img_hits.is_empty(), "扫描件 PDF 不应被误归入 image 分组");
+    }
+
+    // 启动对账：磁盘未变时不应误删，也不应重新排回 pending 造成重复 OCR。
+    {
+        let mut updater = dowse::IndexUpdater::open(index_dir.path())?;
+        let rec_stats = dowse::reconcile(target_dir.path(), &mut updater)?;
+        assert_eq!(rec_stats, dowse::ReconcileStats::default());
+        assert_eq!(
+            dowse::OcrQueue::for_index_dir(index_dir.path()).pending_len(),
+            0,
+            "已识别完成的未变更扫描件 PDF 在对账后不应重新入队"
+        );
+    }
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}
+
+/// 启动对账恢复测试：若索引里已有正文为空白的扫描件 PDF 占位文档（例如旧版本曾将无文本层
+/// PDF 抽成空白文本落盘、或 `-ocr-queue.json` 意外丢失），重启后首次 `reconcile` 应自动补排进
+/// `OcrQueue` 并由 OCR 管线恢复全文可搜，且不会在后续对账中反复重排。
+#[cfg(windows)]
+#[test]
+fn reconcile_reenqueues_unfinished_blank_scanned_pdf_when_queue_missing() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!(
+            "跳过 reconcile_reenqueues_unfinished_blank_scanned_pdf_when_queue_missing：\
+             本机没有可用的 OCR 语言包"
+        );
+        return Ok(());
+    }
+
+    let sandbox = tempfile::tempdir()?;
+    let seed_index = sandbox.path().join("seed-index");
+    let recovered_index = sandbox.path().join("recovered-index");
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-scanned-pdf-recover-")
+        .tempdir()?;
+    let pdf_path = target_dir.path().join("unfinished_scan.pdf");
+    generate_scanned_image_only_pdf(&pdf_path, PDF_OCR_SENTINEL)?;
+
+    // 先建出只有占位文档的磁盘索引，然后把索引迁移到新目录并删掉 `-ocr-queue.json`，
+    // 模拟"索引里已有空正文 PDF 文档、但队列状态缺失"的重启现场。
+    dowse::rebuild_index(&seed_index, target_dir.path())?;
+    dowse::migrate_storage_files(&seed_index, &recovered_index)?;
+    let _ = std::fs::remove_file(sandbox.path().join("recovered-index-ocr-queue.json"));
+    dowse::OcrQueue::evict(&recovered_index);
+
+    assert_eq!(
+        dowse::OcrQueue::for_index_dir(&recovered_index).pending_len(),
+        0
+    );
+
+    {
+        let mut updater = dowse::IndexUpdater::open(&recovered_index)?;
+        let rec_stats = dowse::reconcile(target_dir.path(), &mut updater)?;
+        assert_eq!(rec_stats, dowse::ReconcileStats::default());
+    }
+    assert_eq!(
+        dowse::OcrQueue::for_index_dir(&recovered_index).pending_len(),
+        1,
+        "对账应识别出未完成 OCR 的空白扫描件 PDF 并自动补排入队"
+    );
+
+    let drain_stats = dowse::drain_ocr_queue(&recovered_index, 2)?;
+    assert_eq!(drain_stats.processed, 1);
+    assert_eq!(drain_stats.failed, 0);
+    assert!(wait_until_searchable(
+        &recovered_index,
+        PDF_OCR_SENTINEL,
+        |n| n == 1
+    ));
 
     common::close_tempdir_retrying(sandbox);
     common::close_tempdir_retrying(target_dir);

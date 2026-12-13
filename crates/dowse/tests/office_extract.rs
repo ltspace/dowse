@@ -125,3 +125,98 @@ fn corrupted_docx_is_skipped_not_indexed() -> Result<()> {
     assert_eq!(count_hits(index_dir.path(), "alpha"), 1);
     Ok(())
 }
+
+#[test]
+fn dev_files_extensionless_and_ipynb_are_indexed_cleanly() -> Result<()> {
+    force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let target = target_dir();
+
+    fs::write(
+        target.path().join("Hero.svelte"),
+        "<script>export let title = 'sveltecomponentmarker';</script>",
+    )?;
+    fs::write(
+        target.path().join("Layout.astro"),
+        "---\nconst tag = 'astropagemarker';\n---\n<slot />",
+    )?;
+    fs::write(
+        target.path().join("Dockerfile"),
+        "FROM debian:bookworm-slim\nLABEL marker=\"dockerfilebuildmarker\"",
+    )?;
+    fs::write(
+        target.path().join("Makefile"),
+        "check:\n\tcargo test # makefiletargetmarker",
+    )?;
+    fs::write(
+        target.path().join(".env"),
+        "SECRET_TOKEN= leakedenvsecretmarker",
+    )?;
+
+    let notebook = serde_json::json!({
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "markdown",
+                "metadata": {},
+                "source": "Notebook 实验摘要 ipynbsourcemarker"
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "source": ["x = 42\n", "print('ipynbcodemarker')"],
+                "outputs": [
+                    {
+                        "output_type": "display_data",
+                        "data": { "image/png": "ipynboutputbase64noisemarker" }
+                    }
+                ]
+            }
+        ]
+    });
+    fs::write(
+        target.path().join("experiment.ipynb"),
+        serde_json::to_vec(&notebook)?,
+    )?;
+
+    let stats = rebuild_index(index_dir.path(), target.path())?;
+    assert_eq!(
+        stats.indexed, 5,
+        "svelte/astro/Dockerfile/Makefile/ipynb 共 5 个文件应入索引，.env 被跳过"
+    );
+    assert_eq!(stats.skipped, 1, ".env 应计入 skipped");
+
+    let searcher = Searcher::open(index_dir.path())?;
+    let code_group = dowse::ext_group_by_name(Some("code"));
+    for token in [
+        "sveltecomponentmarker",
+        "astropagemarker",
+        "ipynbsourcemarker",
+        "ipynbcodemarker",
+    ] {
+        assert_eq!(
+            searcher
+                .search_advanced(token, 10, code_group, dowse::SortMode::Relevance)?
+                .len(),
+            1,
+            "{token} 应在 code 分组下可搜到"
+        );
+    }
+    assert_eq!(count_hits(index_dir.path(), "dockerfilebuildmarker"), 1);
+    assert_eq!(count_hits(index_dir.path(), "makefiletargetmarker"), 1);
+    assert_eq!(
+        count_hits(index_dir.path(), "ipynboutputbase64noisemarker"),
+        0,
+        "ipynb outputs 数据不应进入全文索引"
+    );
+    assert_eq!(
+        count_hits(index_dir.path(), "leakedenvsecretmarker"),
+        0,
+        ".env 密钥文件不应进入全文索引"
+    );
+
+    Ok(())
+}

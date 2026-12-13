@@ -166,9 +166,20 @@ fn worker_loop(
                     // 识别过程本身不持有 updater 的锁——这是"低优先级、不阻塞搜索"的
                     // 关键：慢的是这一步（百毫秒级），写回索引只是攒批之后偶尔一次的
                     // delete+add+commit。
-                    match ocr::recognize(&engine, &path) {
-                        Ok(raw) => {
-                            let content = ocr::dual_form_content(&raw);
+                    // 扫描件 PDF 已在 `recognize_pdf` 内部按页完成 `dual_form_content` 并以
+                    // `\n\x0C\n` 拼好，不能在外层再跑一次 `dual_form_content`，否则会把整本
+                    // 多页文档复制翻倍并破坏 `\x0C` 页边界对应关系。
+                    let recognized = if ocr::is_pdf(&path) {
+                        ocr::recognize_pdf(
+                            &engine,
+                            &path,
+                            crate::rules::active_rules().max_file_bytes(),
+                        )
+                    } else {
+                        ocr::recognize(&engine, &path).map(|raw| ocr::dual_form_content(&raw))
+                    };
+                    match recognized {
+                        Ok(content) => {
                             if batch_started.is_none() {
                                 batch_started = Some(Instant::now());
                             }
