@@ -112,7 +112,7 @@ class CdpClient {
 }
 
 async function waitForDebugger(port) {
-	for (let attempt = 0; attempt < 80; attempt += 1) {
+	for (let attempt = 0; attempt < 150; attempt += 1) {
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/json/list`);
 			const pages = await response.json();
@@ -650,21 +650,21 @@ export async function withBrowser(run) {
 	if (!debugAddress || typeof debugAddress === 'string') throw new Error('Could not reserve debugger port.');
 	const debugPort = debugAddress.port;
 	await new Promise((resolvePromise) => debugServer.close(resolvePromise));
-	const child = spawn(
-		browser,
-		[
-			'--headless=new',
-			`--remote-debugging-port=${debugPort}`,
-			`--user-data-dir=${profileDir}`,
-			`--window-size=${APP_WIDTH},${APP_HEIGHT}`,
-			'--hide-scrollbars',
-			'--disable-extensions',
-			'--disable-sync',
-			'--no-first-run',
-			'about:blank'
-		],
-		{ stdio: 'ignore', windowsHide: true }
-	);
+	const chromeArgs = [
+		'--headless=new',
+		`--remote-debugging-port=${debugPort}`,
+		`--user-data-dir=${profileDir}`,
+		`--window-size=${APP_WIDTH},${APP_HEIGHT}`,
+		'--hide-scrollbars',
+		'--disable-extensions',
+		'--disable-sync',
+		'--no-first-run'
+	];
+	if (process.platform === 'linux') {
+		chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu');
+	}
+	chromeArgs.push('about:blank');
+	const child = spawn(browser, chromeArgs, { stdio: 'ignore', windowsHide: true });
 
 	let client;
 	try {
