@@ -915,6 +915,7 @@ impl DowseMcpServer {
             hits: page
                 .hits
                 .into_iter()
+                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
                 .map(|hit| to_search_hit_out(hit, include_score))
                 .collect(),
             total_hits: page.total,
@@ -976,6 +977,7 @@ impl DowseMcpServer {
             hits: fused
                 .hits
                 .into_iter()
+                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
                 .map(to_multi_search_hit_out)
                 .collect(),
             per_query_totals: fused
@@ -1087,7 +1089,12 @@ impl DowseMcpServer {
             .map_err(|e| McpError::invalid_params(format!("时间线查询参数错误：{e}"), None))?;
 
         json_tool_result(RecentFilesOutput {
-            hits: page.hits.into_iter().map(to_recent_file_hit_out).collect(),
+            hits: page
+                .hits
+                .into_iter()
+                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
+                .map(to_recent_file_hit_out)
+                .collect(),
             total_hits: page.total,
             total_docs: searcher.num_docs(),
         })
@@ -1108,6 +1115,13 @@ impl DowseMcpServer {
     ) -> Result<CallToolResult, McpError> {
         if path.trim().is_empty() {
             return Err(McpError::invalid_params("path 不能为空", None));
+        }
+        if dowse::is_sensitive_path(std::path::Path::new(path.trim())) {
+            return Ok(CallToolResult::structured_error(json!({
+                "error": "sensitive_path_blocked",
+                "message": format!("出于安全策略，凭据与私钥类路径已被 Dowse 敏感防火墙隔离：{path}"),
+                "hint": "Dowse 绝不向 MCP 暴露 .env*（除 .env.example 等模板）、.ssh、.aws、.kube、私钥与凭据文件",
+            })));
         }
         if query.trim().is_empty() {
             return Err(McpError::invalid_params("query 不能为空", None));
@@ -1157,6 +1171,13 @@ impl DowseMcpServer {
     ) -> Result<CallToolResult, McpError> {
         if path.trim().is_empty() {
             return Err(McpError::invalid_params("path 不能为空", None));
+        }
+        if dowse::is_sensitive_path(std::path::Path::new(path.trim())) {
+            return Ok(CallToolResult::structured_error(json!({
+                "error": "sensitive_path_blocked",
+                "message": format!("出于安全策略，凭据与私钥类路径已被 Dowse 敏感防火墙隔离：{path}"),
+                "hint": "Dowse 绝不向 MCP 暴露 .env*（除 .env.example 等模板）、.ssh、.aws、.kube、私钥与凭据文件",
+            })));
         }
         let max_chars = max_chars.unwrap_or(DEFAULT_READ_CHARS);
         if !(1..=MAX_READ_CHARS).contains(&max_chars) {
