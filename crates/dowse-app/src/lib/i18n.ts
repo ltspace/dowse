@@ -194,6 +194,43 @@ interface Strings {
 	rpRebuildNow: string;
 	rpRebuildMultiRootHint: string;
 	rpRebuildNoIndexHint: string;
+	// 多根目录管理 / 冷启动快捷目录 / 窗口位置 / AI·MCP 与版本信息
+	setTabMcp: string;
+	esNoIndexQuickHint: string;
+	esQuickDesktop: string;
+	esQuickDocuments: string;
+	esQuickDownloads: string;
+	esChooseOtherFolder: string;
+	driveRootConfirmTitle: string;
+	driveRootConfirmBody: (drive: string) => string;
+	driveRootConfirmOk: string;
+	driveRootConfirmCancel: string;
+	setFoldersLabel: string;
+	setFoldersAdd: string;
+	setFoldersEmpty: string;
+	setFolderDocs: (count: string) => string;
+	setFolderRebuild: string;
+	setFolderRemove: string;
+	setFolderRebuilding: string;
+	setFolderAdding: string;
+	setFolderRemoving: string;
+	setFolderRebuilt: (count: string) => string;
+	setFolderAdded: (count: string) => string;
+	setFolderRemoved: (count: string) => string;
+	rpSaveAndRebuild: string;
+	setWindowPosLabel: string;
+	setWindowPosReset: string;
+	setWindowPosResetDone: string;
+	setVersionLabel: (version: string) => string;
+	setCheckUpdates: string;
+	mcpIntroTitle: string;
+	mcpIntroDesc: string;
+	mcpBinaryLabel: string;
+	mcpClaudeCodeLabel: string;
+	mcpJsonLabel: string;
+	mcpCopy: string;
+	mcpCopyJson: string;
+	mcpCopied: string;
 }
 
 const zh: Strings = {
@@ -296,7 +333,7 @@ const zh: Strings = {
 	setTitle: '设置',
 	setCloseLabel: '关闭设置面板',
 	setTabGeneral: '通用',
-	setTabRules: '索引规则',
+	setTabRules: '索引与规则',
 	setHotkeyLabel: '呼出快捷键',
 	setHotkeyHint: '需包含至少一个修饰键（Ctrl / Alt / Shift / Win）加一个主键。',
 	setHotkeyChange: '改键',
@@ -354,7 +391,45 @@ const zh: Strings = {
 	rpLoadFailed: '规则加载失败，已显示默认值。',
 	rpRebuildNow: '立即重建',
 	rpRebuildMultiRootHint: '已注册多个索引目录，请到托盘菜单里逐个重建。',
-	rpRebuildNoIndexHint: '还没有索引目录，先在空态或托盘菜单里添加一个文件夹。'
+	rpRebuildNoIndexHint: '还没有索引目录，先在上方添加一个文件夹。',
+	setTabMcp: 'AI / MCP',
+	esNoIndexQuickHint: '一键索引常用文件夹，或手动指定任意目录。',
+	esQuickDesktop: '桌面',
+	esQuickDocuments: '文档',
+	esQuickDownloads: '下载',
+	esChooseOtherFolder: '选择其他文件夹…',
+	driveRootConfirmTitle: '确认索引整个磁盘根目录？',
+	driveRootConfirmBody: (drive) =>
+		`${drive} 是整个磁盘根目录，直接建索引会扫描大量系统与临时文件，耗时显著增加。通常建议优先选择具体的工作文件夹。\n\n确定仍要索引整个 ${drive} 吗？`,
+	driveRootConfirmOk: '继续索引',
+	driveRootConfirmCancel: '取消',
+	setFoldersLabel: '索引目录',
+	setFoldersAdd: '+ 添加文件夹',
+	setFoldersEmpty: '尚未添加索引目录。',
+	setFolderDocs: (count) => `${count} 篇`,
+	setFolderRebuild: '重建',
+	setFolderRemove: '移除',
+	setFolderRebuilding: '正在重建该目录索引…',
+	setFolderAdding: '正在索引新文件夹…',
+	setFolderRemoving: '正在移除目录…',
+	setFolderRebuilt: (count) => `已重建该目录，收录 ${count} 篇文档。`,
+	setFolderAdded: (count) => `已添加文件夹，收录 ${count} 篇文档。`,
+	setFolderRemoved: (count) => `已移除该目录，清理 ${count} 篇文档。`,
+	rpSaveAndRebuild: '保存并立即重建',
+	setWindowPosLabel: '窗口位置',
+	setWindowPosReset: '重置位置',
+	setWindowPosResetDone: '已恢复默认居中偏上位置。',
+	setVersionLabel: (version) => `Dowse v${version}`,
+	setCheckUpdates: '检查更新',
+	mcpIntroTitle: '本地只读 MCP 检索引擎',
+	mcpIntroDesc:
+		'通过 stdio 将本地全文与截图 OCR 索引直接接入 Claude Code、Cursor 与 Claude Desktop，全程离线无上传。',
+	mcpBinaryLabel: 'CLI 可执行文件',
+	mcpClaudeCodeLabel: 'Claude Code 一键接入',
+	mcpJsonLabel: 'Cursor / Claude Desktop 配置',
+	mcpCopy: '复制',
+	mcpCopyJson: '复制 JSON',
+	mcpCopied: '已复制 ✓'
 };
 
 const en: Strings = {
@@ -457,7 +532,7 @@ const en: Strings = {
 	setTitle: 'Settings',
 	setCloseLabel: 'Close settings',
 	setTabGeneral: 'General',
-	setTabRules: 'Index rules',
+	setTabRules: 'Index & Rules',
 	setHotkeyLabel: 'Toggle shortcut',
 	setHotkeyHint: 'Needs at least one modifier (Ctrl / Alt / Shift / Win) plus a main key.',
 	setHotkeyChange: 'Change',
@@ -517,7 +592,45 @@ const en: Strings = {
 	rpLoadFailed: 'Could not load rules; showing defaults.',
 	rpRebuildNow: 'Rebuild now',
 	rpRebuildMultiRootHint: 'Multiple index folders are registered; rebuild each one from the tray menu.',
-	rpRebuildNoIndexHint: 'No index folder yet — add one from the empty state or the tray menu first.'
+	rpRebuildNoIndexHint: 'No indexed folder yet — add a folder above first.',
+	setTabMcp: 'AI / MCP',
+	esNoIndexQuickHint: 'Index a common folder in one click, or choose another folder.',
+	esQuickDesktop: 'Desktop',
+	esQuickDocuments: 'Documents',
+	esQuickDownloads: 'Downloads',
+	esChooseOtherFolder: 'Choose folder…',
+	driveRootConfirmTitle: 'Index entire drive root?',
+	driveRootConfirmBody: (drive) =>
+		`${drive} is an entire drive root. Indexing it directly includes system and temporary files and takes much longer. Picking a specific work folder is recommended.\n\nIndex ${drive} anyway?`,
+	driveRootConfirmOk: 'Index anyway',
+	driveRootConfirmCancel: 'Cancel',
+	setFoldersLabel: 'Indexed folders',
+	setFoldersAdd: '+ Add folder',
+	setFoldersEmpty: 'No indexed folders yet.',
+	setFolderDocs: (count) => `${count} docs`,
+	setFolderRebuild: 'Rebuild',
+	setFolderRemove: 'Remove',
+	setFolderRebuilding: 'Rebuilding folder index…',
+	setFolderAdding: 'Indexing new folder…',
+	setFolderRemoving: 'Removing folder…',
+	setFolderRebuilt: (count) => `Folder rebuilt · ${count} documents indexed.`,
+	setFolderAdded: (count) => `Folder added · ${count} documents indexed.`,
+	setFolderRemoved: (count) => `Folder removed · ${count} documents dropped.`,
+	rpSaveAndRebuild: 'Save & rebuild',
+	setWindowPosLabel: 'Window position',
+	setWindowPosReset: 'Reset position',
+	setWindowPosResetDone: 'Window position reset to default.',
+	setVersionLabel: (version) => `Dowse v${version}`,
+	setCheckUpdates: 'Releases',
+	mcpIntroTitle: 'Local Read-Only MCP Search',
+	mcpIntroDesc:
+		'Connect your local full-text and screenshot OCR index to Claude Code, Cursor, and Claude Desktop over stdio — 100% offline.',
+	mcpBinaryLabel: 'CLI binary path',
+	mcpClaudeCodeLabel: 'Claude Code CLI',
+	mcpJsonLabel: 'Cursor / Claude Desktop JSON',
+	mcpCopy: 'Copy',
+	mcpCopyJson: 'Copy JSON',
+	mcpCopied: 'Copied ✓'
 };
 
 export let t: Strings = isZh ? zh : en;

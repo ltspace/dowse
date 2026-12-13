@@ -14,7 +14,9 @@ use crate::highlight::{TextSegment, highlight_name, segments_from_ranges};
 use crate::indexing_status::{IndexingSnapshot, IndexingStatus};
 use crate::logging;
 use crate::perf::HotkeyPerfState;
-use crate::rebuild::{IndexStatsDto, MigrateStorageResultDto, RebuildGuard, StorageInfoDto};
+use crate::rebuild::{
+    IndexStatsDto, MigrateStorageResultDto, RebuildGuard, RemoveRootStatsDto, StorageInfoDto,
+};
 use crate::state::SearchState;
 use crate::window_fx;
 
@@ -80,17 +82,17 @@ pub fn get_hotkey(config: State<ConfigState>) -> String {
 #[tauri::command]
 pub fn index_status(search: State<SearchState>) -> IndexStatusDto {
     let guard = search.0.lock().expect("search state mutex poisoned");
-    let (has_index, num_docs) = match guard.as_ref() {
-        Some(s) => (true, s.num_docs()),
-        None => (false, 0),
-    };
-    let roots = crate::config::index_dir()
+    let roots: Vec<String> = crate::config::index_dir()
         .ok()
         .and_then(|dir| dowse::registered_roots(&dir).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|p| dowse::display_path(&p.to_string_lossy()))
         .collect();
+    let (has_index, num_docs) = match guard.as_ref() {
+        Some(s) if !roots.is_empty() => (true, s.num_docs()),
+        _ => (false, 0),
+    };
     IndexStatusDto {
         has_index,
         num_docs,
@@ -256,16 +258,20 @@ pub async fn rebuild_index(app: tauri::AppHandle, dir: String) -> Result<IndexSt
 pub async fn add_root(app: tauri::AppHandle, dir: String) -> Result<IndexStatsDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
     guard
-        .run(move || crate::rebuild::perform_add_root(&app, PathBuf::from(dir)))
+        .run(move || crate::rebuild::perform_add_or_bootstrap(&app, PathBuf::from(dir)))
         .await
 }
 
-/// 图钉固定开关：前端点了图钉按钮就调这个命令，把会话级的"抑制失焦自动
-/// 隐藏"状态同步到 Rust 侧（见 autohide.rs 的 `AutoHideSuppressor`）。
-/// 不落盘——重启应用后前端按钮状态和这里的计数器都回到初始值。
+/// 图钉固定开关：前端点了图钉按钮就调这个命令，同时同步运行时抑制计数器与
+/// `config.json` 持久化状态，重启应用后维持用户的常驻偏好（Issue #41）。
 #[tauri::command]
-pub fn set_pinned(suppressor: State<AutoHideSuppressor>, pinned: bool) {
+pub fn set_pinned(
+    suppressor: State<AutoHideSuppressor>,
+    config: State<ConfigState>,
+    pinned: bool,
+) -> Result<(), String> {
     suppressor.set_pinned(pinned);
+    config.set_pinned(pinned).map_err(|e| e.to_string())
 }
 
 /// 索引规则面板的读取入口：取当前索引目录旁 rules.json 里的规则（没配过就
@@ -319,9 +325,11 @@ pub struct SettingsDto {
     pub autostart_enabled: bool,
     pub lang: String,
     pub theme: String,
+    pub pinned: bool,
+    pub window_position: Option<(i32, i32)>,
 }
 
-/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题）。
+/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题/图钉/窗口位置）。
 #[tauri::command]
 pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
     let cfg = app.state::<ConfigState>().get();
@@ -331,6 +339,8 @@ pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
         autostart_enabled,
         lang: cfg.lang,
         theme: cfg.theme,
+        pinned: cfg.pinned,
+        window_position: cfg.window_position,
     }
 }
 
@@ -523,4 +533,354 @@ pub fn save_window_size(
     config
         .set_window_size(logical_w, logical_h)
         .map_err(|e| e.to_string())
+}
+
+/// 重置已保存的自定义窗口坐标并立即回到当前显示器居中偏上位置（Issue #41）。
+#[tauri::command]
+pub fn reset_window_position(window: tauri::WebviewWindow) -> Result<(), String> {
+    window_fx::reset_window_position(&window)
+}
+
+// ── 多根索引目录管理（设置面板「索引与规则」） ──────────────────────────────────
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct IndexedRootDto {
+    /// `meta.json` 里登记的原始路径，传回 `rebuild_single_root` / `remove_indexed_root` 使用。
+    pub path: String,
+    /// 剥除 `\\?\` 后的展示路径。
+    pub display_path: String,
+    /// 当前根下的已收录文档数（复用托盘同一套 `Searcher::count_under` 快速统计）。
+    pub doc_count: u64,
+}
+
+/// 列出当前已注册的全部索引根目录及其各自文档计数。
+/// 尚未建过索引或元数据需重建时返回空数组，不报错。
+#[tauri::command]
+pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, String> {
+    let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+    let roots = match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
+        dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild => Vec::new(),
+        dowse::IndexMetaState::Valid(roots) => roots,
+    };
+    Ok(roots
+        .into_iter()
+        .map(|root| {
+            let raw = root.to_string_lossy().into_owned();
+            let display_path = dowse::display_path(&raw);
+            let doc_count = crate::tray::root_doc_count(&app, &root);
+            IndexedRootDto {
+                path: raw,
+                display_path,
+                doc_count,
+            }
+        })
+        .collect())
+}
+
+/// 重建指定的单个索引根目录（不触碰其它兄弟根）。
+#[tauri::command]
+pub async fn rebuild_single_root(
+    app: tauri::AppHandle,
+    dir: String,
+) -> Result<IndexStatsDto, String> {
+    let guard = app.state::<RebuildGuard>().inner().clone();
+    guard
+        .run(move || {
+            let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+            let root = crate::rebuild::resolve_registered_root(&index_dir, &dir)?;
+            crate::rebuild::perform_rebuild_root(&app, root)
+        })
+        .await
+}
+
+/// 移除指定的单个索引根目录（删除该根名下文档与 OCR 队列项，保留其余根）。
+#[tauri::command]
+pub async fn remove_indexed_root(
+    app: tauri::AppHandle,
+    dir: String,
+) -> Result<RemoveRootStatsDto, String> {
+    let guard = app.state::<RebuildGuard>().inner().clone();
+    guard
+        .run(move || {
+            let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+            let root = crate::rebuild::resolve_registered_root(&index_dir, &dir)?;
+            crate::rebuild::perform_remove_root(&app, root)
+        })
+        .await
+}
+
+/// 重建当前全部已注册的索引根目录（1 个根走代际全量重建；2+ 个根在同一独占锁下逐根无损重建）。
+#[tauri::command]
+pub async fn rebuild_all_roots(app: tauri::AppHandle) -> Result<IndexStatsDto, String> {
+    let guard = app.state::<RebuildGuard>().inner().clone();
+    guard
+        .run(move || crate::rebuild::perform_rebuild_all_roots(&app))
+        .await
+}
+
+// ── 冷启动推荐目录（桌面 / 文档 / 下载） ─────────────────────────────────────────
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RecommendedDirDto {
+    pub kind: String,
+    pub path: String,
+}
+
+fn collect_recommended_dirs(candidates: &[(&str, Option<&Path>)]) -> Vec<RecommendedDirDto> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for &(kind, maybe_dir) in candidates {
+        let Some(dir) = maybe_dir else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        if seen
+            .iter()
+            .any(|existing| dowse::same_root_path(existing, dir))
+        {
+            continue;
+        }
+        seen.push(dir.to_path_buf());
+        out.push(RecommendedDirDto {
+            kind: kind.to_string(),
+            path: dowse::display_path(&dir.to_string_lossy()),
+        });
+    }
+    out
+}
+
+/// 返回当前机器上真实存在的标准用户常用目录（桌面 / 文档 / 下载），供首次冷启动一键建索引。
+#[tauri::command]
+pub fn get_recommended_dirs() -> Vec<RecommendedDirDto> {
+    let Some(user_dirs) = directories::UserDirs::new() else {
+        return Vec::new();
+    };
+    collect_recommended_dirs(&[
+        ("desktop", user_dirs.desktop_dir()),
+        ("documents", user_dirs.document_dir()),
+        ("downloads", user_dirs.download_dir()),
+    ])
+}
+
+// ── AI / MCP 一键接入信息与外部白名单链接 ──────────────────────────────────────
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct McpInfoDto {
+    pub version: String,
+    pub binary_path: String,
+    pub claude_code_command: String,
+    pub mcp_json: String,
+}
+
+#[derive(Serialize)]
+struct McpServersDoc<'a> {
+    #[serde(rename = "mcpServers")]
+    mcp_servers: McpDowseMap<'a>,
+}
+
+#[derive(Serialize)]
+struct McpDowseMap<'a> {
+    dowse: McpServerEntry<'a>,
+}
+
+#[derive(Serialize)]
+struct McpServerEntry<'a> {
+    command: &'a str,
+    args: [&'a str; 1],
+}
+
+fn resolve_cli_binary_near(exe_path: Option<&Path>) -> String {
+    if let Some(parent) = exe_path.and_then(|p| p.parent()) {
+        for name in ["dowse.exe", "dowse-x86_64-pc-windows-msvc.exe", "dowse"] {
+            let candidate = parent.join(name);
+            if candidate.is_file() {
+                return dowse::display_path(&candidate.to_string_lossy());
+            }
+        }
+    }
+    "dowse".to_string()
+}
+
+fn build_mcp_info_for_binary(version: &str, binary_path: String) -> McpInfoDto {
+    let claude_code_command = if binary_path == "dowse" {
+        "claude mcp add --transport stdio dowse -- dowse mcp".to_string()
+    } else {
+        let escaped = binary_path.replace('"', "\\\"");
+        format!("claude mcp add --transport stdio dowse -- \"{escaped}\" mcp")
+    };
+    let doc = McpServersDoc {
+        mcp_servers: McpDowseMap {
+            dowse: McpServerEntry {
+                command: &binary_path,
+                args: ["mcp"],
+            },
+        },
+    };
+    let mcp_json = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| {
+        "{\"mcpServers\":{\"dowse\":{\"command\":\"dowse\",\"args\":[\"mcp\"]}}}".to_string()
+    });
+    McpInfoDto {
+        version: version.to_string(),
+        binary_path,
+        claude_code_command,
+        mcp_json,
+    }
+}
+
+/// 返回当前应用版本号、`dowse` CLI 可执行文件路径，以及可直接复制的 Claude Code /
+/// Cursor / Claude Desktop MCP 接入配置。
+#[tauri::command]
+pub fn get_mcp_info() -> McpInfoDto {
+    let exe = std::env::current_exe().ok();
+    let binary_path = resolve_cli_binary_near(exe.as_deref());
+    build_mcp_info_for_binary(env!("CARGO_PKG_VERSION"), binary_path)
+}
+
+const ALLOWED_EXTERNAL_URL_BASES: [&str; 2] = [
+    "https://github.com/ltspace/dowse",
+    "https://lter.space/dowse",
+];
+
+fn validate_allowed_external_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err("不允许打开该外部链接".to_string());
+    }
+    let allowed = ALLOWED_EXTERNAL_URL_BASES.iter().any(|base| {
+        trimmed == *base
+            || trimmed.strip_prefix(base).is_some_and(|rest| {
+                rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+            })
+    });
+    if !allowed {
+        return Err("链接不在允许的官方域名白名单内".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// 仅允许打开 Dowse 官方 GitHub 仓库或文档站链接，杜绝暴露任意 URL/Shell 启动器。
+#[tauri::command]
+pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let safe_url = validate_allowed_external_url(&url)?;
+    app.opener()
+        .open_url(safe_url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("dowse-cmd-test-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn recommended_dirs_filters_nonexistent_and_deduplicates() {
+        let tmp = TempDir::new("rec-dirs");
+        let desktop = tmp.0.join("Desktop");
+        let docs = tmp.0.join("Documents");
+        let missing = tmp.0.join("DownloadsMissing");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+
+        let got = collect_recommended_dirs(&[
+            ("desktop", Some(desktop.as_path())),
+            ("documents", Some(docs.as_path())),
+            ("downloads", Some(missing.as_path())),
+            ("duplicate", Some(desktop.as_path())),
+        ]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].kind, "desktop");
+        assert_eq!(got[1].kind, "documents");
+    }
+
+    #[test]
+    fn mcp_info_formats_fallback_and_resolved_sidecar_cleanly() {
+        let fallback = build_mcp_info_for_binary("1.3.0", "dowse".to_string());
+        assert_eq!(fallback.version, "1.3.0");
+        assert_eq!(
+            fallback.claude_code_command,
+            "claude mcp add --transport stdio dowse -- dowse mcp"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&fallback.mcp_json).unwrap();
+        assert_eq!(parsed["mcpServers"]["dowse"]["command"], "dowse");
+        assert_eq!(parsed["mcpServers"]["dowse"]["args"][0], "mcp");
+
+        let tmp = TempDir::new("mcp-bin");
+        let app_exe = tmp.0.join("dowse-app.exe");
+        let cli_exe = tmp.0.join("dowse.exe");
+        std::fs::write(&app_exe, b"").unwrap();
+        std::fs::write(&cli_exe, b"").unwrap();
+        let resolved = resolve_cli_binary_near(Some(&app_exe));
+        assert!(resolved.ends_with("dowse.exe"));
+        assert!(!resolved.starts_with(r"\\?\"));
+
+        let spaced =
+            build_mcp_info_for_binary("1.3.0", r"C:\Program Files\dowse\dowse.exe".to_string());
+        assert_eq!(
+            spaced.claude_code_command,
+            r#"claude mcp add --transport stdio dowse -- "C:\Program Files\dowse\dowse.exe" mcp"#
+        );
+        let parsed_spaced: serde_json::Value = serde_json::from_str(&spaced.mcp_json).unwrap();
+        assert_eq!(
+            parsed_spaced["mcpServers"]["dowse"]["command"],
+            r"C:\Program Files\dowse\dowse.exe"
+        );
+    }
+
+    #[test]
+    fn external_url_allowlist_permits_official_and_rejects_lookalikes() {
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/ltspace/dowse/releases/latest")
+                .unwrap(),
+            "https://github.com/ltspace/dowse/releases/latest"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://github.com/ltspace/dowse").unwrap(),
+            "https://github.com/ltspace/dowse"
+        );
+        assert_eq!(
+            validate_allowed_external_url("https://lter.space/dowse/guide/").unwrap(),
+            "https://lter.space/dowse/guide/"
+        );
+
+        for bad in [
+            "",
+            "https://github.com/ltspace/dowse-evil",
+            "https://lter.space/dowse.evil.com/guide",
+            "http://github.com/ltspace/dowse",
+            "https://evil.example/https://github.com/ltspace/dowse",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://github.com/ltspace/dowse/releases latest",
+        ] {
+            assert!(
+                validate_allowed_external_url(bad).is_err(),
+                "应当拒绝非白名单 URL: {bad}"
+            );
+        }
+    }
 }

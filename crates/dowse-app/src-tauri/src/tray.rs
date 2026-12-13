@@ -276,7 +276,7 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
     Submenu::with_items(app, s.folders_submenu, true, &refs)
 }
 
-fn root_doc_count(app: &AppHandle, root: &std::path::Path) -> u64 {
+pub(crate) fn root_doc_count(app: &AppHandle, root: &std::path::Path) -> u64 {
     app.state::<SearchState>()
         .0
         .lock()
@@ -468,16 +468,7 @@ fn add_folder(app: &AppHandle) {
 fn spawn_add_or_bootstrap(app: &AppHandle, target: PathBuf) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let meta_state = crate::config::index_dir()
-            .and_then(|dir| dowse::inspect_index_meta(&dir))
-            .map_err(|err| err.to_string());
-        let result = match meta_state {
-            Ok(dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild) => {
-                crate::rebuild::perform_rebuild(&app, target)
-            }
-            Ok(dowse::IndexMetaState::Valid(_)) => crate::rebuild::perform_add_root(&app, target),
-            Err(err) => Err(err),
-        };
+        let result = crate::rebuild::perform_add_or_bootstrap(&app, target);
         app.state::<RebuildGuard>().end();
         match result {
             Ok(stats) => {
