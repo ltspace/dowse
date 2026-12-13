@@ -118,6 +118,10 @@ test('Issue #80: 已有索引时添加文件夹失败绝不提供覆盖全量重
 		resolveErrorRecovery({ hasIndex: true, rootCount: 1, failedAction: 'rebuild' }),
 		{ primary: 'retry-rebuild', canDismiss: true }
 	);
+	assert.deepEqual(
+		resolveErrorRecovery({ hasIndex: true, rootCount: 4, failedAction: 'rebuild-all' }),
+		{ primary: 'retry-rebuild', canDismiss: true }
+	);
 });
 
 test('Issue #80: 尚无索引时首次建索引失败仍允许重新选择目录', () => {

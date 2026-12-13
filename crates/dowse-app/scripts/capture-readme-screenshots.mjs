@@ -446,7 +446,48 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 				case 'get_hotkey':
 					return 'Alt+Backquote';
 				case 'get_config':
-					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang, theme };
+					return {
+						hotkey: 'Alt+Backquote',
+						autostart_enabled: true,
+						lang,
+						theme,
+						pinned: false,
+						window_position: null
+					};
+				case 'list_indexed_roots':
+					return [
+						{
+							path: 'D:\\code\\opencode',
+							display_path: 'D:\\code\\opencode',
+							doc_count: 18420
+						}
+					];
+				case 'get_recommended_dirs':
+					return [
+						{ kind: 'desktop', path: 'C:\\Users\\dev\\Desktop' },
+						{ kind: 'documents', path: 'C:\\Users\\dev\\Documents' },
+						{ kind: 'downloads', path: 'C:\\Users\\dev\\Downloads' }
+					];
+				case 'get_mcp_info':
+					return {
+						version: '1.3.0',
+						binary_path: 'C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe',
+						claude_code_command:
+							'claude mcp add --transport stdio dowse -- "C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe" mcp',
+						mcp_json:
+							'{\n  "mcpServers": {\n    "dowse": {\n      "command": "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}'
+					};
+				case 'rebuild_all_roots':
+				case 'rebuild_single_root':
+				case 'add_root':
+				case 'rebuild_index':
+					return { indexed: 18420, skipped: 12, seconds: 1.4, ocr_pending: 0, skipped_oversize: 0 };
+				case 'remove_indexed_root':
+					return { removed: 420 };
+				case 'reset_window_position':
+				case 'open_external_url':
+				case 'plugin:clipboard-manager|write_text':
+					return null;
 				case 'set_theme':
 					return null;
 				case 'get_storage_info':

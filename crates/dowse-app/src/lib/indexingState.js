@@ -84,7 +84,7 @@ export function reduceIndexingView(state, event) {
 }
 
 /**
- * @typedef {'rebuild' | 'add-root' | null} FailedIndexingAction
+ * @typedef {'rebuild' | 'rebuild-all' | 'add-root' | null} FailedIndexingAction
  * @typedef {'pick-rebuild' | 'add-root' | 'retry-rebuild' | 'dismiss-only'} ErrorPrimaryAction
  */
 
@@ -104,7 +104,7 @@ export function resolveErrorRecovery({ hasIndex, rootCount, failedAction }) {
 		return { primary: 'add-root', canDismiss: hasIndex === true };
 	}
 	if (hasExistingRoots) {
-		if (failedAction === 'rebuild' && rootCount === 1) {
+		if (failedAction === 'rebuild-all' || (failedAction === 'rebuild' && rootCount === 1)) {
 			return { primary: 'retry-rebuild', canDismiss: true };
 		}
 		return { primary: 'dismiss-only', canDismiss: true };

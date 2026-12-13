@@ -442,6 +442,128 @@ pub fn perform_rebuild_root(app: &AppHandle, root: PathBuf) -> Result<IndexStats
     })
 }
 
+/// 将前端传入的目录参数解析回 `meta.json` 中登记的**原样** `PathBuf`。
+/// `dowse::remove_root` 按 `meta.roots` 精确匹配（且允许目标目录已从磁盘删除），
+/// 先尝试字面相等、再退回 `dowse::same_root_path` 归一匹配，保证无论带不带 `\\?\`
+/// 前缀都能取回原始注册项。
+pub fn resolve_registered_root(index_dir: &Path, dir: &str) -> Result<PathBuf, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径不能为空".to_string());
+    }
+    let roots = dowse::registered_roots(index_dir).map_err(|e| e.to_string())?;
+    let candidate = Path::new(trimmed);
+    if let Some(exact) = roots.iter().find(|r| r.as_path() == candidate) {
+        return Ok(exact.clone());
+    }
+    if let Some(matched) = roots
+        .into_iter()
+        .find(|r| dowse::same_root_path(r, candidate))
+    {
+        return Ok(matched);
+    }
+    Err(format!(
+        "目录 {} 不是已注册的索引目录",
+        dowse::display_path(trimmed)
+    ))
+}
+
+/// 统一判断"添加文件夹"应当走首次全量引导还是增量追加：
+/// - 尚未建过索引、元数据需要重建、或现有根已被全部移除为空列表时，走代际 `perform_rebuild`；
+/// - 已有至少 1 个有效根时，走无损增量的 `perform_add_root`。
+pub fn perform_add_or_bootstrap(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto, String> {
+    let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+    match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
+        dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild => {
+            let canonical = target
+                .canonicalize()
+                .map_err(|_| "目录不存在".to_string())?;
+            perform_rebuild(app, canonical)
+        }
+        dowse::IndexMetaState::Valid(roots) if roots.is_empty() => {
+            let canonical = target
+                .canonicalize()
+                .map_err(|_| "目录不存在".to_string())?;
+            perform_rebuild(app, canonical)
+        }
+        dowse::IndexMetaState::Valid(_) => perform_add_root(app, target),
+    }
+}
+
+/// 重建全部已注册索引根（设置面板「保存并立即重建 / 立即重建」入口）：
+/// - 若当前仅有 1 个根，直接走代际全量 `perform_rebuild`；
+/// - 若当前有 2 个及以上根，在同一次 `RebuildGuard` 独占期内依次对每个已注册根执行
+///   `dowse::rebuild_root_with_progress`，全程复用同一个 `IndexUpdater`、推送进度事件，
+///   既让最新规则对所有根完整生效，又绝不抹掉任何兄弟根目录。
+pub fn perform_rebuild_all_roots(app: &AppHandle) -> Result<IndexStatsDto, String> {
+    let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+    let roots = dowse::registered_roots(&index_dir).map_err(|e| e.to_string())?;
+    if roots.is_empty() {
+        return Err("当前没有已注册的索引目录".to_string());
+    }
+    if roots.len() == 1 {
+        return perform_rebuild(app, roots.into_iter().next().expect("checked len == 1"));
+    }
+
+    let start = Instant::now();
+    app.state::<WatchController>().stop();
+    app.state::<IndexingStatus>().begin_text();
+    crate::tray::set_busy(app, true);
+    crate::tray::refresh_tooltip(app);
+
+    let mut updater = match dowse::IndexUpdater::open(&index_dir) {
+        Ok(updater) => updater,
+        Err(err) => return fail_root_op(app, &index_dir, err.to_string()),
+    };
+
+    let mut total_indexed = 0usize;
+    let mut total_skipped = 0usize;
+
+    for root in roots {
+        let app_for_progress = app.clone();
+        match dowse::rebuild_root_with_progress(&index_dir, &root, &mut updater, move |progress| {
+            emit_text_progress(&app_for_progress, progress);
+        }) {
+            Ok(stats) => {
+                total_indexed += stats.indexed;
+                total_skipped += stats.skipped;
+            }
+            Err(err) => {
+                drop(updater);
+                if let Ok(searcher) = dowse::Searcher::open(&index_dir) {
+                    app.state::<SearchState>().replace(searcher);
+                }
+                return fail_root_op(app, &index_dir, err.to_string());
+            }
+        }
+    }
+    drop(updater);
+
+    let ocr_pending = dowse::OcrQueue::for_index_dir(&index_dir).pending_len();
+
+    let new_searcher = match dowse::Searcher::open(&index_dir) {
+        Ok(searcher) => searcher,
+        Err(err) => return fail_root_op(app, &index_dir, err.to_string()),
+    };
+    app.state::<SearchState>().replace(new_searcher);
+
+    restart_watch_after_root_op(app, &index_dir);
+
+    app.state::<IndexingStatus>().begin_ocr(ocr_pending);
+    emit_indexing_settled(app);
+    crate::tray::set_busy(app, false);
+    crate::tray::refresh_menu(app);
+    crate::tray::refresh_tooltip(app);
+
+    Ok(IndexStatsDto {
+        indexed: total_indexed,
+        skipped: total_skipped,
+        seconds: start.elapsed().as_secs_f64(),
+        ocr_pending,
+        skipped_oversize: None,
+    })
+}
+
 /// 设置面板展示的索引存储概况：当前目录、默认目录、可用性、4 项产物占用与所在卷剩余空间。
 #[derive(Serialize, Clone)]
 pub struct StorageInfoDto {
@@ -740,5 +862,20 @@ mod tests {
         let multi_err = ensure_rebuild_target_allowed(&index_dir, &root_a_canonical)
             .expect_err("多根索引下全量重建应被拒绝");
         assert!(multi_err.contains("2"));
+
+        // resolve_registered_root 既能匹配带 \\?\ 的 canonical 路径，也能匹配剥除前缀的展示路径。
+        let root_b_registered = dowse::registered_roots(&index_dir)
+            .unwrap()
+            .into_iter()
+            .nth(1)
+            .unwrap();
+        let root_b_display = dowse::display_path(&root_b_registered.to_string_lossy());
+        assert_eq!(
+            resolve_registered_root(&index_dir, &root_b_display).unwrap(),
+            root_b_registered
+        );
+        assert!(
+            resolve_registered_root(&index_dir, &sandbox.0.join("nope").to_string_lossy()).is_err()
+        );
     }
 }

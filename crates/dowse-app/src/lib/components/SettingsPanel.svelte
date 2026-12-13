@@ -24,33 +24,44 @@
 	import { fade, scale } from 'svelte/transition';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
-	import type { IndexRules, LangOption, StorageInfo, ThemeOption } from '../types';
+	import type {
+		IndexedRoot,
+		IndexRules,
+		LangOption,
+		McpInfo,
+		StorageInfo,
+		ThemeOption
+	} from '../types';
 	import { t, LANG_OVERRIDE_KEY } from '../i18n';
 	import { applyThemePreference, getThemePreference } from '../theme';
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 
+	const RELEASES_URL = 'https://github.com/ltspace/dowse/releases/latest';
+
 	let {
 		roots,
 		onclose,
 		onrebuild,
+		onrootschanged,
 		onstoragechanged
 	}: {
-		/** 已注册的全部索引根（display_path 清洗过）。"立即重建"只在恰好一个
-		 * 根时可用——`rebuild_index` 命令用单个目标目录整体替换索引，多根
-		 * 场景下这么做会把其它根一并冲掉，而多根索引目前没有暴露"重建全部
-		 * 根"的前端命令（只有托盘每根子菜单的单根重建）。 */
+		/** 父组件当前已知的已注册索引根列表（初始兜底展示用，挂载后会拉取带文档计数的权威列表）。 */
 		roots: string[];
 		onclose: () => void;
-		/** 保存成功后触发一次重建——父组件负责实际调用 rebuild_index 并接管
-		 * 引导层展示，这里只管发出"该重建了"的意图。 */
+		/** 保存规则后触发全部已注册目录重建——父组件负责关闭面板并展示全屏实时进度引导层。 */
 		onrebuild: () => void;
+		/** 面板内增删或单根重建完成后通知父组件刷新索引状态与当前搜索结果。 */
+		onrootschanged?: (ocrPending?: number) => void;
 		/** 存储位置迁移完成后通知父组件刷新索引状态（根目录/文档数/可用性）。 */
 		onstoragechanged?: () => void;
 	} = $props();
 
+	type SettingsTab = 'general' | 'rules' | 'mcp';
+
 	// 当前分区，默认停在「通用」。
-	let tab = $state<'general' | 'rules'>('general');
+	let tab = $state<SettingsTab>('general');
+	let tabIndex = $derived(tab === 'general' ? 0 : tab === 'rules' ? 1 : 2);
 
 	let cardEl: HTMLDivElement | undefined = $state();
 
@@ -60,6 +71,21 @@
 	let theme = $state<ThemeOption>(getThemePreference());
 	let lang = $state<LangOption>('auto');
 	let langChanged = $state(false); // 改过语言 → 显示"重启后生效"
+	let hasCustomWindowPosition = $state(false);
+	let windowPosMsg = $state('');
+
+	// ── AI / MCP 与应用版本信息 ─────────────────────────────────────────────
+	let mcpInfo = $state<McpInfo | null>(null);
+	let copiedTarget = $state<'claude' | 'json' | null>(null);
+	let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// ── 多根索引目录管理状态（「索引与规则」顶部） ──────────────────────────
+	let indexedRoots = $state<IndexedRoot[]>([]);
+	let rootsLoaded = $state(false);
+	let rootsLoading = $state(true);
+	let rootsBusy = $state(false);
+	let rootsMsg = $state('');
+	let rootsMsgKind = $state<'info' | 'success' | 'error'>('info');
 
 	// ── 索引存储位置状态（Issue #71） ───────────────────────────────────────
 	let storageInfo = $state<StorageInfo | null>(null);
@@ -125,7 +151,8 @@
 	let saved = $state(false);
 	let saveError = $state('');
 
-	let canRebuild = $derived(roots.length === 1);
+	let effectiveRootCount = $derived(rootsLoaded ? indexedRoots.length : roots.length);
+	let canRebuild = $derived(effectiveRootCount >= 1 && !rootsBusy);
 	let excludeDirsEl: HTMLTextAreaElement | undefined = $state();
 
 	function applyRules(rules: IndexRules) {
@@ -172,15 +199,137 @@
 	}
 
 	// ── 分区切换 ────────────────────────────────────────────────────────────
-	function setTab(next: 'general' | 'rules') {
+	function setTab(next: SettingsTab) {
 		tab = next;
-		// 切到索引规则区、且字段已解禁时，把焦点交给第一个文本框，用户即可
-		// 直接打字（loading 期间字段 disabled，对其 focus 是 no-op，跳过）。
-		if (next === 'rules' && !loading) {
+		// 切到索引与规则区、且字段已解禁时，保持卡片焦点以吞掉全局快捷键。
+		if (next === 'rules' && !loading && effectiveRootCount === 0) {
 			tick().then(() => excludeDirsEl?.focus());
 		} else {
-			// 通用区没有主文本输入，焦点回卡片即可保证面板继续吞掉全局快捷键。
 			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	// ── 多根索引目录管理 ────────────────────────────────────────────────────
+	async function refreshIndexedRoots() {
+		rootsLoading = true;
+		try {
+			const list = await api.listIndexedRoots();
+			if (Array.isArray(list)) {
+				indexedRoots = list;
+				rootsLoaded = true;
+			}
+		} catch {
+			// 保底回退父组件传入的 roots 字符串数组（例如部分单测或旧 mock 环境）。
+			if (!rootsLoaded) {
+				indexedRoots = roots.map((r) => ({ path: r, display_path: r, doc_count: 0 }));
+			}
+		} finally {
+			rootsLoading = false;
+		}
+	}
+
+	async function handleAddFolder() {
+		if (rootsBusy || storageMigrating) return;
+		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
+		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) {
+			tick().then(() => cardEl?.focus());
+			return;
+		}
+		rootsBusy = true;
+		rootsMsg = t.setFolderAdding;
+		rootsMsgKind = 'info';
+		try {
+			const stats = await api.addRoot(dir);
+			await refreshIndexedRoots();
+			void refreshStorageInfo();
+			rootsMsg = t.setFolderAdded(stats.indexed.toLocaleString('en-US'));
+			rootsMsgKind = 'success';
+			onrootschanged?.(stats.ocr_pending);
+		} catch (err) {
+			rootsMsg = t.toastRebuildFailed(String(err));
+			rootsMsgKind = 'error';
+		} finally {
+			rootsBusy = false;
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	async function handleRebuildSingleRoot(dir: string) {
+		if (rootsBusy || storageMigrating) return;
+		rootsBusy = true;
+		rootsMsg = t.setFolderRebuilding;
+		rootsMsgKind = 'info';
+		try {
+			const stats = await api.rebuildSingleRoot(dir);
+			await refreshIndexedRoots();
+			void refreshStorageInfo();
+			rootsMsg = t.setFolderRebuilt(stats.indexed.toLocaleString('en-US'));
+			rootsMsgKind = 'success';
+			onrootschanged?.(stats.ocr_pending);
+		} catch (err) {
+			rootsMsg = t.toastRebuildFailed(String(err));
+			rootsMsgKind = 'error';
+		} finally {
+			rootsBusy = false;
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	async function handleRemoveRoot(dir: string) {
+		if (rootsBusy || storageMigrating) return;
+		rootsBusy = true;
+		rootsMsg = t.setFolderRemoving;
+		rootsMsgKind = 'info';
+		try {
+			const stats = await api.removeIndexedRoot(dir);
+			await refreshIndexedRoots();
+			void refreshStorageInfo();
+			rootsMsg = t.setFolderRemoved(stats.removed.toLocaleString('en-US'));
+			rootsMsgKind = 'success';
+			onrootschanged?.();
+		} catch (err) {
+			rootsMsg = String(err);
+			rootsMsgKind = 'error';
+		} finally {
+			rootsBusy = false;
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	// ── 窗口位置重置与 AI / MCP 操作 ────────────────────────────────────────
+	async function handleResetWindowPosition() {
+		try {
+			await api.resetWindowPosition();
+			hasCustomWindowPosition = false;
+			windowPosMsg = t.setWindowPosResetDone;
+		} catch (err) {
+			console.error('resetWindowPosition failed', err);
+		} finally {
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	async function openReleasesPage() {
+		try {
+			await api.openExternalUrl(RELEASES_URL);
+		} catch (err) {
+			console.error('openExternalUrl failed', err);
+		}
+	}
+
+	async function copyMcpSnippet(target: 'claude' | 'json', text: string) {
+		if (!text) return;
+		try {
+			await api.copyText(text);
+			copiedTarget = target;
+			if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer);
+			copyFeedbackTimer = setTimeout(() => {
+				copiedTarget = null;
+				copyFeedbackTimer = null;
+			}, 1800);
+		} catch (err) {
+			console.error('copyText failed', err);
 		}
 	}
 
@@ -330,6 +479,7 @@
 				storageMsgKind = 'success';
 			}
 			onstoragechanged?.();
+			void refreshIndexedRoots();
 		} catch (err) {
 			storageMsg = t.setStorageMigrateFailed(String(err));
 			storageMsgKind = 'error';
@@ -361,7 +511,7 @@
 	}
 
 	function requestClose() {
-		if (storageMigrating) return;
+		if (storageMigrating || rootsBusy) return;
 		onclose();
 	}
 
@@ -388,6 +538,7 @@
 				hotkeyLabel = formatHotkey(cfg.hotkey);
 				autostartEnabled = cfg.autostart_enabled;
 				lang = cfg.lang;
+				hasCustomWindowPosition = Array.isArray(cfg.window_position);
 				if (cfg.theme) {
 					theme = cfg.theme;
 					applyThemePreference(cfg.theme);
@@ -398,6 +549,14 @@
 			});
 
 		void refreshStorageInfo();
+		void refreshIndexedRoots();
+
+		api
+			.getMcpInfo()
+			.then((info) => {
+				if (info) mcpInfo = info;
+			})
+			.catch(() => {});
 
 		// 索引规则初值（原逻辑）。
 		api
@@ -409,6 +568,10 @@
 			.finally(() => {
 				loading = false;
 			});
+
+		return () => {
+			if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer);
+		};
 	});
 </script>
 
@@ -464,8 +627,8 @@
 		in:scale={{ duration: 130, start: 0.97, opacity: 0 }}
 	>
 		<div class="head">
-			<div class="tabs" role="tablist" style="--tab-idx: {tab === 'general' ? 0 : 1};">
-				<span class="tab-pill" aria-hidden="true"></span>
+			<div class="tabs" role="tablist" style="--tab-idx: {tabIndex};">
+				<span class="tab-pill tab-glider" aria-hidden="true"></span>
 				<button
 					type="button"
 					class="tab"
@@ -486,12 +649,22 @@
 				>
 					{t.setTabRules}
 				</button>
+				<button
+					type="button"
+					class="tab"
+					class:active={tab === 'mcp'}
+					role="tab"
+					aria-selected={tab === 'mcp'}
+					onclick={() => setTab('mcp')}
+				>
+					{t.setTabMcp}
+				</button>
 			</div>
 			<button
 				type="button"
 				class="close"
 				onclick={requestClose}
-				disabled={storageMigrating}
+				disabled={storageMigrating || rootsBusy}
 				aria-label={t.setCloseLabel}
 			>
 				<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -581,6 +754,27 @@
 				{/if}
 			</div>
 
+			<!-- 自定义窗口位置重置（Issue #41：仅在记住了用户拖拽坐标时展示） -->
+			{#if hasCustomWindowPosition || windowPosMsg}
+				<div class="field">
+					<div class="field-inline">
+						<span class="field-label">{t.setWindowPosLabel}</span>
+						{#if hasCustomWindowPosition}
+							<button
+								type="button"
+								class="mini-btn"
+								onclick={handleResetWindowPosition}
+							>
+								{t.setWindowPosReset}
+							</button>
+						{/if}
+					</div>
+					{#if windowPosMsg}
+						<p class="status success">{windowPosMsg}</p>
+					{/if}
+				</div>
+			{/if}
+
 			<!-- 索引存储位置（Issue #71） -->
 			<div class="field storage-field">
 				<div class="field-inline">
@@ -652,8 +846,76 @@
 					</p>
 				{/if}
 			</div>
-		{:else}
-			<!-- 索引规则（原三项原样迁入，保留 保存/立即重建 逻辑） -->
+
+			<!-- 版本号与发布页检查更新 -->
+			<div class="about-row">
+				<span class="version-label mono">{t.setVersionLabel(mcpInfo?.version ?? '1.3.0')}</span>
+				<button type="button" class="mini-btn" onclick={openReleasesPage}>
+					{t.setCheckUpdates}
+				</button>
+			</div>
+		{:else if tab === 'rules'}
+			<!-- 多根索引目录管理 -->
+			<div class="field folders-field">
+				<div class="field-inline">
+					<span class="field-label">{t.setFoldersLabel}</span>
+					<button
+						type="button"
+						class="mini-btn primary"
+						onclick={handleAddFolder}
+						disabled={rootsBusy || saving || storageMigrating}
+					>
+						{t.setFoldersAdd}
+					</button>
+				</div>
+				<div class="roots-list" role="list">
+					{#if rootsLoading && !rootsLoaded && roots.length === 0}
+						<div class="roots-empty">…</div>
+					{:else if indexedRoots.length === 0 && (!rootsLoading || rootsLoaded)}
+						<div class="roots-empty">{t.setFoldersEmpty}</div>
+					{:else}
+						{#each indexedRoots as root (root.path)}
+							<div class="root-row" role="listitem">
+								<span class="root-row-path mono" title={root.display_path}>
+									{middleEllipsis(root.display_path, 36)}
+								</span>
+								<span class="root-doc-badge mono">
+									{t.setFolderDocs(root.doc_count.toLocaleString('en-US'))}
+								</span>
+								<div class="root-row-actions">
+									<button
+										type="button"
+										class="ghost-action"
+										onclick={() => handleRebuildSingleRoot(root.path)}
+										disabled={rootsBusy || saving}
+									>
+										{t.setFolderRebuild}
+									</button>
+									<button
+										type="button"
+										class="ghost-action danger"
+										onclick={() => handleRemoveRoot(root.path)}
+										disabled={rootsBusy || saving}
+									>
+										{t.setFolderRemove}
+									</button>
+								</div>
+							</div>
+						{/each}
+					{/if}
+				</div>
+				{#if rootsMsg}
+					<p
+						class="status"
+						class:success={rootsMsgKind === 'success'}
+						class:error={rootsMsgKind === 'error'}
+					>
+						{rootsMsg}
+					</p>
+				{/if}
+			</div>
+
+			<!-- 索引规则（原三项原样迁入，支持任意根目录数一键保存并重建） -->
 			<div class="field">
 				<label class="field-label" for="rp-exclude-dirs">{t.rpExcludeDirsLabel}</label>
 				<textarea
@@ -706,7 +968,7 @@
 			{/if}
 
 			<div class="actions">
-				<button type="button" class="save" onclick={handleSave} disabled={loading || saving}>
+				<button type="button" class="save" onclick={handleSave} disabled={loading || saving || rootsBusy}>
 					{saving ? t.rpSaving : t.rpSave}
 				</button>
 				<button
@@ -715,7 +977,7 @@
 					onclick={handleSaveAndRebuild}
 					disabled={loading || saving || !canRebuild}
 				>
-					{t.rpRebuildNow}
+					{t.rpSaveAndRebuild}
 				</button>
 			</div>
 
@@ -725,11 +987,68 @@
 			{#if saveError}
 				<p class="status error">{saveError}</p>
 			{/if}
-			{#if roots.length === 0}
+			{#if effectiveRootCount === 0}
 				<p class="field-hint">{t.rpRebuildNoIndexHint}</p>
-			{:else if !canRebuild}
-				<p class="field-hint">{t.rpRebuildMultiRootHint}</p>
 			{/if}
+		{:else}
+			<!-- AI / MCP 一键接入只读卡片 -->
+			<div class="mcp-intro">
+				<div class="mcp-head">
+					<span class="mcp-badge mono">stdio · MCP</span>
+					<span class="mcp-title">{t.mcpIntroTitle}</span>
+				</div>
+				<p class="field-hint">{t.mcpIntroDesc}</p>
+			</div>
+
+			<div class="field">
+				<span class="field-label">{t.mcpBinaryLabel}</span>
+				<div class="storage-path mono selectable" title={mcpInfo?.binary_path ?? 'dowse'}>
+					{middleEllipsis(mcpInfo?.binary_path ?? 'dowse', 52)}
+				</div>
+			</div>
+
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.mcpClaudeCodeLabel}</span>
+					<button
+						type="button"
+						class="mini-btn"
+						class:primary={copiedTarget === 'claude'}
+						onclick={() =>
+							copyMcpSnippet(
+								'claude',
+								mcpInfo?.claude_code_command ??
+									'claude mcp add --transport stdio dowse -- dowse mcp'
+							)}
+					>
+						{copiedTarget === 'claude' ? t.mcpCopied : t.mcpCopy}
+					</button>
+				</div>
+				<div class="code-well mono selectable">
+					<code>{mcpInfo?.claude_code_command ?? 'claude mcp add --transport stdio dowse -- dowse mcp'}</code>
+				</div>
+			</div>
+
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.mcpJsonLabel}</span>
+					<button
+						type="button"
+						class="mini-btn"
+						class:primary={copiedTarget === 'json'}
+						onclick={() =>
+							copyMcpSnippet(
+								'json',
+								mcpInfo?.mcp_json ??
+									'{\n  "mcpServers": {\n    "dowse": {\n      "command": "dowse",\n      "args": ["mcp"]\n    }\n  }\n}'
+							)}
+					>
+						{copiedTarget === 'json' ? t.mcpCopied : t.mcpCopyJson}
+					</button>
+				</div>
+				<pre class="code-well json-well mono selectable">{mcpInfo?.mcp_json ??
+						'{\n  "mcpServers": {\n    "dowse": {\n      "command": "dowse",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}'}</pre>
+			</div>
 		{/if}
 	</div>
 </div>
@@ -771,11 +1090,11 @@
 		justify-content: space-between;
 	}
 
-	/* 分区切换：带物理弹簧滑块的凹槽双联 Tab。 */
+	/* 分区切换：带物理弹簧滑块的凹槽三联 Tab。 */
 	.tabs {
 		position: relative;
 		display: inline-grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		padding: 2px;
 		background: var(--seg-track-bg);
 		border: 1px solid var(--panel-border);
@@ -787,7 +1106,7 @@
 		top: 2px;
 		bottom: 2px;
 		left: 2px;
-		width: calc((100% - 4px) / 2);
+		width: calc((100% - 4px) / 3);
 		border-radius: 5px;
 		background: var(--seg-pill-bg);
 		box-shadow: var(--seg-pill-shadow);
@@ -803,12 +1122,14 @@
 		font-size: 12px;
 		font-weight: 500;
 		letter-spacing: 0.02em;
-		padding: 4px 12px;
+		padding: 4px 11px;
 		border: none;
 		background: transparent;
 		border-radius: 5px;
 		color: var(--fg-tertiary);
 		cursor: default;
+		white-space: nowrap;
+		text-align: center;
 		transition: color 130ms ease-out;
 	}
 
@@ -1100,7 +1421,175 @@
 	}
 
 	.mini-btn:disabled,
-	.close:disabled {
+	.close:disabled,
+	.ghost-action:disabled {
 		opacity: 0.45;
+	}
+
+	.about-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding-top: 10px;
+		border-top: 1px solid var(--divider);
+	}
+
+	.version-label {
+		font-size: 11px;
+		color: var(--fg-tertiary);
+		letter-spacing: 0.01em;
+	}
+
+	/* 多根索引目录列表 */
+	.folders-field {
+		padding-bottom: 12px;
+		border-bottom: 1px solid var(--divider);
+	}
+
+	.roots-list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.roots-empty {
+		padding: 9px 10px;
+		font-size: 11.5px;
+		color: var(--fg-tertiary);
+		background: var(--input-bg);
+		border: 1px dashed var(--panel-border);
+		border-radius: var(--radius-chip);
+		text-align: center;
+	}
+
+	.root-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 8px 6px 10px;
+		background: var(--input-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		transition: border-color 110ms ease-out;
+	}
+
+	.root-row:hover {
+		border-color: color-mix(in srgb, var(--accent-border) 65%, var(--panel-border));
+	}
+
+	.root-row-path {
+		flex: 1;
+		min-width: 0;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		color: var(--fg-primary);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.root-doc-badge {
+		flex-shrink: 0;
+		font-size: 10.5px;
+		padding: 2px 6px;
+		border-radius: 999px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		color: var(--fg-secondary);
+	}
+
+	.root-row-actions {
+		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+	}
+
+	.ghost-action {
+		font: inherit;
+		font-size: 11px;
+		padding: 3px 7px;
+		border: none;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--fg-secondary);
+		cursor: default;
+		transition:
+			background 95ms ease-out,
+			color 95ms ease-out;
+	}
+
+	.ghost-action:hover:not(:disabled) {
+		background: var(--row-hover);
+		color: var(--fg-primary);
+	}
+
+	.ghost-action.danger:hover:not(:disabled) {
+		background: color-mix(in srgb, #ef4444 12%, transparent);
+		color: color-mix(in srgb, #ef4444 78%, var(--fg-primary));
+	}
+
+	/* AI / MCP 只读接入卡片 */
+	.mcp-intro {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		padding: 10px 12px;
+		background: var(--input-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+	}
+
+	.mcp-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.mcp-badge {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 500;
+		letter-spacing: 0.02em;
+		padding: 2px 6px;
+		border-radius: 4px;
+		background: var(--accent-soft);
+		border: 1px solid var(--accent-border);
+		color: var(--accent-strong);
+	}
+
+	.mcp-title {
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--fg-primary);
+	}
+
+	.selectable {
+		user-select: text;
+	}
+
+	.code-well {
+		margin: 0;
+		padding: 8px 10px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		line-height: 1.5;
+		color: var(--fg-primary);
+		background: var(--preview-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		overflow-x: auto;
+		white-space: nowrap;
+	}
+
+	.code-well code {
+		font-family: inherit;
+	}
+
+	.code-well.json-well {
+		white-space: pre;
+		max-height: 148px;
+		overflow-y: auto;
 	}
 </style>

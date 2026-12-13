@@ -13,6 +13,8 @@
 	type="button"
 	class="pin"
 	class:pinned
+	aria-pressed={pinned}
+	aria-label={pinned ? t.pinUnpin : t.pin}
 	title={pinned ? t.pinUnpin : t.pin}
 	{onclick}
 >
