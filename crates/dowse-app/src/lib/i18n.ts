@@ -69,6 +69,15 @@ interface Strings {
 	ocrEmpty: string;
 	previewLoading: string;
 	previewEmpty: string;
+	previewPageBadge: (page: number) => string;
+	previewLineBadge: (line: number) => string;
+	previewLineJumpBadge: (line: number, editor: string) => string;
+	previewOpenAtLineHint: (editor: string, line: number) => string;
+	previewPrevMatch: string;
+	previewNextMatch: string;
+	previewPrevMatchHint: string;
+	previewNextMatchHint: string;
+	previewMatchNavLabel: (current: number, total: number) => string;
 	resizePreviewPane: string;
 	// 结果列表 aria
 	resultListLabel: string;
@@ -123,7 +132,9 @@ interface Strings {
 	soHide: string;
 	soMaximize: string;
 	soNavigate: string;
+	soPreviewMatches: string;
 	soOpen: string;
+	soOpenAtLine: string;
 	soRevealFolder: string;
 	soCopyPath: string;
 	soFilterType: string;
@@ -194,6 +205,49 @@ interface Strings {
 	rpRebuildNow: string;
 	rpRebuildMultiRootHint: string;
 	rpRebuildNoIndexHint: string;
+	// 多根目录管理 / 冷启动快捷目录 / 窗口位置 / AI·MCP 与版本信息
+	setTabMcp: string;
+	esNoIndexQuickHint: string;
+	esQuickDesktop: string;
+	esQuickDocuments: string;
+	esQuickDownloads: string;
+	esChooseOtherFolder: string;
+	driveRootConfirmTitle: string;
+	driveRootConfirmBody: (drive: string) => string;
+	driveRootConfirmOk: string;
+	driveRootConfirmCancel: string;
+	setFoldersLabel: string;
+	setFoldersAdd: string;
+	setFoldersEmpty: string;
+	setFolderDocs: (count: string) => string;
+	setFolderRebuild: string;
+	setFolderRemove: string;
+	setFolderRebuilding: string;
+	setFolderAdding: string;
+	setFolderRemoving: string;
+	setFolderRebuilt: (count: string) => string;
+	setFolderAdded: (count: string) => string;
+	setFolderRemoved: (count: string) => string;
+	rpSaveAndRebuild: string;
+	setWindowPosLabel: string;
+	setWindowPosReset: string;
+	setWindowPosResetDone: string;
+	setVersionLabel: (version: string) => string;
+	setCheckUpdates: string;
+	mcpIntroTitle: string;
+	mcpIntroDesc: string;
+	mcpPillSecurity: string;
+	mcpPillArch: string;
+	mcpToolsLabel: string;
+	mcpPromptsLabel: string;
+	mcpBinaryLabel: string;
+	mcpClaudeCodeLabel: string;
+	mcpJsonLabel: string;
+	mcpCodexLabel: string;
+	mcpCopy: string;
+	mcpCopyJson: string;
+	mcpCopyToml: string;
+	mcpCopied: string;
 }
 
 const zh: Strings = {
@@ -239,6 +293,16 @@ const zh: Strings = {
 	ocrEmpty: '没有识别到文字，或者还在后台排队处理。',
 	previewLoading: '加载中…',
 	previewEmpty: '没有可预览的文本内容。',
+	previewPageBadge: (page) => `第 ${page} 页`,
+	previewLineBadge: (line) => `第 ${line} 行`,
+	previewLineJumpBadge: (line, editor) => `第 ${line} 行 · ${editor} ↗`,
+	previewOpenAtLineHint: (editor, line) =>
+		`在 ${editor} 中直达第 ${line} 行（点击或 Ctrl+Shift+Enter）`,
+	previewPrevMatch: '上一处命中',
+	previewNextMatch: '下一处命中',
+	previewPrevMatchHint: '上一处命中 (Alt+↑)',
+	previewNextMatchHint: '下一处命中 (Alt+↓)',
+	previewMatchNavLabel: (current, total) => `文内命中 ${current} / ${total}`,
 	resizePreviewPane: '调整结果与预览区域宽度',
 	resultListLabel: '搜索结果',
 	pinUnpin: '取消固定（恢复失焦自动隐藏）',
@@ -285,7 +349,9 @@ const zh: Strings = {
 	soHide: '隐藏',
 	soMaximize: '最大化',
 	soNavigate: '导航',
+	soPreviewMatches: '文内命中跳转',
 	soOpen: '打开',
+	soOpenAtLine: '直达命中行',
 	soRevealFolder: '跳转文件夹',
 	soCopyPath: '复制路径',
 	soFilterType: '筛选类型',
@@ -296,7 +362,7 @@ const zh: Strings = {
 	setTitle: '设置',
 	setCloseLabel: '关闭设置面板',
 	setTabGeneral: '通用',
-	setTabRules: '索引规则',
+	setTabRules: '索引与规则',
 	setHotkeyLabel: '呼出快捷键',
 	setHotkeyHint: '需包含至少一个修饰键（Ctrl / Alt / Shift / Win）加一个主键。',
 	setHotkeyChange: '改键',
@@ -354,7 +420,51 @@ const zh: Strings = {
 	rpLoadFailed: '规则加载失败，已显示默认值。',
 	rpRebuildNow: '立即重建',
 	rpRebuildMultiRootHint: '已注册多个索引目录，请到托盘菜单里逐个重建。',
-	rpRebuildNoIndexHint: '还没有索引目录，先在空态或托盘菜单里添加一个文件夹。'
+	rpRebuildNoIndexHint: '还没有索引目录，先在上方添加一个文件夹。',
+	setTabMcp: 'AI / MCP',
+	esNoIndexQuickHint: '一键索引常用文件夹，或手动指定任意目录。',
+	esQuickDesktop: '桌面',
+	esQuickDocuments: '文档',
+	esQuickDownloads: '下载',
+	esChooseOtherFolder: '选择其他文件夹…',
+	driveRootConfirmTitle: '确认索引整个磁盘根目录？',
+	driveRootConfirmBody: (drive) =>
+		`${drive} 是整个磁盘根目录，直接建索引会扫描大量系统与临时文件，耗时显著增加。通常建议优先选择具体的工作文件夹。\n\n确定仍要索引整个 ${drive} 吗？`,
+	driveRootConfirmOk: '继续索引',
+	driveRootConfirmCancel: '取消',
+	setFoldersLabel: '索引目录',
+	setFoldersAdd: '+ 添加文件夹',
+	setFoldersEmpty: '尚未添加索引目录。',
+	setFolderDocs: (count) => `${count} 篇`,
+	setFolderRebuild: '重建',
+	setFolderRemove: '移除',
+	setFolderRebuilding: '正在重建该目录索引…',
+	setFolderAdding: '正在索引新文件夹…',
+	setFolderRemoving: '正在移除目录…',
+	setFolderRebuilt: (count) => `已重建该目录，收录 ${count} 篇文档。`,
+	setFolderAdded: (count) => `已添加文件夹，收录 ${count} 篇文档。`,
+	setFolderRemoved: (count) => `已移除该目录，清理 ${count} 篇文档。`,
+	rpSaveAndRebuild: '保存并立即重建',
+	setWindowPosLabel: '窗口位置',
+	setWindowPosReset: '重置位置',
+	setWindowPosResetDone: '已恢复默认居中偏上位置。',
+	setVersionLabel: (version) => `Dowse v${version}`,
+	setCheckUpdates: '检查更新',
+	mcpIntroTitle: '本地只读 MCP 检索引擎',
+	mcpIntroDesc:
+		'通过 stdio 将本地全文与截图 OCR 索引接入 Claude Code、Cursor、Claude Desktop 与 Codex CLI，全程离线无上传。',
+	mcpPillSecurity: '只读快照 · 敏感凭据隔离 (.env / .ssh / 私钥)',
+	mcpPillArch: '多路 RRF 融合 · 近期时间线 · 页码/字符锚点直跳',
+	mcpToolsLabel: '工具',
+	mcpPromptsLabel: '指令',
+	mcpBinaryLabel: 'CLI 可执行文件',
+	mcpClaudeCodeLabel: 'Claude Code 一键接入',
+	mcpJsonLabel: 'Cursor / Claude Desktop 配置',
+	mcpCodexLabel: 'Codex CLI (~/.codex/config.toml)',
+	mcpCopy: '复制',
+	mcpCopyJson: '复制 JSON',
+	mcpCopyToml: '复制 TOML',
+	mcpCopied: '已复制 ✓'
 };
 
 const en: Strings = {
@@ -400,6 +510,16 @@ const en: Strings = {
 	ocrEmpty: 'No text recognized, or still queued in the background.',
 	previewLoading: 'Loading…',
 	previewEmpty: 'No previewable text content.',
+	previewPageBadge: (page) => `Page ${page}`,
+	previewLineBadge: (line) => `Line ${line}`,
+	previewLineJumpBadge: (line, editor) => `Line ${line} · ${editor} ↗`,
+	previewOpenAtLineHint: (editor, line) =>
+		`Open directly at line ${line} in ${editor} (Click or Ctrl+Shift+Enter)`,
+	previewPrevMatch: 'Previous match',
+	previewNextMatch: 'Next match',
+	previewPrevMatchHint: 'Previous match (Alt+↑)',
+	previewNextMatchHint: 'Next match (Alt+↓)',
+	previewMatchNavLabel: (current, total) => `Match ${current} of ${total} in file`,
 	resizePreviewPane: 'Resize results and preview panes',
 	resultListLabel: 'Search results',
 	pinUnpin: 'Unpin (resume auto-hide on blur)',
@@ -446,7 +566,9 @@ const en: Strings = {
 	soHide: 'Hide',
 	soMaximize: 'Maximize',
 	soNavigate: 'Navigate',
+	soPreviewMatches: 'Step matches',
 	soOpen: 'Open',
+	soOpenAtLine: 'Open at line',
 	soRevealFolder: 'Reveal folder',
 	soCopyPath: 'Copy path',
 	soFilterType: 'Filter type',
@@ -457,7 +579,7 @@ const en: Strings = {
 	setTitle: 'Settings',
 	setCloseLabel: 'Close settings',
 	setTabGeneral: 'General',
-	setTabRules: 'Index rules',
+	setTabRules: 'Index & Rules',
 	setHotkeyLabel: 'Toggle shortcut',
 	setHotkeyHint: 'Needs at least one modifier (Ctrl / Alt / Shift / Win) plus a main key.',
 	setHotkeyChange: 'Change',
@@ -517,7 +639,51 @@ const en: Strings = {
 	rpLoadFailed: 'Could not load rules; showing defaults.',
 	rpRebuildNow: 'Rebuild now',
 	rpRebuildMultiRootHint: 'Multiple index folders are registered; rebuild each one from the tray menu.',
-	rpRebuildNoIndexHint: 'No index folder yet — add one from the empty state or the tray menu first.'
+	rpRebuildNoIndexHint: 'No indexed folder yet — add a folder above first.',
+	setTabMcp: 'AI / MCP',
+	esNoIndexQuickHint: 'Index a common folder in one click, or choose another folder.',
+	esQuickDesktop: 'Desktop',
+	esQuickDocuments: 'Documents',
+	esQuickDownloads: 'Downloads',
+	esChooseOtherFolder: 'Choose folder…',
+	driveRootConfirmTitle: 'Index entire drive root?',
+	driveRootConfirmBody: (drive) =>
+		`${drive} is an entire drive root. Indexing it directly includes system and temporary files and takes much longer. Picking a specific work folder is recommended.\n\nIndex ${drive} anyway?`,
+	driveRootConfirmOk: 'Index anyway',
+	driveRootConfirmCancel: 'Cancel',
+	setFoldersLabel: 'Indexed folders',
+	setFoldersAdd: '+ Add folder',
+	setFoldersEmpty: 'No indexed folders yet.',
+	setFolderDocs: (count) => `${count} docs`,
+	setFolderRebuild: 'Rebuild',
+	setFolderRemove: 'Remove',
+	setFolderRebuilding: 'Rebuilding folder index…',
+	setFolderAdding: 'Indexing new folder…',
+	setFolderRemoving: 'Removing folder…',
+	setFolderRebuilt: (count) => `Folder rebuilt · ${count} documents indexed.`,
+	setFolderAdded: (count) => `Folder added · ${count} documents indexed.`,
+	setFolderRemoved: (count) => `Folder removed · ${count} documents dropped.`,
+	rpSaveAndRebuild: 'Save & rebuild',
+	setWindowPosLabel: 'Window position',
+	setWindowPosReset: 'Reset position',
+	setWindowPosResetDone: 'Window position reset to default.',
+	setVersionLabel: (version) => `Dowse v${version}`,
+	setCheckUpdates: 'Releases',
+	mcpIntroTitle: 'Local Read-Only MCP Search',
+	mcpIntroDesc:
+		'Connect your local full-text and screenshot OCR index to Claude Code, Cursor, Claude Desktop, and Codex CLI over stdio — 100% offline.',
+	mcpPillSecurity: 'Read-only snapshot · Secret Firewall (.env / .ssh / keys)',
+	mcpPillArch: 'RRF Multi-Search · Timeline · Page/Offset Jump',
+	mcpToolsLabel: 'Tools',
+	mcpPromptsLabel: 'Prompts',
+	mcpBinaryLabel: 'CLI binary path',
+	mcpClaudeCodeLabel: 'Claude Code CLI',
+	mcpJsonLabel: 'Cursor / Claude Desktop JSON',
+	mcpCodexLabel: 'Codex CLI (~/.codex/config.toml)',
+	mcpCopy: 'Copy',
+	mcpCopyJson: 'Copy JSON',
+	mcpCopyToml: 'Copy TOML',
+	mcpCopied: 'Copied ✓'
 };
 
 export let t: Strings = isZh ? zh : en;

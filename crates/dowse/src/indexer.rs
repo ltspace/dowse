@@ -354,6 +354,9 @@ fn add_file_document_with(
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
 ) -> Result<AddOutcome> {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return Ok(AddOutcome::Skipped);
+    }
     if crate::storage::is_storage_artifact(path, index_dir) {
         return Ok(AddOutcome::Skipped);
     }
@@ -380,8 +383,17 @@ fn add_file_document_with(
         {
             return Ok(AddOutcome::SkippedOversize);
         }
+        // 体积未超限但抽不出文本层的 PDF（常见于纯图片扫描件），回落到系统离线 OCR 队列：
+        // 先写 `kind = "text"` / `ext = "pdf"` 占位文档保证文件名即刻可搜，正文由后台 OCR 回填。
+        if ocr::is_pdf(path) {
+            return add_scanned_pdf_document(writer, fields, path, index_dir, rules);
+        }
         return Ok(AddOutcome::Skipped);
     };
+    if ocr::is_pdf(path) {
+        // 若该路径此前曾作为无文本扫描件排进 OCR 队列、后被覆盖为带原生文本层的 PDF，清掉陈旧待处理项。
+        OcrQueue::for_index_dir(index_dir).cancel_pending(path);
+    }
     let (mtime, size) = file_stat(path).unwrap_or((0, 0));
 
     let name = path
@@ -443,13 +455,48 @@ fn add_image_document(
         }
     };
 
-    add_image_document_with_content(writer, fields, path, mtime, size, &content)?;
+    add_ocr_document_with_content(writer, fields, path, mtime, size, &content)?;
     Ok(true)
 }
 
+/// 扫描件 PDF 文档：无原生文本层时走与图片同款的 OCR 缓存查询 + 占位入队逻辑，
+/// 但索引里的 `fields.kind` 保持 `"text"`、`fields.ext` 为 `"pdf"`，确保 `ext:pdf`
+/// 和文档类（`doc`）筛选器照常命中它。
+fn add_scanned_pdf_document(
+    writer: &IndexWriter,
+    fields: &Fields,
+    path: &Path,
+    index_dir: &Path,
+    rules: &crate::rules::IndexRules,
+) -> Result<AddOutcome> {
+    let Some((mtime, size)) = file_stat(path) else {
+        return Ok(AddOutcome::Skipped);
+    };
+    if size == 0 {
+        return Ok(AddOutcome::Skipped);
+    }
+    if size > rules.max_file_bytes() {
+        return Ok(AddOutcome::SkippedOversize);
+    }
+
+    let queue = OcrQueue::for_index_dir(index_dir);
+    let content = match queue.cached_content(path, mtime, size) {
+        Some(cached) => cached,
+        None => {
+            queue.enqueue(path.to_path_buf(), mtime, size);
+            String::new()
+        }
+    };
+
+    add_ocr_document_with_content(writer, fields, path, mtime, size, &content)?;
+    Ok(AddOutcome::Indexed)
+}
+
 /// 用已知内容（OCR worker 识别完的最终结果，或者上面缓存命中的旧结果）直接建一篇
-/// 图片文档，不碰 OCR 队列——OcrPipeline 的 worker 写回结果时也是调这个。
-pub(crate) fn add_image_document_with_content(
+/// OCR 产出文档，不碰 OCR 队列——OcrPipeline 的 worker 写回结果时也是调这个。
+///
+/// 扫描件 `.pdf` 写 `fields.kind => "text"`（保持文档属性一致），其余图片扩展名写 `"image"`。
+pub(crate) fn add_ocr_document_with_content(
     writer: &IndexWriter,
     fields: &Fields,
     path: &Path,
@@ -465,6 +512,7 @@ pub(crate) fn add_image_document_with_content(
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    let kind = if ocr::is_pdf(path) { "text" } else { "image" };
 
     // path_text：path 的分词镜像，值同 path，专供 `path:` 查询（见文本文档那处说明）。
     let path_str = path.to_string_lossy().into_owned();
@@ -472,7 +520,7 @@ pub(crate) fn add_image_document_with_content(
         fields.path => path_str.clone(),
         fields.name => name.clone(),
         fields.ext => ext,
-        fields.kind => "image",
+        fields.kind => kind,
         fields.content => content.to_string(),
         fields.mtime => mtime,
         fields.size => size,

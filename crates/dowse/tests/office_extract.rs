@@ -125,3 +125,243 @@ fn corrupted_docx_is_skipped_not_indexed() -> Result<()> {
     assert_eq!(count_hits(index_dir.path(), "alpha"), 1);
     Ok(())
 }
+
+#[test]
+fn dev_files_extensionless_and_ipynb_are_indexed_cleanly() -> Result<()> {
+    force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let target = target_dir();
+
+    fs::write(
+        target.path().join("Hero.svelte"),
+        "<script>export let title = 'sveltecomponentmarker';</script>",
+    )?;
+    fs::write(
+        target.path().join("Layout.astro"),
+        "---\nconst tag = 'astropagemarker';\n---\n<slot />",
+    )?;
+    fs::write(
+        target.path().join("Dockerfile"),
+        "FROM debian:bookworm-slim\nLABEL marker=\"dockerfilebuildmarker\"",
+    )?;
+    fs::write(
+        target.path().join("Makefile"),
+        "check:\n\tcargo test # makefiletargetmarker",
+    )?;
+    fs::write(
+        target.path().join(".env"),
+        "SECRET_TOKEN= leakedenvsecretmarker",
+    )?;
+
+    let notebook = serde_json::json!({
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "markdown",
+                "metadata": {},
+                "source": "Notebook 实验摘要 ipynbsourcemarker"
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "source": ["x = 42\n", "print('ipynbcodemarker')"],
+                "outputs": [
+                    {
+                        "output_type": "display_data",
+                        "data": { "image/png": "ipynboutputbase64noisemarker" }
+                    }
+                ]
+            }
+        ]
+    });
+    fs::write(
+        target.path().join("experiment.ipynb"),
+        serde_json::to_vec(&notebook)?,
+    )?;
+
+    let stats = rebuild_index(index_dir.path(), target.path())?;
+    assert_eq!(
+        stats.indexed, 5,
+        "svelte/astro/Dockerfile/Makefile/ipynb 共 5 个文件应入索引，.env 被跳过"
+    );
+    assert_eq!(stats.skipped, 1, ".env 应计入 skipped");
+
+    let searcher = Searcher::open(index_dir.path())?;
+    let code_group = dowse::ext_group_by_name(Some("code"));
+    for token in [
+        "sveltecomponentmarker",
+        "astropagemarker",
+        "ipynbsourcemarker",
+        "ipynbcodemarker",
+    ] {
+        assert_eq!(
+            searcher
+                .search_advanced(token, 10, code_group, dowse::SortMode::Relevance)?
+                .len(),
+            1,
+            "{token} 应在 code 分组下可搜到"
+        );
+    }
+    assert_eq!(count_hits(index_dir.path(), "dockerfilebuildmarker"), 1);
+    assert_eq!(count_hits(index_dir.path(), "makefiletargetmarker"), 1);
+    assert_eq!(
+        count_hits(index_dir.path(), "ipynboutputbase64noisemarker"),
+        0,
+        "ipynb outputs 数据不应进入全文索引"
+    );
+    assert_eq!(
+        count_hits(index_dir.path(), "leakedenvsecretmarker"),
+        0,
+        ".env 密钥文件不应进入全文索引"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn secret_firewall_cannot_be_overridden_by_extra_text_exts_and_indexes_safe_files() -> Result<()> {
+    force_slow_lane_for_tests();
+
+    let index_dir_parent = tempfile::tempdir()?;
+    let index_dir = index_dir_parent.path().join("index");
+    let target = target_dir();
+
+    // 即使用户在 rules.json 里显式追加了 pem / key / env / tfstate / npmrc 等敏感后缀，
+    // 硬性凭据防火墙也必须无条件拦截，绝不允许任何密钥进入 Tantivy 索引。
+    let rules = dowse::IndexRules {
+        extra_text_exts: vec![
+            "pem".into(),
+            "key".into(),
+            "env".into(),
+            "tfstate".into(),
+            "npmrc".into(),
+        ],
+        ..Default::default()
+    };
+    dowse::save_rules(&index_dir, &rules)?;
+
+    // 应被硬性拦截的敏感凭据、私钥与目录文件：
+    let ssh_dir = target.path().join(".ssh");
+    fs::create_dir_all(&ssh_dir)?;
+    let priv_cred_dir = target.path().join("private-credentials");
+    fs::create_dir_all(&priv_cred_dir)?;
+
+    let blocked_files: &[(&str, &str)] = &[
+        (".env", "API_KEY=blockedsecretdotenvroot"),
+        (".env.local", "TOKEN=blockedsecretdotenvlocal"),
+        (".env.production", "DB_PASS=blockedsecretdotenvprod"),
+        (
+            ".ssh/id_rsa",
+            "-----BEGIN OPENSSH PRIVATE KEY----- blockedsecretsshkey",
+        ),
+        (
+            "cert.pem",
+            "-----BEGIN CERTIFICATE----- blockedsecretcertpem",
+        ),
+        (
+            "server.key",
+            "-----BEGIN PRIVATE KEY----- blockedsecretserverkey",
+        ),
+        (
+            ".npmrc",
+            "//registry.npmjs.org/:_authToken=blockedsecretnpmrc",
+        ),
+        (
+            "terraform.tfstate",
+            r#"{"outputs":{"db_password":"blockedsecrettfstate"}}"#,
+        ),
+        (
+            "client_secret_123.json",
+            r#"{"installed":{"client_secret":"blockedsecretclientjson"}}"#,
+        ),
+        (
+            "private-credentials/prod.json",
+            r#"{"password":"blockedsecretprivcreddir"}"#,
+        ),
+    ];
+    for (rel, body) in blocked_files {
+        fs::write(target.path().join(rel), body)?;
+    }
+
+    // 必须正常收录且零误伤的公开模板与项目代码文件：
+    let allowed_files: &[(&str, &str)] = &[
+        (".env.example", "PUBLIC_API_URL=allowedenvexamplemarker"),
+        (
+            "keyboard.rs",
+            "pub fn poll_keys() { /* allowedkeyboardrsmarker */ }",
+        ),
+        (
+            "secret_guard.rs",
+            "pub fn check_path() { /* allowedsecretguardrsmarker */ }",
+        ),
+        (
+            "credentials_dialog.svelte",
+            "<form>allowedcredentialssveltemarker</form>",
+        ),
+    ];
+    for (rel, body) in allowed_files {
+        fs::write(target.path().join(rel), body)?;
+    }
+
+    let stats = rebuild_index(&index_dir, target.path())?;
+    assert_eq!(
+        stats.indexed,
+        allowed_files.len(),
+        "仅 .env.example / keyboard.rs / secret_guard.rs / credentials_dialog.svelte 4 个安全文件应入索引"
+    );
+
+    for blocked_marker in [
+        "blockedsecretdotenvroot",
+        "blockedsecretdotenvlocal",
+        "blockedsecretdotenvprod",
+        "blockedsecretsshkey",
+        "blockedsecretcertpem",
+        "blockedsecretserverkey",
+        "blockedsecretnpmrc",
+        "blockedsecrettfstate",
+        "blockedsecretclientjson",
+        "blockedsecretprivcreddir",
+    ] {
+        assert_eq!(
+            count_hits(&index_dir, blocked_marker),
+            0,
+            "敏感凭据哨兵词绝不能进入索引: {blocked_marker}"
+        );
+    }
+
+    for allowed_marker in [
+        "allowedenvexamplemarker",
+        "allowedkeyboardrsmarker",
+        "allowedsecretguardrsmarker",
+        "allowedcredentialssveltemarker",
+    ] {
+        assert_eq!(
+            count_hits(&index_dir, allowed_marker),
+            1,
+            "安全文件哨兵词应正常可搜: {allowed_marker}"
+        );
+    }
+
+    // 再验证直接向 IndexUpdater 投递敏感文件的增量 Upsert 事件（例如直接监听到 .ssh/id_rsa 修改）同样被拦。
+    let mut updater = dowse::IndexUpdater::open(&index_dir)?;
+    let outcome = updater.apply(&[
+        dowse::PendingChange {
+            path: ssh_dir.join("id_rsa"),
+            op: dowse::PendingOp::Upsert,
+        },
+        dowse::PendingChange {
+            path: target.path().join("server.key"),
+            op: dowse::PendingOp::Upsert,
+        },
+    ])?;
+    assert_eq!(outcome.upserted, 0);
+    assert_eq!(outcome.skipped, 2);
+    drop(updater);
+    assert_eq!(count_hits(&index_dir, "blockedsecretsshkey"), 0);
+    assert_eq!(count_hits(&index_dir, "blockedsecretserverkey"), 0);
+
+    Ok(())
+}

@@ -175,6 +175,21 @@ impl OcrQueue {
         state.pending.insert(key, Stat { mtime, size });
     }
 
+    /// 判断给定路径在相同 `(mtime, size)` 下是否已处于待处理队列中。
+    pub(crate) fn is_pending(&self, path: &Path, mtime: i64, size: u64) -> bool {
+        let state = self.state.lock().expect("ocr queue mutex poisoned");
+        state
+            .pending
+            .get(&key_of(path))
+            .is_some_and(|s| s.mtime == mtime && s.size == size)
+    }
+
+    /// 若给定路径当前还在 `pending` 中，将其移除（例如文件被删除，或扫描件 PDF 被覆盖为带原生文本层的 PDF）。
+    pub(crate) fn cancel_pending(&self, path: &Path) -> bool {
+        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
+        state.pending.remove(&key_of(path)).is_some()
+    }
+
     /// worker 取一项待处理。空队列返回 None，调用方自己决定要不要小睡。
     pub(crate) fn pop_pending(&self) -> Option<(PathBuf, i64, u64)> {
         let mut state = self.state.lock().expect("ocr queue mutex poisoned");

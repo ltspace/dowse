@@ -2,6 +2,7 @@ mod autohide;
 mod commands;
 mod config;
 mod context_menu;
+mod editor;
 mod file_icons;
 mod highlight;
 mod i18n;
@@ -18,9 +19,7 @@ mod window_fx;
 
 use std::sync::Mutex;
 
-use tauri::Manager;
-#[cfg(not(windows))]
-use tauri::WindowEvent;
+use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -120,15 +119,23 @@ pub fn run() {
         .manage(IndexingStatus::new())
         .manage(RebuildGuard::new())
         .manage(HotkeyPerfState::new())
+        .manage(window_fx::WindowPositionTracker::new())
         .invoke_handler(tauri::generate_handler![
             commands::index_status,
             commands::indexing_status,
             commands::search,
             commands::preview,
+            commands::detect_line_editor,
+            commands::open_file_at_line,
             commands::open_file,
             commands::reveal_in_folder,
             commands::rebuild_index,
             commands::add_root,
+            commands::list_indexed_roots,
+            commands::rebuild_single_root,
+            commands::remove_indexed_root,
+            commands::rebuild_all_roots,
+            commands::get_recommended_dirs,
             commands::get_hotkey,
             commands::get_rules,
             commands::set_rules,
@@ -145,6 +152,9 @@ pub fn run() {
             commands::toggle_maximize,
             commands::is_maximized,
             commands::save_window_size,
+            commands::reset_window_position,
+            commands::get_mcp_info,
+            commands::open_external_url,
             commands::hide_window,
             commands::report_shown_perf,
             commands::report_search_perf,
@@ -173,11 +183,14 @@ pub fn run() {
             native_autohide::install(&window)?;
 
             let cfg = app.state::<ConfigState>().get();
+            if cfg.pinned {
+                app.state::<AutoHideSuppressor>().set_pinned(true);
+            }
             #[cfg(windows)]
             window_fx::apply_rounded_corners(&window);
             window_fx::apply_window_theme(&window, &cfg.theme);
             window_fx::restore_saved_size(&window, &cfg);
-            let _ = window_fx::position_upper_center(&window);
+            let _ = window_fx::restore_or_center_position(&window);
 
             // 设计文档："开机自启（可在托盘菜单关掉）"——默认开。只在用户没有
             // 主动关过的前提下才去抢着开，不然每次启动都会把用户关掉的选项
@@ -207,10 +220,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Moved(pos) = event {
+                window_fx::handle_window_moved(window, *pos);
+            }
             // Windows uses top-level activation, not WebView keyboard focus.
             // Native move/resize temporarily moves focus away from the WebView.
-            #[cfg(windows)]
-            let _ = (window, event);
             #[cfg(not(windows))]
             if let WindowEvent::Focused(false) = event {
                 if !window.state::<AutoHideSuppressor>().is_suppressed() {

@@ -23,8 +23,16 @@ export interface SearchPage {
 	total: number;
 }
 
+export interface PreviewWindow {
+	segments: TextSegment[];
+	line: number | null;
+	page: number | null;
+}
+
 export interface PreviewResult {
 	segments: TextSegment[];
+	windows?: PreviewWindow[];
+	match_count?: number;
 }
 
 export interface IndexStats {
@@ -109,6 +117,8 @@ export interface AppSettings {
 	autostart_enabled: boolean;
 	lang: LangOption;
 	theme: ThemeOption;
+	pinned?: boolean;
+	window_position?: [number, number] | null;
 }
 
 /// 索引存储位置概况，跟 Rust 侧 `rebuild.rs::StorageInfoDto` 一一对应。
@@ -129,4 +139,33 @@ export interface MigrateStorageResult {
 	copied_bytes: number;
 	had_existing_index: boolean;
 	cleanup_warning: string | null;
+}
+
+/// 已注册的单个索引根目录概况，跟 Rust 侧 `commands.rs::IndexedRootDto` 一一对应。
+export interface IndexedRoot {
+	path: string;
+	display_path: string;
+	doc_count: number;
+}
+
+/// 移除单个索引根目录的结果，跟 Rust 侧 `rebuild.rs::RemoveRootStatsDto` 一一对应。
+export interface RemoveRootStats {
+	removed: number;
+}
+
+export type RecommendedDirKind = 'desktop' | 'documents' | 'downloads' | (string & {});
+
+/// 冷启动推荐的本机常用目录（桌面 / 文档 / 下载）。
+export interface RecommendedDir {
+	kind: RecommendedDirKind;
+	path: string;
+}
+
+/// AI / MCP 一键接入信息与当前应用版本号，跟 Rust 侧 `commands.rs::McpInfoDto` 一一对应。
+export interface McpInfo {
+	version: string;
+	binary_path: string;
+	claude_code_command: string;
+	mcp_json: string;
+	codex_toml: string;
 }

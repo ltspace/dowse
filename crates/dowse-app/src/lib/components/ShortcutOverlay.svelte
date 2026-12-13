@@ -18,10 +18,12 @@
 			{ label: t.soHide, keys: ['Esc'] },
 			{ label: t.soMaximize, keys: ['F11'] },
 			{ label: t.soNavigate, keys: ['↑', '↓'] },
+			{ label: t.soPreviewMatches, keys: ['Alt', '↑', '↓'] },
 			{ label: t.soOpen, keys: ['↵'] },
-			{ label: t.soRevealFolder, keys: ['Ctrl', '↵'] }
+			{ label: t.soOpenAtLine, keys: ['Ctrl', 'Shift', '↵'] }
 		],
 		[
+			{ label: t.soRevealFolder, keys: ['Ctrl', '↵'] },
 			{ label: t.soCopyPath, keys: ['Ctrl', 'C'] },
 			{ label: t.soFilterType, keys: ['Ctrl', 'P'] },
 			{ label: t.soSort, keys: ['Ctrl', 'S'] },

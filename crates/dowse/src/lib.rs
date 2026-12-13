@@ -83,16 +83,20 @@ mod indexer;
 mod meta;
 #[cfg(windows)]
 mod mft;
+mod multi_search;
 mod ocr;
 mod ocr_queue;
 mod ocr_worker;
+mod pinyin;
 mod query;
 mod reconcile;
 mod roots;
 mod rules;
 mod searcher;
+mod secret_guard;
 mod status;
 mod storage;
+mod timeline;
 mod tokenizer;
 mod updater;
 #[cfg(windows)]
@@ -111,9 +115,13 @@ pub use indexer::{
 pub use meta::{
     IndexMetaState, cleanup_stale_generations, inspect_index_meta, registered_roots, same_root_path,
 };
+pub use multi_search::{
+    MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, MultiSearchResult, QueryHitStat, RRF_K,
+};
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
 pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};
+pub use pinyin::pinyin_match_char_ranges;
 pub use reconcile::{ReconcileStats, reconcile, reconcile_orphans};
 pub use roots::{
     AddRootStats, RemoveRootStats, add_root, add_root_with_progress, index_root_incremental,
@@ -121,14 +129,17 @@ pub use roots::{
 };
 pub use rules::{IndexRules, load_rules, reload_active_rules, save_rules};
 pub use searcher::{
-    IndexedContentChunk, PreviewHit, SearchHit, SearchPage, Searcher, SortMode, normalize_ranges,
+    IndexedContentChunk, PreviewDetail, PreviewHit, PreviewWindow, SearchHit, SearchPage, Searcher,
+    SortMode, normalize_ranges,
 };
+pub use secret_guard::is_sensitive_path;
 pub use status::{IndexStatus, index_status};
 pub use storage::{
     MigrationOutcome, StorageUsage, available_disk_bytes, cleanup_old_storage, is_storage_artifact,
     is_storage_location_available, measure_storage_usage, migrate_storage_files,
     read_configured_storage_dir, resolve_index_dir,
 };
+pub use timeline::{RecentFileHit, RecentFilesOptions, RecentFilesPage};
 pub use updater::{BatchOutcome, IndexUpdater};
 pub use volume::ntfs_fast_path_available;
 pub use watch::{
@@ -201,6 +212,11 @@ pub(crate) fn build_schema() -> (Schema, Fields) {
         .set_tokenizer("cjk_chars")
         .set_index_option(IndexRecordOption::WithFreqsAndPositions);
     let cjk_chars_indexed_only = TextOptions::default().set_indexing_options(cjk_chars_indexing);
+    let name_autocomplete_prefix_indexing = TextFieldIndexing::default()
+        .set_tokenizer("name_autocomplete_prefix")
+        .set_index_option(IndexRecordOption::WithFreqs);
+    let name_autocomplete_prefix_indexed_only =
+        TextOptions::default().set_indexing_options(name_autocomplete_prefix_indexing);
     let autocomplete_prefix_indexing = TextFieldIndexing::default()
         .set_tokenizer("autocomplete_prefix")
         .set_index_option(IndexRecordOption::WithFreqs);
@@ -219,7 +235,7 @@ pub(crate) fn build_schema() -> (Schema, Fields) {
         name_chars: builder.add_text_field("name_chars", cjk_chars_indexed_only.clone()),
         content_chars: builder.add_text_field("content_chars", cjk_chars_indexed_only),
         name_prefixes: builder
-            .add_text_field("name_prefixes", autocomplete_prefix_indexed_only.clone()),
+            .add_text_field("name_prefixes", name_autocomplete_prefix_indexed_only),
         content_prefixes: builder
             .add_text_field("content_prefixes", autocomplete_prefix_indexed_only),
     };
@@ -238,6 +254,10 @@ pub(crate) fn register_tokenizers(index: &tantivy::Index) {
     index.tokenizers().register(
         "autocomplete_prefix",
         tokenizer::AutocompletePrefixTokenizer,
+    );
+    index.tokenizers().register(
+        "name_autocomplete_prefix",
+        tokenizer::NameAutocompletePrefixTokenizer,
     );
 }
 

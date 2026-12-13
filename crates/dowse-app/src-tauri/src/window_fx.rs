@@ -1,10 +1,89 @@
-use tauri::{Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use crate::config::AppConfig;
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window,
+};
+
+use crate::config::{AppConfig, ConfigState};
 
 /// 与 `tauri.conf.json` 的 `minWidth` / `minHeight` 对齐的逻辑尺寸下限。
 pub const MIN_WINDOW_WIDTH: u32 = 640;
 pub const MIN_WINDOW_HEIGHT: u32 = 420;
+
+/// 跟踪窗口移动来源与防抖持久化状态，避免把启动/呼出/最大化还原的程序定位误记成用户拖拽。
+#[derive(Default)]
+pub struct WindowPositionTracker(Mutex<MoveTrackState>);
+
+#[derive(Default)]
+struct MoveTrackState {
+    ignore_target: Option<(PhysicalPosition<i32>, Instant)>,
+    suppress_until: Option<Instant>,
+    pending_pos: Option<(i32, i32)>,
+    generation: u64,
+}
+
+impl WindowPositionTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn mark_programmatic_target(&self, target: PhysicalPosition<i32>, now: Instant) {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        guard.ignore_target = Some((target, now));
+    }
+
+    fn suppress_for(&self, duration: Duration, now: Instant) {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        guard.suppress_until = Some(now + duration);
+    }
+
+    fn should_ignore_move(&self, pos: PhysicalPosition<i32>, now: Instant) -> bool {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        if let Some(until) = guard.suppress_until {
+            if now < until {
+                return true;
+            }
+            guard.suppress_until = None;
+        }
+        if let Some((target, at)) = guard.ignore_target {
+            if now.saturating_duration_since(at) < Duration::from_millis(900) {
+                if (pos.x - target.x).abs() <= 4 && (pos.y - target.y).abs() <= 4 {
+                    return true;
+                }
+            } else {
+                guard.ignore_target = None;
+            }
+        }
+        false
+    }
+
+    fn record_user_move(&self, pos: PhysicalPosition<i32>) -> u64 {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.pending_pos = Some((pos.x, pos.y));
+        guard.generation
+    }
+
+    fn take_pending_if_ticket(&self, ticket: u64) -> Option<(i32, i32)> {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        if guard.generation == ticket {
+            guard.pending_pos.take()
+        } else {
+            None
+        }
+    }
+
+    fn take_any_pending(&self) -> Option<(i32, i32)> {
+        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.pending_pos.take()
+    }
+
+    pub fn cancel_pending(&self) {
+        let _ = self.take_any_pending();
+    }
+}
 
 /// Apply native rounded corners to the opaque window.
 #[cfg(target_os = "windows")]
@@ -116,6 +195,84 @@ pub fn restore_saved_size(window: &WebviewWindow, cfg: &AppConfig) {
     let _ = window.set_size(LogicalSize::new(target_w as f64, target_h as f64));
 }
 
+/// 将已保存的物理窗口坐标校验并夹紧到当前已连接显示器的工作区内（Issue #41）：
+/// - 优先匹配包含窗口中心点的显示器工作区；
+/// - 若中心点恰好落在工作区边缘外，回退匹配与保存窗口矩形重叠面积 >= 25% 的最大重叠显示器；
+/// - 一旦匹配到目标显示器，把 `(x, y)` 夹紧进其 `work_area` 内部，确保搜索栏与整窗绝不跑出屏幕；
+/// - 若没有任何已连接显示器满足条件（典型场景：上次停在外接显示器、现已拔除），返回 `None`，
+///   由调用方优雅回退至 `position_upper_center`。
+pub fn clamp_saved_position_to_monitors(
+    saved: PhysicalPosition<i32>,
+    win_size: PhysicalSize<u32>,
+    work_areas: &[(PhysicalPosition<i32>, PhysicalSize<u32>)],
+) -> Option<PhysicalPosition<i32>> {
+    if work_areas.is_empty() {
+        return None;
+    }
+    let win_w = (win_size.width as i32).max(1);
+    let win_h = (win_size.height as i32).max(1);
+    let center_x = saved.x.saturating_add(win_w / 2);
+    let center_y = saved.y.saturating_add(win_h / 2);
+    let win_area = i64::from(win_w) * i64::from(win_h);
+
+    let mut chosen: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> = None;
+    for &(work_pos, work_size) in work_areas {
+        if work_size.width == 0 || work_size.height == 0 {
+            continue;
+        }
+        let wx0 = work_pos.x;
+        let wy0 = work_pos.y;
+        let wx1 = wx0.saturating_add(work_size.width as i32);
+        let wy1 = wy0.saturating_add(work_size.height as i32);
+        if center_x >= wx0 && center_x < wx1 && center_y >= wy0 && center_y < wy1 {
+            chosen = Some((work_pos, work_size));
+            break;
+        }
+    }
+
+    if chosen.is_none() {
+        let mut best_overlap: i64 = 0;
+        let win_x1 = saved.x.saturating_add(win_w);
+        let win_y1 = saved.y.saturating_add(win_h);
+        for &(work_pos, work_size) in work_areas {
+            if work_size.width == 0 || work_size.height == 0 {
+                continue;
+            }
+            let wx0 = work_pos.x;
+            let wy0 = work_pos.y;
+            let wx1 = wx0.saturating_add(work_size.width as i32);
+            let wy1 = wy0.saturating_add(work_size.height as i32);
+            let overlap_w = win_x1.min(wx1) - saved.x.max(wx0);
+            let overlap_h = win_y1.min(wy1) - saved.y.max(wy0);
+            if overlap_w > 0 && overlap_h > 0 {
+                let overlap = i64::from(overlap_w) * i64::from(overlap_h);
+                if overlap * 4 >= win_area && overlap > best_overlap {
+                    best_overlap = overlap;
+                    chosen = Some((work_pos, work_size));
+                }
+            }
+        }
+    }
+
+    let (work_pos, work_size) = chosen?;
+    let max_x = work_pos.x + (work_size.width as i32 - win_w).max(0);
+    let max_y = work_pos.y + (work_size.height as i32 - win_h).max(0);
+    Some(PhysicalPosition::new(
+        saved.x.clamp(work_pos.x, max_x),
+        saved.y.clamp(work_pos.y, max_y),
+    ))
+}
+
+fn set_window_position_programmatic(
+    window: &WebviewWindow,
+    pos: PhysicalPosition<i32>,
+) -> tauri::Result<()> {
+    if let Some(tracker) = window.try_state::<WindowPositionTracker>() {
+        tracker.mark_programmatic_target(pos, Instant::now());
+    }
+    window.set_position(pos)
+}
+
 /// 窗口居中偏上——参照 Spotlight/Raycast 的位置习惯，不是正中央。
 /// 若窗口当前处于最大化状态则跳过重定位，避免破坏最大化贴边状态。
 pub fn position_upper_center(window: &WebviewWindow) -> tauri::Result<()> {
@@ -128,11 +285,113 @@ pub fn position_upper_center(window: &WebviewWindow) -> tauri::Result<()> {
     let work = monitor.work_area();
     let win_size = window.outer_size()?;
     let pos = clamp_upper_center(work.position, work.size, win_size);
-    window.set_position(pos)
+    set_window_position_programmatic(window, pos)
+}
+
+/// 若配置里存有用户上次拖放的窗口坐标且在当前已连接显示器工作区内有效，则恢复到该位置；
+/// 否则回退到 `position_upper_center`。
+pub fn restore_or_center_position(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.is_maximized().unwrap_or(false) {
+        return Ok(());
+    }
+    flush_pending_window_position(window.app_handle());
+    let saved = window
+        .try_state::<ConfigState>()
+        .and_then(|cfg| cfg.get().window_position);
+    if let Some((x, y)) = saved
+        && let Ok(win_size) = window.outer_size()
+        && let Ok(monitors) = window.available_monitors()
+    {
+        let work_areas: Vec<(PhysicalPosition<i32>, PhysicalSize<u32>)> = monitors
+            .into_iter()
+            .map(|m| {
+                let w = m.work_area();
+                (w.position, w.size)
+            })
+            .collect();
+        if let Some(clamped) =
+            clamp_saved_position_to_monitors(PhysicalPosition::new(x, y), win_size, &work_areas)
+        {
+            return set_window_position_programmatic(window, clamped);
+        }
+    }
+    position_upper_center(window)
+}
+
+/// 重置已保存的自定义窗口坐标，并将当前窗口移回居中偏上默认位置。
+pub fn reset_window_position(window: &WebviewWindow) -> Result<(), String> {
+    if let Some(tracker) = window.try_state::<WindowPositionTracker>() {
+        tracker.cancel_pending();
+    }
+    if let Some(cfg) = window.try_state::<ConfigState>() {
+        cfg.set_window_position(None).map_err(|e| e.to_string())?;
+    }
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    position_upper_center(window).map_err(|e| e.to_string())
+}
+
+/// 立即把尚未到期的防抖窗口位置刷入 `ConfigState`（在隐藏或再次呼出前调用）。
+pub fn flush_pending_window_position(app: &AppHandle) {
+    let Some(tracker) = app.try_state::<WindowPositionTracker>() else {
+        return;
+    };
+    if let Some(pos) = tracker.take_any_pending()
+        && let Some(cfg) = app.try_state::<ConfigState>()
+        && let Err(err) = cfg.set_window_position(Some(pos))
+    {
+        crate::logging::log_line("window", &format!("保存窗口位置失败: {err}"));
+    }
+}
+
+/// 处理 `WindowEvent::Moved`：仅在窗口可见、非最大化、非最小化且不属于程序自身定位时，
+/// 以 300ms 防抖把用户拖拽后的新坐标写入 `config.json`。
+pub fn handle_window_moved(window: &Window, pos: PhysicalPosition<i32>) {
+    if window.label() != "main" {
+        return;
+    }
+    if !window.is_visible().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return;
+    }
+    let Some(tracker) = window.try_state::<WindowPositionTracker>() else {
+        return;
+    };
+    if tracker.should_ignore_move(pos, Instant::now()) {
+        return;
+    }
+    let ticket = tracker.record_user_move(pos);
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(tracker) = app.try_state::<WindowPositionTracker>() else {
+            return;
+        };
+        let Some(saved_pos) = tracker.take_pending_if_ticket(ticket) else {
+            return;
+        };
+        if let Some(win) = app.get_webview_window("main")
+            && (win.is_maximized().unwrap_or(false) || win.is_minimized().unwrap_or(false))
+        {
+            return;
+        }
+        if let Some(cfg) = app.try_state::<ConfigState>()
+            && let Err(err) = cfg.set_window_position(Some(saved_pos))
+        {
+            crate::logging::log_line("window", &format!("防抖保存窗口位置失败: {err}"));
+        }
+    });
 }
 
 /// 切换最大化 / 还原，返回切换后的最大化状态。
 pub fn toggle_maximize(window: &WebviewWindow) -> tauri::Result<bool> {
+    if let Some(tracker) = window.try_state::<WindowPositionTracker>() {
+        tracker.cancel_pending();
+        tracker.suppress_for(Duration::from_millis(400), Instant::now());
+    }
     if window.is_maximized()? {
         window.unmaximize()?;
         Ok(false)
@@ -142,11 +401,11 @@ pub fn toggle_maximize(window: &WebviewWindow) -> tauri::Result<bool> {
     }
 }
 
-/// 呼出：未最大化时定位到居中偏上、显示、抢焦点，再广播一个事件给前端——
-/// 前端监听它来做"输入框自动聚焦、上次查询词全选"（设计文档的交互规则）。
+/// 呼出：未最大化时优先恢复用户上次拖放的合法位置（无记录或外接屏已拔除则定位到居中偏上）、
+/// 显示、抢焦点，再广播一个事件给前端——前端监听它来做"输入框自动聚焦、上次查询词全选"。
 pub fn show_window(window: &WebviewWindow) {
     if !window.is_maximized().unwrap_or(false) {
-        let _ = position_upper_center(window);
+        let _ = restore_or_center_position(window);
     }
     let _ = window.show();
     let _ = window.set_focus();
@@ -154,6 +413,7 @@ pub fn show_window(window: &WebviewWindow) {
 }
 
 pub fn hide_window(window: &WebviewWindow) {
+    flush_pending_window_position(window.app_handle());
     let _ = window.hide();
 }
 
@@ -189,5 +449,79 @@ mod tests {
         );
         assert_eq!(pos.x, (1920 - 1400) / 2);
         assert_eq!(pos.y, 1040 - 960, "高窗口不能被 22% 起点顶出工作区下沿");
+    }
+
+    #[test]
+    fn clamp_saved_position_preserves_valid_secondary_monitor_coords() {
+        let monitors = [
+            (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1040)),
+            (
+                PhysicalPosition::new(-1920, 0),
+                PhysicalSize::new(1920, 1040),
+            ),
+        ];
+        let win = PhysicalSize::new(860, 560);
+        let pos =
+            clamp_saved_position_to_monitors(PhysicalPosition::new(-1500, 180), win, &monitors);
+        assert_eq!(pos, Some(PhysicalPosition::new(-1500, 180)));
+    }
+
+    #[test]
+    fn clamp_saved_position_clamps_partially_off_edge_into_target_work_area() {
+        let monitors = [
+            (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1040)),
+            (
+                PhysicalPosition::new(1920, 0),
+                PhysicalSize::new(2560, 1400),
+            ),
+        ];
+        let win = PhysicalSize::new(860, 560);
+        // 拖到了副屏右下角略微越界的位置，中心仍在副屏内 -> 夹紧回副屏工作区内部。
+        let pos =
+            clamp_saved_position_to_monitors(PhysicalPosition::new(3800, 1100), win, &monitors);
+        assert_eq!(
+            pos,
+            Some(PhysicalPosition::new(1920 + 2560 - 860, 1400 - 560))
+        );
+    }
+
+    #[test]
+    fn clamp_saved_position_returns_none_when_external_monitor_unplugged() {
+        let only_primary = [(PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1040))];
+        let win = PhysicalSize::new(860, 560);
+
+        // 完全落在已拔除左侧副屏上。
+        assert_eq!(
+            clamp_saved_position_to_monitors(PhysicalPosition::new(-1500, 180), win, &only_primary),
+            None
+        );
+
+        // 仅极窄边缘（< 25% 面积）探入主屏，也视为原显示器已断开，回退居中偏上。
+        assert_eq!(
+            clamp_saved_position_to_monitors(PhysicalPosition::new(-800, 180), win, &only_primary),
+            None
+        );
+    }
+
+    #[test]
+    fn move_tracker_ignores_programmatic_target_but_records_real_drag() {
+        let tracker = WindowPositionTracker::new();
+        let t0 = Instant::now();
+        tracker.mark_programmatic_target(PhysicalPosition::new(530, 228), t0);
+
+        // 程序自身 set_position 触发的同坐标 WM_MOVE 必须忽略。
+        assert!(tracker.should_ignore_move(PhysicalPosition::new(530, 228), t0));
+        assert!(tracker.should_ignore_move(
+            PhysicalPosition::new(532, 229),
+            t0 + Duration::from_millis(120)
+        ));
+
+        // 用户随即把窗口拖走（偏离目标 > 4px）必须正常记录。
+        assert!(!tracker.should_ignore_move(
+            PhysicalPosition::new(620, 310),
+            t0 + Duration::from_millis(150)
+        ));
+        let ticket = tracker.record_user_move(PhysicalPosition::new(620, 310));
+        assert_eq!(tracker.take_pending_if_ticket(ticket), Some((620, 310)));
     }
 }

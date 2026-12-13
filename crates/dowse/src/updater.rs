@@ -17,10 +17,10 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Te
 use crate::events::{PendingChange, PendingOp};
 use crate::indexer::PROGRESS_INTERVAL;
 use crate::indexer::{
-    AddOutcome, add_file_document, add_image_document_with_content, commit_index_tail,
+    AddOutcome, add_file_document, add_ocr_document_with_content, commit_index_tail,
     is_transient_writer_killed, walk_index_files,
 };
-use crate::ocr::is_image;
+use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
 use crate::{Fields, IndexProgress, IndexStage, build_schema, register_tokenizers};
 
@@ -121,7 +121,7 @@ impl IndexUpdater {
                 .collect::<Vec<_>>();
             let rules = crate::rules::active_rules();
             let mut outcome = BatchOutcome::default();
-            let mut touched_image = false;
+            let mut touched_ocr_queue = false;
             let mut processed = 0usize;
             for change in batch {
                 match change.op {
@@ -131,7 +131,7 @@ impl IndexUpdater {
                                 &change.path,
                                 &roots,
                                 &rules,
-                                &mut touched_image,
+                                &mut touched_ocr_queue,
                             )?,
                             &mut outcome,
                         );
@@ -154,7 +154,7 @@ impl IndexUpdater {
                             .filter(|p| !crate::storage::is_storage_artifact(p, &this.index_dir))
                         {
                             Self::tally_upsert(
-                                this.upsert_one(&file, &mut touched_image)?,
+                                this.upsert_one(&file, &mut touched_ocr_queue)?,
                                 &mut outcome,
                             );
                             processed += 1;
@@ -170,6 +170,11 @@ impl IndexUpdater {
                     }
                     PendingOp::Remove => {
                         this.delete_exact(&change.path);
+                        if (is_image(&change.path) || is_pdf(&change.path))
+                            && OcrQueue::for_index_dir(&this.index_dir).cancel_pending(&change.path)
+                        {
+                            touched_ocr_queue = true;
+                        }
                         outcome.removed += 1;
                     }
                     PendingOp::RemoveTree => {
@@ -186,13 +191,13 @@ impl IndexUpdater {
                 });
             }
             // 顺序不变量同 `commit_index_tail` 的文档：队列必须先于 commit 落盘，
-            // 崩溃后重复识别一张 pending 图片是幂等无害的，反过来会丢数据。
+            // 崩溃后重复识别一张 pending 图片/扫描件 PDF 是幂等无害的，反过来会丢数据。
             let index_dir = this.index_dir.clone();
             commit_index_tail(
                 || {
-                    if touched_image {
-                        // 这一批里确实有图片新增/变更被塞进了 OCR 队列的内存态，落一次盘——
-                        // 没有图片的批次（大多数文本编辑场景）不用为这个多写一次文件。
+                    if touched_ocr_queue {
+                        // 这一批里确实有图片或 PDF 新增/变更可能改动了 OCR 队列内存态，落一次盘——
+                        // 纯文本编辑批次不用为这个多写一次文件。
                         OcrQueue::for_index_dir(&index_dir)
                             .save()
                             .context("保存 OCR 队列状态失败")
@@ -207,18 +212,18 @@ impl IndexUpdater {
     }
 
     /// 单个文件的先删后加，返回建文档结果（收录 / 跳过 / 因体积超限跳过），并在
-    /// 遇到图片时把 `touched_image` 置位——调用方据此决定要不要把 OCR 队列落盘。
+    /// 遇到图片或 PDF 时把 `touched_ocr_queue` 置位——调用方据此决定要不要把 OCR 队列落盘。
     /// `PendingOp::Upsert`、展开后的 `PendingOp::UpsertTree`、以及增量补扫单个根
     /// （[`IndexUpdater::upsert_files_with_progress`]）都走这里，保证几条路径落进
     /// 索引、判定的逻辑完全一致。**怎么计数**（超限要不要单列）交给各调用方，
     /// 因为口径不一样：监听/对账的 [`BatchOutcome`] 把超限并进 skip，增量补扫要跟
     /// 全量重建的 [`crate::IndexStats`] 一样把超限单拎一份明细。
-    fn upsert_one(&self, path: &Path, touched_image: &mut bool) -> Result<AddOutcome> {
+    fn upsert_one(&self, path: &Path, touched_ocr_queue: &mut bool) -> Result<AddOutcome> {
         // 先删后加，天然幂等：同一 path 无论之前有没有、内容变没变，
         // 结果都是"索引里恰好有这一篇的最新版本"。
         self.delete_exact(path);
-        if is_image(path) {
-            *touched_image = true;
+        if is_image(path) || is_pdf(path) {
+            *touched_ocr_queue = true;
         }
         add_file_document(&self.writer, &self.fields, path, &self.index_dir)
     }
@@ -230,7 +235,7 @@ impl IndexUpdater {
         path: &Path,
         roots: &[PathBuf],
         rules: &crate::IndexRules,
-        touched_image: &mut bool,
+        touched_ocr_queue: &mut bool,
     ) -> Result<AddOutcome> {
         if crate::storage::is_storage_artifact(path, &self.index_dir)
             || Self::event_path_is_excluded(path, roots, rules, false)
@@ -239,7 +244,7 @@ impl IndexUpdater {
             self.delete_exact(path);
             return Ok(AddOutcome::Skipped);
         }
-        self.upsert_one(path, touched_image)
+        self.upsert_one(path, touched_ocr_queue)
     }
 
     fn event_path_is_excluded(
@@ -292,7 +297,7 @@ impl IndexUpdater {
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut skipped_oversize = 0usize;
-            let mut touched_image = false;
+            let mut touched_ocr_queue = false;
             let total = files.len();
             on_progress(IndexProgress {
                 stage: IndexStage::Indexing,
@@ -301,7 +306,7 @@ impl IndexUpdater {
                 path: files.first().cloned().unwrap_or_default(),
             });
             for (i, path) in files.iter().enumerate() {
-                match this.upsert_one(path, &mut touched_image)? {
+                match this.upsert_one(path, &mut touched_ocr_queue)? {
                     AddOutcome::Indexed => indexed += 1,
                     // 超限跳过既计入总跳过数，也单独累加一份明细——跟
                     // `rebuild_index_attempt` 的收录循环同一口径。
@@ -331,7 +336,7 @@ impl IndexUpdater {
             let index_dir = this.index_dir.clone();
             commit_index_tail(
                 || {
-                    if touched_image {
+                    if touched_ocr_queue {
                         OcrQueue::for_index_dir(&index_dir)
                             .save()
                             .context("保存 OCR 队列状态失败")
@@ -345,7 +350,8 @@ impl IndexUpdater {
         })
     }
 
-    /// OCR worker 写回一批图片的最终识别结果：每张先删旧文档、写入新内容，整批
+    /// OCR worker 写回一批图片或扫描件 PDF 的最终识别结果：每篇先删旧文档、写入新内容
+    /// （`.pdf` 保持 `kind = "text"`，图片保持 `kind = "image"`），整批
     /// 攒完只 commit 一次。批量提交（而不是曾经的"每识别完一张就单独 commit
     /// 一次"）是 v0.6.1 的修复：15k 张图片对应 15k 次重量级 tantivy commit（每次
     /// 都重写段元文件、可能触发合并）会把磁盘 IO 打爆，现场表现为窗口唤起卡顿、
@@ -363,7 +369,7 @@ impl IndexUpdater {
         self.commit_with_retry(|this| {
             for (path, mtime, size, content) in items {
                 this.delete_exact(path);
-                add_image_document_with_content(
+                add_ocr_document_with_content(
                     &this.writer,
                     &this.fields,
                     path,

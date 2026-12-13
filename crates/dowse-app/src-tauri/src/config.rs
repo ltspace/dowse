@@ -42,6 +42,14 @@ pub struct AppConfig {
     /// 不记录最大化时的尺寸，保证重启或取消最大化后回到用户习惯的窗口大小。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_size: Option<(u32, u32)>,
+    /// 用户拖动后的窗口左上角物理像素坐标 `(x, y)`（Issue #41）。
+    /// `None` 表示沿用默认居中偏上位置；外接显示器拔除后若不再与任何可用工作区重叠，
+    /// 呼出时会自动回退到当前显示器的居中偏上位置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_position: Option<(i32, i32)>,
+    /// 图钉常驻（失焦不自动隐藏）开关持久化状态（Issue #41）。
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 fn default_hotkey() -> String {
@@ -66,6 +74,8 @@ impl Default for AppConfig {
             theme: default_theme(),
             storage_dir: None,
             window_size: None,
+            window_position: None,
+            pinned: false,
         }
     }
 }
@@ -198,6 +208,26 @@ impl ConfigState {
         guard.window_size = Some(clamped);
         save(&guard)
     }
+
+    /// 持久化用户拖动后的窗口物理像素坐标（`None` 表示重置回默认居中偏上位置）。
+    pub fn set_window_position(&self, position: Option<(i32, i32)>) -> Result<()> {
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        if guard.window_position == position {
+            return Ok(());
+        }
+        guard.window_position = position;
+        save(&guard)
+    }
+
+    /// 持久化图钉常驻开关状态（相同值不重复落盘）。
+    pub fn set_pinned(&self, pinned: bool) -> Result<()> {
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        if guard.pinned == pinned {
+            return Ok(());
+        }
+        guard.pinned = pinned;
+        save(&guard)
+    }
 }
 
 #[cfg(test)]
@@ -242,5 +272,27 @@ mod tests {
         let json = serde_json::to_string(&dark).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.theme, "dark");
+    }
+
+    #[test]
+    fn window_position_and_pinned_default_on_legacy_json_and_round_trip() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"hotkey":"Alt+Backquote"}"#).unwrap();
+        assert_eq!(legacy.window_position, None);
+        assert!(!legacy.pinned);
+        let legacy_serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(
+            !legacy_serialized.contains("window_position"),
+            "None 时不应写出 window_position 字段"
+        );
+
+        let custom = AppConfig {
+            window_position: Some((-1680, 140)),
+            pinned: true,
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.window_position, Some((-1680, 140)));
+        assert!(parsed.pinned);
     }
 }

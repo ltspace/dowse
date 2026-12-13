@@ -63,17 +63,128 @@ where
 }
 
 /// 按扩展名白名单认定的纯文本文件。
+/// 注意：刻意不包含 `env`（`.env`），避免把本地密钥配置默认收进全文索引。
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "markdown", "log", "csv", "tsv", "json", "toml", "yaml", "yml", "ini", "cfg",
-    "conf", "xml", "html", "htm", "sql", "sh", "ps1", "bat", "rs", "py", "go", "java", "js", "ts",
-    "jsx", "tsx", "c", "h", "cpp", "hpp", "cs", "rb", "php", "lua", "vue",
+    "txt",
+    "md",
+    "markdown",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
+    "cfg",
+    "conf",
+    "xml",
+    "html",
+    "htm",
+    "sql",
+    "sh",
+    "ps1",
+    "psm1",
+    "psd1",
+    "bat",
+    "cmd",
+    "rs",
+    "py",
+    "go",
+    "java",
+    "kt",
+    "kts",
+    "swift",
+    "dart",
+    "zig",
+    "scala",
+    "r",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "mts",
+    "cts",
+    "jsx",
+    "tsx",
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cs",
+    "rb",
+    "php",
+    "lua",
+    "vue",
+    "svelte",
+    "astro",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "graphql",
+    "gql",
+    "proto",
+    "tf",
+    "tfvars",
+    "hcl",
+    "nix",
+    "cmake",
+    "gradle",
+    "properties",
+    "gitignore",
+    "dockerignore",
+    "editorconfig",
+    "rst",
+    "adoc",
+    "tex",
+    "org",
+    "glsl",
+    "wgsl",
+    "hlsl",
+];
+
+/// 无扩展名（或 Rust `Path::extension()` 视为无扩展名的前导点配置文件）但属于常见开发纯文本的文件名（全小写匹配）。
+/// 刻意不包含 `.env`。
+const EXTENSIONLESS_TEXT_FILES: &[&str] = &[
+    "dockerfile",
+    "containerfile",
+    "makefile",
+    "gnumakefile",
+    "justfile",
+    "procfile",
+    "rakefile",
+    "gemfile",
+    "vagrantfile",
+    "jenkinsfile",
+    ".gitignore",
+    ".dockerignore",
+    ".editorconfig",
 ];
 
 /// 支持抽取的 Office Open XML 格式（docx/xlsx/pptx，本质都是 zip 包）。
 /// 老式二进制格式 doc/xls/ppt 不在白名单里，天然被跳过——不做兼容。
 const OFFICE_EXTS: &[&str] = &["docx", "xlsx", "pptx"];
 
-/// 这个文件是否属于能抽取文本的类型（只看扩展名，不读文件，很便宜）。
+/// 单个 Office XML 条目解压后的最大字节数（32 MB）：防止高压缩比 zip 炸弹在外层
+/// `.docx`/`.xlsx`/`.pptx` 文件体积未超限时把进程内存撑爆。
+const MAX_EXTRACTED_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 单个 Office 压缩包跨全部工作表/幻灯片累计解压的最大字节数（96 MB）。
+const MAX_EXTRACTED_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
+
+fn is_extensionless_text_file(path: &Path) -> bool {
+    if path.extension().is_some() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    EXTENSIONLESS_TEXT_FILES.contains(&lower.as_str())
+}
+
+/// 这个文件是否属于能抽取文本的类型（只看文件名/扩展名，不读文件，很便宜）。
 /// 启动对账用它过滤：非文本类型的文件从来不会进索引，没必要参与三态比对——
 /// 否则每次对账都把它们当"新增"白跑一趟、还把对账统计数字撑虚。
 ///
@@ -85,11 +196,18 @@ pub(crate) fn is_extractable(path: &Path) -> bool {
 /// [`is_extractable`] 的纯函数版：判定逻辑接收显式规则，不碰进程级全局，便于
 /// 单测。零参的 `is_extractable` 只是用当前生效规则调它。
 pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    if crate::secret_guard::is_sensitive_path(path) {
         return false;
+    }
+    if crate::secret_guard::is_safe_dotenv_template(path) {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return is_extensionless_text_file(path);
     };
     let ext = ext.to_ascii_lowercase();
     ext == "pdf"
+        || ext == "ipynb"
         || TEXT_EXTS.contains(&ext.as_str())
         || OFFICE_EXTS.contains(&ext.as_str())
         || rules.is_extra_text_ext(&ext)
@@ -108,13 +226,24 @@ pub fn extract_text(path: &Path) -> Option<String> {
 /// 抽取文件可索引纯文本的纯函数版：体积上限、追加扩展名、云端占位过滤都从显式规则读，
 /// 不碰进程级全局，便于单测和并行重建。
 pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return None;
+    }
     if crate::cloud::should_skip_path(path, rules) {
         return None;
     }
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let safe_dotenv_template = crate::secret_guard::is_safe_dotenv_template(path);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if !safe_dotenv_template && ext.is_none() && !is_extensionless_text_file(path) {
+        return None;
+    }
 
     let meta = fs::metadata(path).ok()?;
-    if meta.len() > rules.max_file_bytes() {
+    let max_bytes = rules.max_file_bytes();
+    if meta.len() > max_bytes {
         return None;
     }
 
@@ -134,35 +263,132 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     // 若畸形输入触发深度递归把线程栈撑爆，那是栈溢出，走的是 SIGABRT/进程 abort，
     // `catch_unwind` 接不住，进程仍会整体退出——这一类只能靠上游解析库自身的
     // 递归深度限制来防，不在本函数的兜底范围内。
-    run_caught_extract(|| match ext.as_str() {
-        "pdf" => extract_pdf(path),
-        "docx" => extract_docx(path),
-        "xlsx" => extract_xlsx(path),
-        "pptx" => extract_pptx(path),
-        e if TEXT_EXTS.contains(&e) => read_text_smart(path),
+    run_caught_extract(|| match ext.as_deref() {
+        _ if safe_dotenv_template => read_text_smart(path),
+        Some("pdf") => extract_pdf(path),
+        Some("docx") => extract_docx(path),
+        Some("xlsx") => extract_xlsx(path),
+        Some("pptx") => extract_pptx(path),
+        Some("ipynb") => extract_ipynb(path, max_bytes),
+        Some(e) if TEXT_EXTS.contains(&e) => read_text_smart(path),
         // 追加白名单里的扩展名当纯文本读（自动探测编码），跟内建文本类型同路。
-        e if rules.is_extra_text_ext(e) => read_text_smart(path),
+        Some(e) if rules.is_extra_text_ext(e) => read_text_smart(path),
+        None => read_text_smart(path),
         _ => None,
     })
 }
 
-/// 从 PDF 抽文本。畸形 PDF 触发的 panic 由 `extract_text` 那层统一的
-/// `catch_unwind` 兜底（见其文档），这里只走正常路径：`pdf_extract` 返回 `Err`
-/// 时（可正常识别的错误）用 `.ok()` 落成 `None`。
+/// 从 PDF 按页抽文本，页与页之间用 `\n\x0C\n` 分隔（剥除页内可能混入的 `\x0C`，保证
+/// `\x0C` 严格对应页边界）。
+///
+/// 若所有页去掉空白后都为空（常见于纯图片扫描件 PDF，`pdf_extract` 过去会返回 `"\n\n"`），
+/// 必须返回 `None`：既避免把空壳写进文本索引，也让扫描件 PDF 自然落入后续系统离线 OCR 管线。
 fn extract_pdf(path: &Path) -> Option<String> {
-    pdf_extract::extract_text(path).ok()
+    let pages = pdf_extract::extract_text_by_pages(path).ok()?;
+    let cleaned: Vec<String> = pages.into_iter().map(|p| p.replace('\x0C', "")).collect();
+    if cleaned.iter().all(|p| p.trim().is_empty()) {
+        return None;
+    }
+    Some(cleaned.join("\n\x0C\n"))
+}
+
+/// 抽取 Jupyter Notebook（`.ipynb`，nbformat v4）：仅提取 `cells[].source`（兼容单个字符串或
+/// 字符串行数组两种合法形态），彻底跳过 `outputs` 里的 base64 图片/HTML 噪音。
+fn extract_ipynb(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    let json_bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let root: serde_json::Value = serde_json::from_slice(json_bytes).ok()?;
+    let cells = root.get("cells")?.as_array()?;
+
+    let mut parts = Vec::new();
+    for cell in cells {
+        let Some(source) = cell.get("source") else {
+            continue;
+        };
+        let cell_text = match source {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(lines) => {
+                let mut buf = String::new();
+                for (idx, line) in lines.iter().enumerate() {
+                    if let Some(s) = line.as_str() {
+                        if idx > 0
+                            && !buf.is_empty()
+                            && !buf.ends_with('\n')
+                            && !s.starts_with('\n')
+                        {
+                            buf.push('\n');
+                        }
+                        buf.push_str(s);
+                    }
+                }
+                buf
+            }
+            _ => continue,
+        };
+        if !cell_text.trim().is_empty() {
+            parts.push(cell_text.trim_matches(['\r', '\n']).to_string());
+        }
+    }
+
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+enum ZipEntryRead {
+    Ok(Vec<u8>),
+    Oversize,
+    IoErr,
+}
+
+/// 受单条目上限和整包剩余预算双重约束地读取一个 zip 条目。
+/// 先检查 zip 头声明的 `entry.size()` 快速拦截诚实的超大条目，同时始终套上
+/// `take(limit + 1)` 防止伪造未压缩大小的 zip 炸弹绕过头部检查。
+fn read_zip_entry_capped<R: Read>(
+    mut entry: zip::read::ZipFile<'_, R>,
+    entry_limit: u64,
+    remaining_archive_budget: &mut u64,
+) -> ZipEntryRead {
+    let limit = entry_limit.min(*remaining_archive_budget);
+    if entry.size() > limit {
+        return ZipEntryRead::Oversize;
+    }
+    let mut bytes = Vec::new();
+    let read_res = (&mut entry)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes);
+    let read_len = bytes.len() as u64;
+    if read_len > limit {
+        return ZipEntryRead::Oversize;
+    }
+    if read_res.is_err() {
+        return ZipEntryRead::IoErr;
+    }
+    *remaining_archive_budget -= read_len;
+    ZipEntryRead::Ok(bytes)
 }
 
 /// 打开一个 zip 包里的单个条目，读成字节。条目不存在/包本身打不开（损坏、
-/// 加密）都走 None——密码保护的 Office 文件会在这里打不开 zip 结构，
-/// 自然跳过，不会 panic。
+/// 加密）/解压体积超过上限都走 None——密码保护或高压缩比炸弹的 Office 文件都在这里
+/// 安全跳过，不会 panic 或 OOM。
 fn read_zip_entry(path: &Path, entry_name: &str) -> Option<Vec<u8>> {
+    read_zip_entry_with_limit(path, entry_name, MAX_EXTRACTED_ENTRY_BYTES)
+}
+
+fn read_zip_entry_with_limit(path: &Path, entry_name: &str, entry_limit: u64) -> Option<Vec<u8>> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name(entry_name).ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    let entry = archive.by_name(entry_name).ok()?;
+    let mut budget = entry_limit;
+    match read_zip_entry_capped(entry, entry_limit, &mut budget) {
+        ZipEntryRead::Ok(bytes) => Some(bytes),
+        ZipEntryRead::Oversize | ZipEntryRead::IoErr => None,
+    }
 }
 
 /// docx 是一个 zip 包，正文全部在 word/document.xml 里，文本节点是 `<w:t>`。
@@ -179,17 +405,24 @@ fn extract_docx(path: &Path) -> Option<String> {
 /// 内联字符串（`<c t="inlineStr"><is><t>...</t></is></c>`），直接写在各
 /// xl/worksheets/sheet*.xml 里，两处都要读。两处的文本节点本地名都是 `<t>`。
 fn extract_xlsx(path: &Path) -> Option<String> {
+    extract_xlsx_with_limits(path, MAX_EXTRACTED_ENTRY_BYTES, MAX_EXTRACTED_ARCHIVE_BYTES)
+}
+
+fn extract_xlsx_with_limits(path: &Path, entry_limit: u64, archive_limit: u64) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut remaining_budget = archive_limit;
 
     let mut text = String::new();
 
-    if let Ok(mut entry) = archive.by_name("xl/sharedStrings.xml") {
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_ok() {
-            drop(entry);
-            text.push_str(&extract_tagged_text(&bytes, b"t", None));
-            text.push('\n');
+    if let Ok(entry) = archive.by_name("xl/sharedStrings.xml") {
+        match read_zip_entry_capped(entry, entry_limit, &mut remaining_budget) {
+            ZipEntryRead::Ok(bytes) => {
+                text.push_str(&extract_tagged_text(&bytes, b"t", None));
+                text.push('\n');
+            }
+            ZipEntryRead::Oversize => return None,
+            ZipEntryRead::IoErr => {}
         }
     }
 
@@ -200,14 +433,14 @@ fn extract_xlsx(path: &Path) -> Option<String> {
         .map(|n| n.into_owned())
         .collect();
     for name in sheet_names {
-        let Ok(mut entry) = archive.by_name(&name) else {
+        let Ok(entry) = archive.by_name(&name) else {
             continue;
         };
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        drop(entry);
+        let bytes = match read_zip_entry_capped(entry, entry_limit, &mut remaining_budget) {
+            ZipEntryRead::Ok(bytes) => bytes,
+            ZipEntryRead::Oversize => return None,
+            ZipEntryRead::IoErr => continue,
+        };
         text.push_str(&extract_tagged_text(&bytes, b"t", None));
         text.push('\n');
     }
@@ -219,8 +452,13 @@ fn extract_xlsx(path: &Path) -> Option<String> {
 /// pptx 每页幻灯片是独立的 ppt/slides/slideN.xml，文本 run 是 `<a:t>`，
 /// 本地名同样是 `t`。幻灯片之间补空行分隔。
 fn extract_pptx(path: &Path) -> Option<String> {
+    extract_pptx_with_limits(path, MAX_EXTRACTED_ENTRY_BYTES, MAX_EXTRACTED_ARCHIVE_BYTES)
+}
+
+fn extract_pptx_with_limits(path: &Path, entry_limit: u64, archive_limit: u64) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut remaining_budget = archive_limit;
 
     let mut slide_names: Vec<String> = archive
         .file_names()
@@ -232,14 +470,14 @@ fn extract_pptx(path: &Path) -> Option<String> {
 
     let mut text = String::new();
     for name in slide_names {
-        let Ok(mut entry) = archive.by_name(&name) else {
+        let Ok(entry) = archive.by_name(&name) else {
             continue;
         };
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        drop(entry);
+        let bytes = match read_zip_entry_capped(entry, entry_limit, &mut remaining_budget) {
+            ZipEntryRead::Ok(bytes) => bytes,
+            ZipEntryRead::Oversize => return None,
+            ZipEntryRead::IoErr => continue,
+        };
         text.push_str(&extract_tagged_text(&bytes, b"t", Some(b"p")));
         text.push('\n');
     }
@@ -502,28 +740,28 @@ mod tests {
     #[test]
     fn extra_text_ext_becomes_extractable_and_reads_as_text() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("note.rst");
+        let path = dir.path().join("note.customext");
         fs::write(&path, "追加扩展名内容 extra-ext-marker").unwrap();
 
         let default_rules = IndexRules::default();
         assert!(
             !is_extractable_with(&path, &default_rules),
-            "默认规则下 .rst 不是可抽取类型"
+            "默认规则下 .customext 不是可抽取类型"
         );
         assert!(
             extract_text_with(&path, &default_rules).is_none(),
-            "默认规则下 .rst 抽不出文本"
+            "默认规则下 .customext 抽不出文本"
         );
 
-        let with_rst = IndexRules {
-            extra_text_exts: vec!["rst".into()],
+        let with_custom = IndexRules {
+            extra_text_exts: vec!["customext".into()],
             ..IndexRules::default()
         };
         assert!(
-            is_extractable_with(&path, &with_rst),
-            "追加 rst 后 .rst 应算可抽取"
+            is_extractable_with(&path, &with_custom),
+            "追加 customext 后 .customext 应算可抽取"
         );
-        let text = extract_text_with(&path, &with_rst).expect("追加 rst 后应能抽出文本");
+        let text = extract_text_with(&path, &with_custom).expect("追加 customext 后应能抽出文本");
         assert!(text.contains("extra-ext-marker"));
     }
 
@@ -651,6 +889,341 @@ mod tests {
         assert!(
             !is_extract_panic_suppressed(),
             "unwind 结束后线程局部抑制标记必须自动恢复"
+        );
+    }
+
+    // --- Office ZIP 解压上限（防 zip 炸弹）---
+
+    #[test]
+    fn high_compression_oversized_docx_and_xlsx_entries_are_capped_and_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 构造一段超过 32 MB（MAX_EXTRACTED_ENTRY_BYTES）的高度重复 XML：
+        // Deflate 压缩后落盘只有几十 KB（远小于 20 MB 外层文件大小阈值），但解压体积超限。
+        let body_repeat = (MAX_EXTRACTED_ENTRY_BYTES as usize) + 64 * 1024;
+        let mut huge_xml = String::with_capacity(body_repeat + 128);
+        huge_xml.push_str("<w:document xmlns:w=\"urn:w\"><w:body><w:p><w:r><w:t>");
+        huge_xml.push_str(&"A".repeat(body_repeat));
+        huge_xml.push_str("</w:t></w:r></w:p></w:body></w:document>");
+
+        let docx_path = dir.path().join("zip_bomb.docx");
+        write_zip(&docx_path, &[("word/document.xml", &huge_xml)]);
+        assert!(
+            fs::metadata(&docx_path).unwrap().len() < 1024 * 1024,
+            "压缩后外层体积应远低于单文件上限"
+        );
+        assert!(
+            extract_text(&docx_path).is_none(),
+            "解压超过 32MB 的 docx 条目必须安全跳过，返回 None"
+        );
+
+        let mut huge_sheet = String::with_capacity(body_repeat + 128);
+        huge_sheet.push_str("<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>");
+        huge_sheet.push_str(&"B".repeat(body_repeat));
+        huge_sheet.push_str("</t></is></c></row></sheetData></worksheet>");
+
+        let xlsx_path = dir.path().join("zip_bomb.xlsx");
+        write_zip(
+            &xlsx_path,
+            &[
+                (
+                    "xl/sharedStrings.xml",
+                    "<sst><si><t>normal-header</t></si></sst>",
+                ),
+                ("xl/worksheets/sheet1.xml", &huge_sheet),
+            ],
+        );
+        assert!(
+            extract_text(&xlsx_path).is_none(),
+            "包含超限 sheet 条目的 xlsx 必须安全跳过，返回 None"
+        );
+    }
+
+    #[test]
+    fn xlsx_cumulative_archive_budget_caps_multi_sheet_expansion() {
+        let dir = tempfile::tempdir().unwrap();
+        let xlsx_path = dir.path().join("multi_sheet_bomb.xlsx");
+
+        let sheet_payload = format!(
+            "<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>{}</t></is></c></row></sheetData></worksheet>",
+            "S".repeat(3000)
+        );
+        write_zip(
+            &xlsx_path,
+            &[
+                ("xl/worksheets/sheet1.xml", &sheet_payload),
+                ("xl/worksheets/sheet2.xml", &sheet_payload),
+                ("xl/worksheets/sheet3.xml", &sheet_payload),
+            ],
+        );
+
+        // 单个 sheet (~3100 B) 未超单条目上限 4096 B，但 3 个累计 (~9300 B) 超过整包上限 7000 B。
+        assert!(
+            extract_xlsx_with_limits(&xlsx_path, 4096, 7000).is_none(),
+            "多工作表累计解压超出整包预算时必须返回 None"
+        );
+        assert!(
+            extract_xlsx_with_limits(&xlsx_path, 4096, 12_000).is_some(),
+            "累计体积在预算内时应正常抽出文本"
+        );
+    }
+
+    #[test]
+    fn lying_zip_header_uncompressed_size_is_still_caught_by_take_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let docx_path = dir.path().join("lying_header.docx");
+        let xml = format!(
+            "<w:document xmlns:w=\"urn:w\"><w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:body></w:document>",
+            "Z".repeat(4096)
+        );
+        write_zip(&docx_path, &[("word/document.xml", &xml)]);
+
+        // 篡改本地文件头（PK\x03\x04 偏移 22..26）与中央目录头（PK\x01\x02 偏移 24..28）
+        // 的未压缩大小字段，伪装成只有 32 字节，验证 `take(limit + 1)` 依然能拦住真实膨胀流。
+        let mut raw = fs::read(&docx_path).unwrap();
+        let true_len = (xml.len() as u32).to_le_bytes();
+        let fake_len = 32u32.to_le_bytes();
+        let mut patched = 0usize;
+        for idx in 0..raw.len().saturating_sub(4) {
+            if raw[idx..idx + 4] == true_len {
+                raw[idx..idx + 4].copy_from_slice(&fake_len);
+                patched += 1;
+            }
+        }
+        assert!(patched >= 2, "应篡改本地头与中央目录头中的未压缩大小");
+        fs::write(&docx_path, &raw).unwrap();
+
+        assert!(
+            read_zip_entry_with_limit(&docx_path, "word/document.xml", 1024).is_none(),
+            "即便 zip 头谎报未压缩大小，流式 take 上限也必须拦截超限解压"
+        );
+    }
+
+    // --- 现代开发者扩展名、无扩展名构建文件与 .ipynb ---
+
+    #[test]
+    fn modern_dev_extensions_and_extensionless_files_extract_while_env_is_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = IndexRules::default();
+
+        let cases = [
+            (
+                "Widget.svelte",
+                "<script>let count = 0;</script><p>svelte-token</p>",
+            ),
+            (
+                "Page.astro",
+                "---\nconst title = 'astro-token';\n---\n<h1>{title}</h1>",
+            ),
+            (
+                "Dockerfile",
+                "FROM rust:1.85-alpine\nRUN echo dockerfile-token",
+            ),
+            (
+                "Makefile",
+                "build:\n\tcargo build --release # makefile-token",
+            ),
+            (".gitignore", "target/\nnode_modules/\n# gitignore-token"),
+            (".editorconfig", "root = true\n# editorconfig-token"),
+        ];
+
+        for (name, content) in cases {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            assert!(
+                is_extractable_with(&path, &rules),
+                "{name} 应被识别为可抽取类型"
+            );
+            let extracted =
+                extract_text_with(&path, &rules).unwrap_or_else(|| panic!("{name} 应能抽出文本"));
+            assert!(extracted.contains(content.lines().last().unwrap()));
+        }
+
+        // 安全红线：.env / prod.env 默认绝不可进全文索引。
+        for secret_file in [".env", "production.env"] {
+            let env_path = dir.path().join(secret_file);
+            fs::write(&env_path, "API_SECRET=top_secret_do_not_index").unwrap();
+            assert!(
+                !is_extractable_with(&env_path, &rules),
+                "{secret_file} 默认不应算可抽取类型"
+            );
+            assert!(
+                extract_text_with(&env_path, &rules).is_none(),
+                "{secret_file} 默认不应被抽取"
+            );
+        }
+    }
+
+    #[test]
+    fn ipynb_extracts_cell_sources_and_skips_outputs_base64_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("analysis.ipynb");
+        let notebook = serde_json::json!({
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {
+                "kernelspec": { "name": "python3", "display_name": "metadata_noise_kernel" }
+            },
+            "cells": [
+                {
+                    "cell_type": "markdown",
+                    "metadata": {},
+                    "source": "# 特征工程实验记录 ipynb_markdown_sentinel"
+                },
+                {
+                    "cell_type": "code",
+                    "execution_count": 1,
+                    "metadata": {},
+                    "source": [
+                        "import pandas as pd\n",
+                        "df = pd.read_csv('metrics.csv') # ipynb_code_array_sentinel"
+                    ],
+                    "outputs": [
+                        {
+                            "output_type": "display_data",
+                            "data": {
+                                "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAUA_OUTPUT_BASE64_NOISE",
+                                "text/plain": ["<Figure size 640x480_OUTPUT_TEXT_NOISE>"]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": ["   ", "\n"],
+                    "outputs": []
+                }
+            ]
+        });
+        fs::write(&path, serde_json::to_vec(&notebook).unwrap()).unwrap();
+
+        let rules = IndexRules::default();
+        assert!(is_extractable_with(&path, &rules));
+        let text = extract_text_with(&path, &rules).expect(".ipynb 应抽出单元格源码");
+        assert!(text.contains("ipynb_markdown_sentinel"));
+        assert!(text.contains("ipynb_code_array_sentinel"));
+        assert!(
+            !text.contains("OUTPUT_BASE64_NOISE"),
+            "outputs 中的 base64 数据绝不应混入抽取文本: {text}"
+        );
+        assert!(
+            !text.contains("OUTPUT_TEXT_NOISE"),
+            "outputs 块应被整体跳过: {text}"
+        );
+        assert!(
+            !text.contains("metadata_noise_kernel"),
+            "顶层 metadata 不应混入正文: {text}"
+        );
+    }
+
+    // --- PDF 分页符（\x0C）与无文本层/空白 PDF 返回 None ---
+
+    fn build_minimal_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn pdf_stream_object(stream_body: &[u8]) -> Vec<u8> {
+        let mut obj = format!("<< /Length {} >>\nstream\n", stream_body.len()).into_bytes();
+        obj.extend_from_slice(stream_body);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    }
+
+    #[test]
+    fn multi_page_pdf_preserves_form_feed_page_delimiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("two_pages.pdf");
+
+        let p1_stream = b"BT /F1 18 Tf 72 700 Td (FirstPageAlphaToken) Tj ET";
+        let p2_stream = b"BT /F1 18 Tf 72 700 Td (SecondPageBetaToken) Tj ET";
+        let pdf_bytes = build_minimal_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            pdf_stream_object(p1_stream),
+            pdf_stream_object(p2_stream),
+        ]);
+        fs::write(&path, pdf_bytes).unwrap();
+
+        let extracted = extract_text(&path).expect("双页文本 PDF 应成功抽取");
+        assert!(
+            extracted.contains('\x0C'),
+            "多页 PDF 抽取结果应保留 \\x0C 分页符: {extracted:?}"
+        );
+        let pages: Vec<&str> = extracted.split('\x0C').collect();
+        assert_eq!(pages.len(), 2, "双页 PDF 按 \\x0C 切分后应恰好两段");
+        assert!(pages[0].contains("FirstPageAlphaToken"));
+        assert!(pages[1].contains("SecondPageBetaToken"));
+    }
+
+    #[test]
+    fn whitespace_only_and_image_only_pdfs_return_none_from_extract_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1) 仅含空白字符文本流的 PDF
+        let blank_text_pdf = dir.path().join("whitespace_only.pdf");
+        let blank_stream = b"BT /F1 18 Tf 72 700 Td (     ) Tj ET";
+        let blank_bytes = build_minimal_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            pdf_stream_object(blank_stream),
+        ]);
+        fs::write(&blank_text_pdf, blank_bytes).unwrap();
+        assert!(
+            extract_text(&blank_text_pdf).is_none(),
+            "仅含空白字符的 PDF 必须返回 None，不制造空文档索引噪音"
+        );
+
+        // 2) 纯图片 XObject 扫描件 PDF（无任何文本操作符）
+        let scanned_pdf = dir.path().join("image_only.pdf");
+        let rgb_2x2 = [255u8; 2 * 2 * 3];
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            rgb_2x2.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&rgb_2x2);
+        img_obj.extend_from_slice(b"\nendstream");
+
+        let draw_img = b"q 200 0 0 200 50 500 cm /Im0 Do Q";
+        let scanned_bytes = build_minimal_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            img_obj,
+            pdf_stream_object(draw_img),
+        ]);
+        fs::write(&scanned_pdf, scanned_bytes).unwrap();
+        assert!(
+            extract_text(&scanned_pdf).is_none(),
+            "无文本层的扫描件 PDF 必须返回 None 以触发后续离线 OCR 队列"
         );
     }
 }

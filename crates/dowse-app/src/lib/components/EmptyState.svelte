@@ -3,7 +3,7 @@
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import { middleEllipsis } from '../pathTruncate';
 	import { t } from '../i18n';
-	import type { IndexingStage } from '../types';
+	import type { IndexingStage, RecommendedDir } from '../types';
 
 	type Kind = 'idle' | 'no-index' | 'no-results' | 'rebuilding' | 'error';
 
@@ -33,9 +33,11 @@
 		indexingCurrentFile = '',
 		indexingReport = null,
 		roots = [],
+		recommendedDirs = [],
 		history = [],
 		historyIndex = 0,
 		onpick,
+		onpickrecommended,
 		onaddfolder,
 		onretryrebuild,
 		ondismisserror,
@@ -56,10 +58,13 @@
 		indexingReport?: IndexReport | null;
 		/** 已注册的全部索引根（已过 display_path 清洗），空态逐行列出。 */
 		roots?: string[];
+		/** 冷启动常用推荐目录（桌面 / 文档 / 下载）。 */
+		recommendedDirs?: RecommendedDir[];
 		/** 最近查询词，最新在前——只在 kind === 'idle'（输入框为空）时展示。 */
 		history?: string[];
 		historyIndex?: number;
 		onpick: () => void;
+		onpickrecommended?: (path: string) => void;
 		onaddfolder?: () => void;
 		onretryrebuild?: () => void;
 		ondismisserror?: () => void;
@@ -67,6 +72,13 @@
 		onhoverhistory?: (index: number) => void;
 		onclearhistory?: () => void;
 	} = $props();
+
+	function recommendedLabel(dirKind: string): string {
+		if (dirKind === 'desktop') return t.esQuickDesktop;
+		if (dirKind === 'documents') return t.esQuickDocuments;
+		if (dirKind === 'downloads') return t.esQuickDownloads;
+		return dirKind;
+	}
 
 	// "37 秒" 这种整数量级用四舍五入；不到 10 秒时留一位小数——冒烟测试用的
 	// 小目录经常一眨眼就建完，整数会显示成没有意义的 "0 秒"。文案与单位收进 i18n。
@@ -140,8 +152,39 @@
 		{/if}
 	{:else if kind === 'no-index'}
 		<p class="title">{t.esNoIndexTitle}</p>
-		<p class="sub">{t.esNoIndexSub}</p>
-		<button type="button" class="pick" onclick={onpick}>{t.esPickAndIndex}</button>
+		<p class="sub">{recommendedDirs.length > 0 ? t.esNoIndexQuickHint : t.esNoIndexSub}</p>
+		{#if recommendedDirs.length > 0 && onpickrecommended}
+			<div class="quick-picks" role="group">
+				{#each recommendedDirs as rec (rec.path)}
+					<button
+						type="button"
+						class="quick-chip"
+						title={rec.path}
+						onclick={() => onpickrecommended(rec.path)}
+					>
+						{#if rec.kind === 'desktop'}
+							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+								<rect x="1.8" y="2.5" width="12.4" height="8.6" rx="1.5" stroke="currentColor" stroke-width="1.3" />
+								<path d="M5.5 13.5h5M8 11.1v2.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+							</svg>
+						{:else if rec.kind === 'downloads'}
+							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+								<path d="M8 2.5v7.2m0 0L5.3 7m2.7 2.7L10.7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+								<path d="M2.8 11.6v1.1a1.1 1.1 0 0 0 1.1 1.1h8.2a1.1 1.1 0 0 0 1.1-1.1v-1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+							</svg>
+						{:else}
+							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+								<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+							</svg>
+						{/if}
+						<span>{recommendedLabel(rec.kind)}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+		<button type="button" class="pick" class:secondary={recommendedDirs.length > 0} onclick={onpick}>
+			{recommendedDirs.length > 0 ? t.esChooseOtherFolder : t.esPickAndIndex}
+		</button>
 	{:else if kind === 'rebuilding'}
 		{#if indexingReport}
 			<p class="title mono report">
@@ -401,6 +444,55 @@
 
 	.pick:hover {
 		filter: brightness(1.05);
+	}
+
+	.pick.secondary {
+		margin-top: 4px;
+		padding: 7px 14px;
+		border-color: var(--panel-border);
+		background: transparent;
+		color: var(--fg-secondary);
+	}
+
+	.pick.secondary:hover {
+		background: var(--row-hover);
+		color: var(--fg-primary);
+		filter: none;
+	}
+
+	.quick-picks {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		margin-top: 8px;
+	}
+
+	.quick-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font: inherit;
+		font-size: 12px;
+		font-weight: 500;
+		padding: 7px 13px;
+		border-radius: 7px;
+		border: 1px solid var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+		cursor: default;
+		transition:
+			transform 90ms var(--ease-spring),
+			filter 110ms ease-out;
+	}
+
+	.quick-chip:hover {
+		filter: brightness(1.06);
+	}
+
+	.quick-chip:active {
+		transform: translateY(1px);
 	}
 
 	/* "更改文件夹"是空态里的次要出口，链接级别，不能喧宾夺主——没有边框/

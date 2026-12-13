@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tantivy::collector::DocSetCollector;
 use tantivy::query::AllQuery;
 use tantivy::schema::Value;
@@ -16,7 +16,8 @@ use tantivy::{ReloadPolicy, TantivyDocument};
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable;
 use crate::indexer::{file_stat, walk_index_files};
-use crate::ocr::is_image;
+use crate::ocr::{is_image, is_pdf};
+use crate::ocr_queue::OcrQueue;
 use crate::updater::IndexUpdater;
 
 /// 一次启动对账的差异统计。
@@ -49,12 +50,15 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     let mut stats = ReconcileStats::default();
     let mut seen: HashSet<PathBuf> = HashSet::with_capacity(indexed.len());
 
-    // 图片和文本文件共用同一套 (path,mtime,size) 三态比对——图片这条腿只是把
-    // "有没有变化"判断出来，真正的 OCR 识别延后到 updater.apply() 内部按 upsert
-    // 落到 OCR 队列，这里不碰 OCR 相关逻辑。
+    // 图片和文本文件共用同一套 (path,mtime,size) 三态比对——图片/扫描件 PDF 这条腿先判断
+    // "磁盘文件本身有没有变化"；若 (mtime,size) 未变、但索引里正文仍为空白占位且不在
+    // `OcrQueue::pending` / `processed(Ok)` 中（例如升级自旧版抽到空字符串的扫描件 PDF、
+    // 或队列文件丢失），顺手静默补排进 OCR 队列，既不误删也不死循环重复重建。
     let index_dir = updater.index_dir().to_path_buf();
+    let mut requeued_ocr = false;
     for path in walk_index_files(root)
         .filter(|p| !crate::storage::is_storage_artifact(p, &index_dir))
+        .filter(|p| !crate::secret_guard::is_sensitive_path(p))
         .filter(|p| is_extractable(p) || is_image(p))
     {
         let Some((mtime, size)) = file_stat(&path) else {
@@ -69,19 +73,27 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 });
                 stats.added += 1;
             }
-            Some(&(indexed_mtime, indexed_size)) => {
-                if indexed_mtime != mtime || indexed_size != size {
+            Some(&snap) => {
+                if snap.mtime != mtime || snap.size != size {
                     batch.push(PendingChange {
                         path,
                         op: PendingOp::Upsert,
                     });
                     stats.modified += 1;
+                } else if snap.content_blank && (is_image(&path) || is_pdf(&path)) {
+                    let queue = OcrQueue::for_index_dir(&index_dir);
+                    if !queue.is_pending(&path, mtime, size)
+                        && queue.cached_content(&path, mtime, size).is_none()
+                    {
+                        queue.enqueue(path, mtime, size);
+                        requeued_ocr = true;
+                    }
                 }
             }
         }
     }
 
-    // 3. 索引里有、扫盘没见到 → 删除
+    // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙拦截的旧遗留条目） → 删除
     for path in indexed.keys() {
         if !seen.contains(path) {
             batch.push(PendingChange {
@@ -89,9 +101,19 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 op: PendingOp::Remove,
             });
             stats.removed += 1;
+            if crate::secret_guard::is_sensitive_path(path)
+                && OcrQueue::for_index_dir(&index_dir).cancel_pending(path)
+            {
+                requeued_ocr = true;
+            }
         }
     }
 
+    if requeued_ocr {
+        OcrQueue::for_index_dir(&index_dir)
+            .save()
+            .context("保存启动对账补排的 OCR 队列状态失败")?;
+    }
     if !batch.is_empty() {
         updater.apply(&batch)?;
     }
@@ -146,9 +168,19 @@ pub fn reconcile_orphans(roots: &[PathBuf], updater: &mut IndexUpdater) -> Resul
     Ok(removed)
 }
 
-/// 读出索引里 root 前缀下所有文档的 (path -> (mtime, size))。
+#[derive(Clone, Copy)]
+struct IndexedDocSnap {
+    mtime: i64,
+    size: u64,
+    content_blank: bool,
+}
+
+/// 读出索引里 root 前缀下所有文档的 (path -> (mtime, size, content_blank))。
 /// 用手动重载的只读 reader（不起后台线程），AllQuery 收集全部存活文档。
-fn snapshot_indexed(updater: &IndexUpdater, root: &Path) -> Result<HashMap<PathBuf, (i64, u64)>> {
+fn snapshot_indexed(
+    updater: &IndexUpdater,
+    root: &Path,
+) -> Result<HashMap<PathBuf, IndexedDocSnap>> {
     let reader = updater
         .index()
         .reader_builder()
@@ -177,7 +209,95 @@ fn snapshot_indexed(updater: &IndexUpdater, root: &Path) -> Result<HashMap<PathB
             .get_first(fields.size)
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        map.insert(pbuf, (mtime, size));
+        let content_blank = doc
+            .get_first(fields.content)
+            .and_then(|v| v.as_str())
+            .is_none_or(|s| s.trim().is_empty());
+        map.insert(
+            pbuf,
+            IndexedDocSnap {
+                mtime,
+                size,
+                content_blank,
+            },
+        );
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tantivy::doc;
+
+    #[test]
+    fn reconcile_purges_legacy_indexed_sensitive_paths() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-sec-")
+            .tempdir()?;
+
+        let normal_file = root.path().join("guide.md");
+        let legacy_secret_json = root.path().join("credentials.json");
+        let legacy_pem = root.path().join("foo.pem");
+        std::fs::write(&normal_file, "normaldocmarker")?;
+        std::fs::write(&legacy_secret_json, r#"{"token":"legacycredjsonsecret"}"#)?;
+        std::fs::write(&legacy_pem, "-----BEGIN PRIVATE KEY----- legacypemsecret")?;
+
+        let canonical_root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+
+        // 模拟旧版索引中曾残留过已被新防火墙拉黑的敏感文档（直接向底层 Tantivy 段注入旧记录）。
+        {
+            let data_dir = crate::meta::active_tantivy_dir(index_dir.path())?;
+            let index = tantivy::Index::open_in_dir(&data_dir)?;
+            crate::register_tokenizers(&index);
+            let (_, fields) = crate::build_schema();
+            let mut writer = index.writer(15 * 1024 * 1024)?;
+            for legacy_path in [
+                canonical_root.join("credentials.json"),
+                canonical_root.join("foo.pem"),
+            ] {
+                let path_str = legacy_path.to_string_lossy().into_owned();
+                let (mtime, size) = file_stat(&legacy_path).unwrap_or((1, 1));
+                writer.add_document(doc!(
+                    fields.path => path_str.clone(),
+                    fields.name => "credentials.json",
+                    fields.ext => "json",
+                    fields.content => "legacyinjectedsecretmarker",
+                    fields.mtime => mtime,
+                    fields.size => size,
+                    fields.kind => "text",
+                    fields.path_text => path_str,
+                    fields.name_chars => "credentials.json",
+                    fields.content_chars => "legacyinjectedsecretmarker",
+                    fields.name_prefixes => "credentials.json",
+                    fields.content_prefixes => "legacyinjectedsecretmarker",
+                ))?;
+            }
+            writer.commit()?;
+        }
+
+        // 对账前确认模拟的旧敏感记录确实存在于索引中。
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.search("legacyinjectedsecretmarker", 10)?.len(), 2);
+        }
+
+        // 执行启动对账：即使敏感文件仍在磁盘上且 (mtime, size) 未变，也应从索引中彻底清除。
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let stats = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(stats.removed, 2, "两条旧遗留敏感文档都应在启动对账时被清除");
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert!(
+            searcher
+                .search("legacyinjectedsecretmarker", 10)?
+                .is_empty(),
+            "对账后敏感文档不应再被检索到"
+        );
+        assert_eq!(searcher.search("normaldocmarker", 10)?.len(), 1);
+        Ok(())
+    }
 }

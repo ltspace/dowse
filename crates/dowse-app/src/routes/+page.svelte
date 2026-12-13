@@ -13,6 +13,8 @@
 		IndexingSnapshot,
 		IndexingStage,
 		IndexProgress,
+		PreviewWindow,
+		RecommendedDir,
 		SearchHit,
 		SortOption,
 		TextSegment
@@ -73,11 +75,16 @@
 	let numDocs = $state(0);
 	/** 已注册的全部索引根（已过 display_path 清洗），空态逐行列出。 */
 	let roots = $state<string[]>([]);
+	let recommendedDirs = $state<RecommendedDir[]>([]);
+	let searchRevision = $state(0);
 	let previewSegments = $state<TextSegment[] | null>(null);
+	let previewWindows = $state<PreviewWindow[]>([]);
+	let activePreviewWindowIdx = $state(0);
+	let lineEditor = $state<string | null>(null);
 	let previewLoading = $state(false);
 	let rebuildState = $state<'idle' | 'rebuilding' | 'error'>('idle');
 	let rebuildError = $state('');
-	let failedAction = $state<'rebuild' | 'add-root' | null>(null);
+	let failedAction = $state<'rebuild' | 'rebuild-all' | 'add-root' | null>(null);
 	let toast = $state('');
 
 	// 建索引"实时直播"：processed/currentFile 在整个重建期间随
@@ -185,6 +192,9 @@
 	const SPLIT_RATIO_KEY = 'dowse:results-preview-split';
 
 	let selectedHit = $derived(hits[selectedIndex] ?? null);
+	let currentPreviewWindow = $derived(
+		previewWindows[activePreviewWindowIdx] ?? previewWindows[0] ?? null
+	);
 	let totalPages = $derived(pageCount(totalHits));
 
 	// 文本阶段（'text'）无论触发源（浮窗按钮/托盘"重建索引"/托盘"更改索引
@@ -196,8 +206,8 @@
 	let guidanceKind = $derived.by((): 'idle' | 'no-index' | 'no-results' | 'rebuilding' | 'error' => {
 		if (rebuildState === 'rebuilding' || indexingPhase === 'text') return 'rebuilding';
 		if (rebuildState === 'error') return 'error';
-		if (query.trim().length === 0) return 'idle';
 		if (hasIndex === false) return 'no-index';
+		if (query.trim().length === 0) return 'idle';
 		if (hits.length === 0) return 'no-results';
 		return 'idle';
 	});
@@ -220,6 +230,13 @@
 			hasIndex = false;
 			numDocs = 0;
 			roots = [];
+		}
+	}
+
+	async function refreshIndexAndActiveSearch() {
+		await refreshIndexStatus();
+		if (query.trim().length > 0) {
+			searchRevision += 1;
 		}
 	}
 
@@ -264,6 +281,8 @@
 		const group = extGroup;
 		const sort = sortOption;
 		const requestedPage = pageIndex;
+		const _revision = searchRevision;
+		void _revision;
 		const token = ++searchToken;
 		const criteria = `${q}\u0000${group}\u0000${sort}`;
 		if (criteria !== previousSearchCriteria) {
@@ -360,13 +379,21 @@
 
 	// 选中行变了就换一份更长的预览上下文；轻微防抖避免按住方向键连续刷。
 	let previewToken = 0;
+	let lastPreviewPath = '';
 	$effect(() => {
 		const hit = selectedHit;
 		const q = query;
 		if (!hit) {
+			lastPreviewPath = '';
 			previewSegments = null;
+			previewWindows = [];
+			activePreviewWindowIdx = 0;
 			previewLoading = false;
 			return;
+		}
+		if (hit.path !== lastPreviewPath) {
+			lastPreviewPath = hit.path;
+			activePreviewWindowIdx = 0;
 		}
 		previewLoading = true;
 		const token = ++previewToken;
@@ -375,9 +402,19 @@
 				const result = await api.preview(hit.path, q);
 				if (token !== previewToken) return;
 				previewSegments = result?.segments ?? null;
+				const nextWindows =
+					result?.windows && result.windows.length > 0
+						? result.windows
+						: result?.segments
+							? [{ segments: result.segments, line: null, page: null }]
+							: [];
+				previewWindows = nextWindows;
+				activePreviewWindowIdx = 0;
 			} catch (err) {
 				if (token !== previewToken) return;
 				previewSegments = null;
+				previewWindows = [];
+				activePreviewWindowIdx = 0;
 				console.error('preview failed', err);
 			} finally {
 				if (token === previewToken) previewLoading = false;
@@ -410,7 +447,7 @@
 		try {
 			const stats = await api.rebuildIndex(dir);
 			hasIndex = true;
-			refreshIndexStatus();
+			void refreshIndexAndActiveSearch();
 			// 文本阶段结束，交接给 OCR 阶段（如果还有图片没识别完）——不等
 			// 第一个 `dowse://ocr-progress` 事件，直接用这次 invoke 返回的
 			// 初始值起播，衔接文本直播 → 完成报告 → 图片余量递减的完整时间线。
@@ -447,18 +484,45 @@
 	async function pickDirectoryAndRebuild() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogPickIndexFolder });
 		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
 		await rebuildWithDir(dir);
 	}
 
-	/// 索引规则面板"立即重建"：只在恰好一个索引根时可用（面板自己按
-	/// `roots.length === 1` 禁用了按钮，这里的判断是防御性的，防止将来
-	/// 谁绕过面板直接调这个函数）。`rebuild_index` 命令用单个目标目录整体
-	/// 替换索引，多根场景下这么做会把其它根一并冲掉——多根索引目前没有
-	/// 暴露"重建全部根"的前端命令，只有托盘每根子菜单的单根重建，所以
-	/// 多根时不做任何事，交给面板上的提示文案引导用户去托盘操作。
+	/// 设置面板「保存并立即重建」/ 错误页「重试重建」：支持任意数量的已注册根目录
+	/// （1 个根走代际全量重建；2+ 个根在单次独占锁内逐根无损重建，绝不抹掉其它兄弟目录）。
 	async function rebuildCurrentIndex() {
-		if (roots.length !== 1) return;
-		await rebuildWithDir(roots[0]);
+		if (roots.length < 1) return;
+		rebuildState = 'rebuilding';
+		failedAction = null;
+		indexingPhase = 'text';
+		indexingStage = 'scanning';
+		indexingProcessed = 0;
+		indexingTotal = null;
+		indexingCurrentFile = '';
+		indexingReport = null;
+		const reportToken = ++indexingReportToken;
+		try {
+			const stats = await api.rebuildAllRoots();
+			hasIndex = true;
+			void refreshIndexAndActiveSearch();
+			applyOcrPending(stats.ocr_pending);
+			indexingReport = {
+				indexed: stats.indexed,
+				seconds: stats.seconds,
+				skippedOversize: stats.skipped_oversize
+			};
+			setTimeout(() => {
+				if (reportToken !== indexingReportToken) return;
+				rebuildState = 'idle';
+				indexingReport = null;
+			}, 1800);
+		} catch (err) {
+			failedAction = 'rebuild-all';
+			rebuildState = 'error';
+			rebuildError = String(err);
+			indexingPhase = 'idle';
+			void refreshIndexStatus();
+		}
 	}
 
 	function openSettingsPanel() {
@@ -499,6 +563,25 @@
 			void toggleMaximized();
 			return;
 		}
+		if (
+			e.target !== inputEl &&
+			!shortcutOverlayOpen &&
+			!settingsPanelOpen &&
+			!typeMenuOpen &&
+			!sortMenuOpen
+		) {
+			if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+				e.preventDefault();
+				stepPreviewWindow(e.key === 'ArrowDown' ? 1 : -1);
+				return;
+			}
+			if (e.ctrlKey && e.shiftKey && e.key === 'Enter' && selectedHit) {
+				e.preventDefault();
+				flashShortcutKey('open');
+				openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+				return;
+			}
+		}
 		if (!e.ctrlKey || (e.key !== ',' && e.code !== 'Comma')) return;
 		e.preventDefault();
 		openSettingsPanel();
@@ -512,6 +595,7 @@
 	async function pickDirectoryAndAddRoot() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
 		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
 
 		rebuildState = 'rebuilding';
 		failedAction = null;
@@ -524,7 +608,7 @@
 		const reportToken = ++indexingReportToken;
 		try {
 			const stats = await api.addRoot(dir);
-			refreshIndexStatus();
+			void refreshIndexAndActiveSearch();
 			applyOcrPending(stats.ocr_pending);
 			indexingReport = {
 				indexed: stats.indexed,
@@ -559,6 +643,19 @@
 		api.openFile(selectedHit.path).catch((err) => showToast(t.toastOpenFailed(String(err))));
 	}
 
+	function openAtLine(path: string, line: number | null) {
+		recordSearchHistory();
+		api
+			.openFileAtLine(path, line)
+			.catch((err) => showToast(t.toastOpenFailed(String(err))));
+	}
+
+	function stepPreviewWindow(delta: 1 | -1) {
+		if (previewWindows.length <= 1) return;
+		activePreviewWindowIdx =
+			(activePreviewWindowIdx + delta + previewWindows.length) % previewWindows.length;
+	}
+
 	function revealSelected() {
 		if (!selectedHit) return;
 		recordSearchHistory();
@@ -567,8 +664,8 @@
 
 	function copySelectedPath() {
 		if (!selectedHit) return;
-		navigator.clipboard
-			.writeText(selectedHit.path)
+		api
+			.copyText(selectedHit.path)
 			.then(() => showToast(t.toastPathCopied))
 			.catch(() => showToast(t.toastCopyFailed));
 	}
@@ -747,6 +844,11 @@
 			api.hideWindow().catch((err) => console.error('hideWindow failed', err));
 			return;
 		}
+		if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+			e.preventDefault();
+			stepPreviewWindow(e.key === 'ArrowDown' ? 1 : -1);
+			return;
+		}
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			if (hits.length > 0 && selectedIndex === hits.length - 1 && pageIndex + 1 < totalPages) {
@@ -767,7 +869,12 @@
 		}
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			if (e.ctrlKey) {
+			if (e.ctrlKey && e.shiftKey) {
+				flashShortcutKey('open');
+				if (selectedHit) {
+					openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+				}
+			} else if (e.ctrlKey) {
 				flashShortcutKey('reveal');
 				revealSelected();
 			} else {
@@ -952,9 +1059,29 @@
 		refreshIndexingStatus();
 		focusAndSelectAll();
 
-		api.getHotkey().then((raw) => {
-			hotkeyLabel = formatHotkey(raw);
-		});
+		api
+			.getConfig()
+			.then((cfg) => {
+				if (cfg?.hotkey) hotkeyLabel = formatHotkey(cfg.hotkey);
+				if (typeof cfg?.pinned === 'boolean') pinned = cfg.pinned;
+			})
+			.catch(() => {
+				api.getHotkey().then((raw) => {
+					hotkeyLabel = formatHotkey(raw);
+				});
+			});
+		api
+			.getRecommendedDirs()
+			.then((dirs) => {
+				if (Array.isArray(dirs)) recommendedDirs = dirs;
+			})
+			.catch(() => {});
+		api
+			.detectLineEditor()
+			.then((name) => {
+				lineEditor = name ?? null;
+			})
+			.catch(() => {});
 		api
 			.isMaximized()
 			.then((val) => {
@@ -1004,7 +1131,7 @@
 				rebuildError = '';
 				failedAction = null;
 			}
-			refreshIndexStatus();
+			void refreshIndexAndActiveSearch();
 			// 托盘触发的重建（"重建索引"/"更改索引文件夹…"）没有走本地的
 			// pickDirectoryAndRebuild，指望这里补一次快照拉取，好在窗口这时
 			// 恰好开着的话立刻接上 OCR 阶段的进度条，不用等下一条事件。
@@ -1024,7 +1151,7 @@
 				rebuildError = '';
 				failedAction = null;
 			}
-			refreshIndexStatus();
+			void refreshIndexAndActiveSearch();
 			showToast(t.toastFolderRemoved(evt.payload));
 		});
 		// 建索引"实时直播"：全程监听，不只在 rebuildState === 'rebuilding' 时才挂——
@@ -1159,9 +1286,13 @@
 				{indexingCurrentFile}
 				{indexingReport}
 				{roots}
+				{recommendedDirs}
 				{history}
 				{historyIndex}
 				onpick={pickDirectoryAndRebuild}
+				onpickrecommended={(dir) => {
+					void rebuildWithDir(dir);
+				}}
 				onaddfolder={pickDirectoryAndAddRoot}
 				onretryrebuild={rebuildCurrentIndex}
 				ondismisserror={dismissRebuildError}
@@ -1229,7 +1360,16 @@
 				onkeydown={handleDividerKeydown}
 			/>
 			<div class="preview-col">
-				<PreviewPane hit={selectedHit} segments={previewSegments} loading={previewLoading} />
+				<PreviewPane
+					hit={selectedHit}
+					segments={previewSegments}
+					windows={previewWindows}
+					activeWindowIdx={activePreviewWindowIdx}
+					{lineEditor}
+					loading={previewLoading}
+					onselectwindow={(idx) => (activePreviewWindowIdx = idx)}
+					onopenatline={(path, line) => openAtLine(path, line)}
+				/>
 			</div>
 		{/if}
 	</div>
@@ -1258,10 +1398,16 @@
 			onclose={closeSettingsPanel}
 			onrebuild={() => {
 				closeSettingsPanel();
-				rebuildCurrentIndex();
+				void rebuildCurrentIndex();
+			}}
+			onrootschanged={(ocrPending) => {
+				void refreshIndexAndActiveSearch();
+				if (typeof ocrPending === 'number') {
+					applyOcrPending(ocrPending);
+				}
 			}}
 			onstoragechanged={() => {
-				void refreshIndexStatus();
+				void refreshIndexAndActiveSearch();
 			}}
 		/>
 	{/if}

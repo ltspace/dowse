@@ -1,14 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
+import { confirm } from '@tauri-apps/plugin-dialog';
+import { formatDriveRootLabel, isBareDriveRoot } from './driveRootGuard.js';
+import { t } from './i18n';
 import type {
 	AppSettings,
 	ExtGroup,
+	IndexedRoot,
 	IndexingSnapshot,
 	IndexRules,
 	IndexStats,
 	IndexStatus,
 	LangOption,
+	McpInfo,
 	MigrateStorageResult,
 	PreviewResult,
+	RecommendedDir,
+	RemoveRootStats,
 	SearchPage,
 	SortOption,
 	StorageInfo,
@@ -38,6 +45,14 @@ export function search(
 
 export function preview(path: string, query: string): Promise<PreviewResult | null> {
 	return invoke('preview', { path, query });
+}
+
+export function detectLineEditor(): Promise<string | null> {
+	return invoke('detect_line_editor');
+}
+
+export function openFileAtLine(path: string, line: number | null): Promise<void> {
+	return invoke('open_file_at_line', { path, line });
 }
 
 export function openFile(path: string): Promise<void> {
@@ -186,4 +201,69 @@ export function isMaximized(): Promise<boolean> {
 /// 持久化当前普通态（非最大化）窗口逻辑尺寸。
 export function saveWindowSize(): Promise<void> {
 	return invoke('save_window_size');
+}
+
+/// 重置已保存的自定义窗口坐标并回到当前显示器居中偏上位置（Issue #41）。
+export function resetWindowPosition(): Promise<void> {
+	return invoke('reset_window_position');
+}
+
+/// 列出当前已注册的全部索引根目录及各自文档数。
+export function listIndexedRoots(): Promise<IndexedRoot[]> {
+	return invoke('list_indexed_roots');
+}
+
+/// 重建指定的单个索引根目录（不触碰其它已注册根）。
+export function rebuildSingleRoot(dir: string): Promise<IndexStats> {
+	return invoke('rebuild_single_root', { dir });
+}
+
+/// 移除指定的单个索引根目录。
+export function removeIndexedRoot(dir: string): Promise<RemoveRootStats> {
+	return invoke('remove_indexed_root', { dir });
+}
+
+/// 重建当前全部已注册的索引根目录（1 个根走代际全量重建，2+ 个根逐根无损重建）。
+export function rebuildAllRoots(): Promise<IndexStats> {
+	return invoke('rebuild_all_roots');
+}
+
+/// 获取本机真实存在的常用推荐目录（桌面 / 文档 / 下载），供首次冷启动一键建索引。
+export function getRecommendedDirs(): Promise<RecommendedDir[]> {
+	return invoke('get_recommended_dirs');
+}
+
+/// 获取当前版本号、`dowse` CLI 路径及 Claude Code / Cursor / Claude Desktop MCP 配置。
+export function getMcpInfo(): Promise<McpInfo> {
+	return invoke('get_mcp_info');
+}
+
+/// 打开官方白名单内的外部链接（GitHub Releases / 官方文档）。
+export function openExternalUrl(url: string): Promise<void> {
+	return invoke('open_external_url', { url });
+}
+
+/// 复制文本到系统剪贴板：优先使用 WebView 标准剪贴板 API，受限时回退 Tauri clipboard-manager 插件。
+export async function copyText(text: string): Promise<void> {
+	if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+		try {
+			await navigator.clipboard.writeText(text);
+			return;
+		} catch {
+			// Fall back to Tauri clipboard-manager plugin below.
+		}
+	}
+	await invoke('plugin:clipboard-manager|write_text', { text });
+}
+
+/// 当用户手动选择裸盘符根目录（如 `C:\` 或 `D:\`）时弹出温和确认，避免误扫整盘系统与临时文件。
+export async function confirmDriveRootIfNeeded(dir: string): Promise<boolean> {
+	if (!isBareDriveRoot(dir)) return true;
+	const label = formatDriveRootLabel(dir);
+	return confirm(t.driveRootConfirmBody(label), {
+		title: t.driveRootConfirmTitle,
+		kind: 'warning',
+		okLabel: t.driveRootConfirmOk,
+		cancelLabel: t.driveRootConfirmCancel
+	});
 }

@@ -112,7 +112,7 @@ class CdpClient {
 }
 
 async function waitForDebugger(port) {
-	for (let attempt = 0; attempt < 80; attempt += 1) {
+	for (let attempt = 0; attempt < 150; attempt += 1) {
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/json/list`);
 			const pages = await response.json();
@@ -353,7 +353,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 
 	function previewTextFor(path) {
 		const lower = String(path ?? '').toLowerCase();
-		if (lower.endsWith('.png') || mode === 'ocr') {
+		if (lower.endsWith('.png')) {
 			return zh
 				? 'opencode · session/compaction.ts · 溢出检测 184.2k/200k → 工具输出裁剪 -42.8k tokens → 上下文压缩完成。[session.compaction] 已裁剪 42,840 工具输出 token · mcp.dowse 12ms 命中 86 条。'
 				: 'opencode · session/compaction.ts · isOverflow() 184.2k/200k → prune() -42.8k tokens → session.compacted 61.4k (-67%). [session.compaction] pruned 42,840 tool tokens · mcp.dowse 142 matches in 14ms.';
@@ -446,7 +446,50 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 				case 'get_hotkey':
 					return 'Alt+Backquote';
 				case 'get_config':
-					return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang, theme };
+					return {
+						hotkey: 'Alt+Backquote',
+						autostart_enabled: true,
+						lang,
+						theme,
+						pinned: false,
+						window_position: null
+					};
+				case 'list_indexed_roots':
+					return [
+						{
+							path: 'D:\\code\\opencode',
+							display_path: 'D:\\code\\opencode',
+							doc_count: 18420
+						}
+					];
+				case 'get_recommended_dirs':
+					return [
+						{ kind: 'desktop', path: 'C:\\Users\\dev\\Desktop' },
+						{ kind: 'documents', path: 'C:\\Users\\dev\\Documents' },
+						{ kind: 'downloads', path: 'C:\\Users\\dev\\Downloads' }
+					];
+				case 'get_mcp_info':
+					return {
+						version: '1.3.0',
+						binary_path: 'C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe',
+						claude_code_command:
+							'claude mcp add --transport stdio dowse -- "C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe" mcp',
+						mcp_json:
+							'{\n  "mcpServers": {\n    "dowse": {\n      "command": "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}',
+						codex_toml:
+							'[mcp_servers.dowse]\ncommand = "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe"\nargs = ["mcp"]'
+					};
+				case 'rebuild_all_roots':
+				case 'rebuild_single_root':
+				case 'add_root':
+				case 'rebuild_index':
+					return { indexed: 18420, skipped: 12, seconds: 1.4, ocr_pending: 0, skipped_oversize: 0 };
+				case 'remove_indexed_root':
+					return { removed: 420 };
+				case 'reset_window_position':
+				case 'open_external_url':
+				case 'plugin:clipboard-manager|write_text':
+					return null;
 				case 'set_theme':
 					return null;
 				case 'get_storage_info':
@@ -477,6 +520,10 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					};
 				case 'file_icon':
 					return null;
+				case 'detect_line_editor':
+					return 'VS Code';
+				case 'open_file_at_line':
+					return null;
 				case 'search': {
 					await new Promise((resolvePromise) => setTimeout(resolvePromise, 14));
 					const offset = Number(args.offset ?? 0);
@@ -493,10 +540,35 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					);
 					return { hits, total };
 				}
-				case 'preview':
-					return {
-						segments: highlight(previewTextFor(args.path), lastQueryTokens)
+				case 'preview': {
+					const segs = highlight(previewTextFor(args.path), lastQueryTokens);
+					const lowerPath = String(args.path ?? '').toLowerCase();
+					const isImg = lowerPath.endsWith('.png');
+					const isPdf = lowerPath.endsWith('.pdf');
+					const win0 = {
+						segments: segs,
+						line: isImg || isPdf ? null : lowerPath.endsWith('.ts') ? 14 : 1,
+						page: isPdf ? 4 : null
 					};
+					const windows = lowerPath.endsWith('compaction.ts')
+						? [
+								win0,
+								{
+									segments: highlight(
+										'export async function runCompaction(sessionID: SessionID) {\n  const budget = PRUNE_PROTECT\n  return SessionCompaction.summarize(sessionID, budget)\n}',
+										lastQueryTokens
+									),
+									line: 86,
+									page: null
+								}
+							]
+						: [win0];
+					return {
+						segments: segs,
+						windows,
+						match_count: windows.length
+					};
+				}
 				default:
 					return null;
 			}
@@ -580,21 +652,21 @@ export async function withBrowser(run) {
 	if (!debugAddress || typeof debugAddress === 'string') throw new Error('Could not reserve debugger port.');
 	const debugPort = debugAddress.port;
 	await new Promise((resolvePromise) => debugServer.close(resolvePromise));
-	const child = spawn(
-		browser,
-		[
-			'--headless=new',
-			`--remote-debugging-port=${debugPort}`,
-			`--user-data-dir=${profileDir}`,
-			`--window-size=${APP_WIDTH},${APP_HEIGHT}`,
-			'--hide-scrollbars',
-			'--disable-extensions',
-			'--disable-sync',
-			'--no-first-run',
-			'about:blank'
-		],
-		{ stdio: 'ignore', windowsHide: true }
-	);
+	const chromeArgs = [
+		'--headless=new',
+		`--remote-debugging-port=${debugPort}`,
+		`--user-data-dir=${profileDir}`,
+		`--window-size=${APP_WIDTH},${APP_HEIGHT}`,
+		'--hide-scrollbars',
+		'--disable-extensions',
+		'--disable-sync',
+		'--no-first-run'
+	];
+	if (process.platform === 'linux') {
+		chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu');
+	}
+	chromeArgs.push('about:blank');
+	const child = spawn(browser, chromeArgs, { stdio: 'ignore', windowsHide: true });
 
 	let client;
 	try {

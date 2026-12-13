@@ -85,8 +85,90 @@ await withBrowser(async (client, baseUrl) => {
     await assert(hideCount+'===2', 'Escape in search input hides window exactly once');
     await evaluate(client, `document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',ctrlKey:true,bubbles:true}))`);
     await new Promise(r=>setTimeout(r,100));
+    await assert(`document.querySelectorAll('.tabs [role="tab"]').length === 3`, 'settings renders 3 tabs');
+    await evaluate(client, `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Releases').click()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'open_external_url' && x.args?.url === 'https://github.com/ltspace/dowse/releases/latest')`, 'releases button opens allowlisted URL');
+    await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('Index & Rules')).click()`);
+    await assert(`document.querySelectorAll('.root-row').length === 1 && !document.querySelector('button.rebuild').disabled`, 'multi-root manager lists indexed folder and enables Save & rebuild');
+    await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('AI / MCP')).click()`);
+    await assert(`document.querySelector('.code-well')?.textContent?.includes('claude mcp add')`, 'MCP tab renders Claude Code command');
+    await assert(`document.querySelector('.mcp-pill.security')?.textContent?.includes('Secret Firewall (.env / .ssh / keys)') && document.querySelectorAll('.mcp-pill').length === 2`, 'MCP tab renders Secret Firewall and architecture status pills');
+    await assert(`['multi_search','recent_files','search','preview','read_file_chunk','inspect-latest-screenshot','weekly-work-digest','deep-doc-research'].every(id => document.querySelector('.mcp-caps')?.textContent?.includes(id))`, 'MCP tab renders capabilities summary strip for tools and prompts');
+    await assert(String.raw`document.querySelector('.toml-well')?.textContent?.includes('[mcp_servers.dowse]') && document.querySelector('.toml-well')?.textContent?.includes('command = "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe"')`, 'MCP tab renders Codex CLI TOML block with escaped Windows path');
+    await evaluate(client, `Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy').click()`);
+    await assert(`Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.includes('Copied'))`, 'MCP copy button shows copied feedback');
+    await evaluate(client, `Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy TOML').click()`);
+    await assert(`Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy') !== undefined && Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.includes('Copied'))`, 'Codex TOML copy button switches active copied feedback');
     await client.call('Input.dispatchKeyEvent', {type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await client.call('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await assert(hideCount+'===2 && !document.querySelector(".scrim")', 'settings consumes Escape before window hide');
+    await assert(`window.__screenshotErrors.length===0`, 'no runtime errors after settings & MCP interactions');
 
+    // Park the virtual mouse outside `.results` and scroll target rows before `mouseenter` so `scrollIntoView` never triggers a stray native mouseenter on Linux Chromium
+    await client.call('Input.dispatchMouseEvent', {type:'mouseMoved', x:2, y:2});
+    // Verify code preview syntax coloring, multi-match stepper, Alt+ArrowDown navigation, editor line jump, and PDF page badge
+    await evaluate(client, `(() => {
+        const row = Array.from(document.querySelectorAll('.results .row')).find(r => r.textContent.includes('compaction.ts'));
+        row?.scrollIntoView({ block: 'nearest' });
+        row?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    })()`);
+    await assert(`document.querySelector('.loc-jump')?.textContent.includes('Line 14 · VS Code')`, 'code preview renders interactive line jump pill');
+    await assert(`document.querySelector('.step-count')?.textContent.trim() === '1 / 2'`, 'multi-match stepper shows 1 / 2');
+    await assert(`!!document.querySelector('.context.mono .tok-keyword') && !!document.querySelector('.context.mono mark.hl')`, 'code syntax coloring coexists with search <mark>');
+    await evaluate(client, `document.querySelector('.search-input').focus(); document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))`);
+    await assert(`document.querySelector('.step-count')?.textContent.trim() === '2 / 2' && document.querySelector('.loc-jump')?.textContent.includes('Line 86 · VS Code')`, 'Alt+ArrowDown steps to second match window and updates line number');
+    await evaluate(client, `document.querySelector('.loc-jump').click()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'open_file_at_line' && x.args?.line === 86)`, 'clicking line pill invokes open_file_at_line at active window line');
+    await evaluate(client, `(() => {
+        const pdfRow = Array.from(document.querySelectorAll('.results .row')).find(r => r.textContent.includes('.pdf'));
+        pdfRow?.scrollIntoView({ block: 'center' });
+    })()`);
+    await new Promise(r => setTimeout(r, 80));
+    await client.call('Input.dispatchMouseEvent', {type:'mouseMoved', x:2, y:2});
+    await evaluate(client, `(() => {
+        const pdfRow = Array.from(document.querySelectorAll('.results .row')).find(r => r.textContent.includes('.pdf'));
+        pdfRow?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    })()`);
+    await assert(`document.querySelector('.loc-badge')?.textContent.trim() === 'Page 4'`, 'PDF preview renders 1-based page badge');
+
+    // Verify cold-start no-index quick-pick chips and 2+ root Settings rebuild enablement.
+    await client.call('Page.navigate', {url: 'about:blank'});
+    await client.call('Page.addScriptToEvaluateOnNewDocument', {source: `
+        (${installMockRuntime.toString()})('en', 'hero');
+        const baseInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+        let coldStart = true;
+        window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
+            if (cmd === 'index_status' && coldStart) {
+                return { has_index: false, num_docs: 0, roots: [] };
+            }
+            if (cmd === 'rebuild_index') {
+                coldStart = false;
+                window.__screenshotCommands.push({ command: cmd, args });
+                return { indexed: 320, skipped: 0, seconds: 0.4, ocr_pending: 0, skipped_oversize: 0 };
+            }
+            if (cmd === 'index_status' && !coldStart) {
+                return { has_index: true, num_docs: 19200, roots: ['C:\\\\Users\\\\dev\\\\Desktop', 'D:\\\\code\\\\opencode'] };
+            }
+            if (cmd === 'list_indexed_roots') {
+                return [
+                    { path: 'C:\\\\Users\\\\dev\\\\Desktop', display_path: 'C:\\\\Users\\\\dev\\\\Desktop', doc_count: 780 },
+                    { path: 'D:\\\\code\\\\opencode', display_path: 'D:\\\\code\\\\opencode', doc_count: 18420 }
+                ];
+            }
+            if (cmd === 'get_config') {
+                return { hotkey: 'Alt+Backquote', autostart_enabled: true, lang: 'en', theme: 'light', pinned: true, window_position: [-1400, 180] };
+            }
+            return baseInvoke(cmd, args);
+        };
+    `});
+    await client.call('Page.navigate', {url: baseUrl});
+    await assert(`document.querySelectorAll('.quick-chip').length === 3`, 'cold-start renders Desktop/Documents/Downloads quick-pick chips immediately');
+    await assert(`document.querySelector('[aria-pressed="true"]') !== null`, 'persisted pin state synced on mount');
+    await evaluate(client, `Array.from(document.querySelectorAll('.quick-chip')).find(b => b.textContent.includes('Desktop')).click()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'rebuild_index' && x.args?.dir === 'C:\\\\Users\\\\dev\\\\Desktop')`, 'clicking quick-pick chip triggers 1-click indexing');
+    await evaluate(client, `document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',ctrlKey:true,bubbles:true}))`);
+    await assert(`Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.trim() === 'Reset position')`, 'custom window_position reveals Reset position button');
+    await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('Index & Rules')).click()`);
+    await assert(`document.querySelectorAll('.root-row').length === 2 && !document.querySelector('button.rebuild').disabled`, '2+ indexed roots render cleanly and Save & rebuild remains enabled');
+    await assert(`window.__screenshotErrors.length===0`, 'no runtime errors in cold-start & multi-root scenario');
 });

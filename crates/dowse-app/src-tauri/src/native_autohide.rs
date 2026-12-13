@@ -55,10 +55,11 @@ pub fn install(window: &tauri::WebviewWindow) -> anyhow::Result<()> {
                     {
                         return;
                     }
-                    if let Some(window) = task_app.get_webview_window(&label)
-                        && let Err(err) = window.hide()
-                    {
-                        crate::logging::log_line("window", &format!("auto-hide failed: {err}"));
+                    if let Some(window) = task_app.get_webview_window(&label) {
+                        crate::window_fx::flush_pending_window_position(&task_app);
+                        if let Err(err) = window.hide() {
+                            crate::logging::log_line("window", &format!("auto-hide failed: {err}"));
+                        }
                     }
                 }) {
                     crate::logging::log_line("window", &format!("queue auto-hide failed: {err}"));
