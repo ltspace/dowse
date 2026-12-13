@@ -736,6 +736,7 @@ pub struct McpInfoDto {
     pub binary_path: String,
     pub claude_code_command: String,
     pub mcp_json: String,
+    pub codex_toml: String,
 }
 
 #[derive(Serialize)]
@@ -767,6 +768,25 @@ fn resolve_cli_binary_near(exe_path: Option<&Path>) -> String {
     "dowse".to_string()
 }
 
+fn escape_toml_basic_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn build_mcp_info_for_binary(version: &str, binary_path: String) -> McpInfoDto {
     let claude_code_command = if binary_path == "dowse" {
         "claude mcp add --transport stdio dowse -- dowse mcp".to_string()
@@ -785,16 +805,19 @@ fn build_mcp_info_for_binary(version: &str, binary_path: String) -> McpInfoDto {
     let mcp_json = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| {
         "{\"mcpServers\":{\"dowse\":{\"command\":\"dowse\",\"args\":[\"mcp\"]}}}".to_string()
     });
+    let escaped_toml = escape_toml_basic_string(&binary_path);
+    let codex_toml = format!("[mcp_servers.dowse]\ncommand = \"{escaped_toml}\"\nargs = [\"mcp\"]");
     McpInfoDto {
         version: version.to_string(),
         binary_path,
         claude_code_command,
         mcp_json,
+        codex_toml,
     }
 }
 
 /// 返回当前应用版本号、`dowse` CLI 可执行文件路径，以及可直接复制的 Claude Code /
-/// Cursor / Claude Desktop MCP 接入配置。
+/// Cursor / Claude Desktop / Codex CLI MCP 接入配置。
 #[tauri::command]
 pub fn get_mcp_info() -> McpInfoDto {
     let exe = std::env::current_exe().ok();
@@ -893,6 +916,10 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&fallback.mcp_json).unwrap();
         assert_eq!(parsed["mcpServers"]["dowse"]["command"], "dowse");
         assert_eq!(parsed["mcpServers"]["dowse"]["args"][0], "mcp");
+        assert_eq!(
+            fallback.codex_toml,
+            "[mcp_servers.dowse]\ncommand = \"dowse\"\nargs = [\"mcp\"]"
+        );
 
         let tmp = TempDir::new("mcp-bin");
         let app_exe = tmp.0.join("dowse-app.exe");
@@ -913,6 +940,17 @@ mod tests {
         assert_eq!(
             parsed_spaced["mcpServers"]["dowse"]["command"],
             r"C:\Program Files\dowse\dowse.exe"
+        );
+        assert_eq!(
+            spaced.codex_toml,
+            "[mcp_servers.dowse]\ncommand = \"C:\\\\Program Files\\\\dowse\\\\dowse.exe\"\nargs = [\"mcp\"]"
+        );
+
+        let quoted =
+            build_mcp_info_for_binary("1.3.0", "C:\\Users\\dev\\\"custom\"\\dowse.exe".to_string());
+        assert_eq!(
+            quoted.codex_toml,
+            "[mcp_servers.dowse]\ncommand = \"C:\\\\Users\\\\dev\\\\\\\"custom\\\"\\\\dowse.exe\"\nargs = [\"mcp\"]"
         );
     }
 

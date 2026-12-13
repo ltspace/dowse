@@ -19,7 +19,11 @@ pub(crate) const MAX_SCANNED_PDF_PAGES: u32 = 25;
 
 /// 这个文件是否落在图片 OCR 管线的处理范围内（只看扩展名，不读文件，跟
 /// extract.rs::is_extractable 是同款设计：启动对账拿它做便宜的预过滤）。
+/// 落在敏感凭据目录（如 `.ssh`、`private-credentials`）内的图片直接跳过，永不入 OCR 队列。
 pub(crate) fn is_image(path: &Path) -> bool {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return false;
+    }
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -369,6 +373,11 @@ mod tests {
         assert!(is_image(Path::new("photo.JPEG")));
         assert!(is_image(Path::new("a.webp")));
         assert!(is_image(Path::new("a.bmp")));
+        assert!(is_image(Path::new("assets/monkey.png")));
+        assert!(!is_image(Path::new(".ssh/recovery_qr.png")));
+        assert!(!is_image(Path::new(
+            r"\\?\C:\Users\dev\private-credentials\seed_phrase.jpg"
+        )));
         assert!(!is_image(Path::new("note.txt")));
         assert!(!is_image(Path::new("noext")));
     }

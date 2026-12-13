@@ -196,6 +196,12 @@ pub(crate) fn is_extractable(path: &Path) -> bool {
 /// [`is_extractable`] 的纯函数版：判定逻辑接收显式规则，不碰进程级全局，便于
 /// 单测。零参的 `is_extractable` 只是用当前生效规则调它。
 pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return false;
+    }
+    if crate::secret_guard::is_safe_dotenv_template(path) {
+        return true;
+    }
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return is_extensionless_text_file(path);
     };
@@ -220,14 +226,18 @@ pub fn extract_text(path: &Path) -> Option<String> {
 /// 抽取文件可索引纯文本的纯函数版：体积上限、追加扩展名、云端占位过滤都从显式规则读，
 /// 不碰进程级全局，便于单测和并行重建。
 pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return None;
+    }
     if crate::cloud::should_skip_path(path, rules) {
         return None;
     }
+    let safe_dotenv_template = crate::secret_guard::is_safe_dotenv_template(path);
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    if ext.is_none() && !is_extensionless_text_file(path) {
+    if !safe_dotenv_template && ext.is_none() && !is_extensionless_text_file(path) {
         return None;
     }
 
@@ -254,6 +264,7 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     // `catch_unwind` 接不住，进程仍会整体退出——这一类只能靠上游解析库自身的
     // 递归深度限制来防，不在本函数的兜底范围内。
     run_caught_extract(|| match ext.as_deref() {
+        _ if safe_dotenv_template => read_text_smart(path),
         Some("pdf") => extract_pdf(path),
         Some("docx") => extract_docx(path),
         Some("xlsx") => extract_xlsx(path),

@@ -92,8 +92,13 @@ await withBrowser(async (client, baseUrl) => {
     await assert(`document.querySelectorAll('.root-row').length === 1 && !document.querySelector('button.rebuild').disabled`, 'multi-root manager lists indexed folder and enables Save & rebuild');
     await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('AI / MCP')).click()`);
     await assert(`document.querySelector('.code-well')?.textContent?.includes('claude mcp add')`, 'MCP tab renders Claude Code command');
+    await assert(`document.querySelector('.mcp-pill.security')?.textContent?.includes('Secret Firewall (.env / .ssh / keys)') && document.querySelectorAll('.mcp-pill').length === 2`, 'MCP tab renders Secret Firewall and architecture status pills');
+    await assert(`['multi_search','recent_files','search','preview','read_file_chunk','inspect-latest-screenshot','weekly-work-digest','deep-doc-research'].every(id => document.querySelector('.mcp-caps')?.textContent?.includes(id))`, 'MCP tab renders capabilities summary strip for tools and prompts');
+    await assert(String.raw`document.querySelector('.toml-well')?.textContent?.includes('[mcp_servers.dowse]') && document.querySelector('.toml-well')?.textContent?.includes('command = "C:\\\\Users\\\\dev\\\\AppData\\\\Local\\\\Programs\\\\dowse\\\\dowse.exe"')`, 'MCP tab renders Codex CLI TOML block with escaped Windows path');
     await evaluate(client, `Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy').click()`);
     await assert(`Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.includes('Copied'))`, 'MCP copy button shows copied feedback');
+    await evaluate(client, `Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy TOML').click()`);
+    await assert(`Array.from(document.querySelectorAll('.card button')).find(b => b.textContent.trim() === 'Copy') !== undefined && Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.includes('Copied'))`, 'Codex TOML copy button switches active copied feedback');
     await client.call('Input.dispatchKeyEvent', {type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await client.call('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await assert(hideCount+'===2 && !document.querySelector(".scrim")', 'settings consumes Escape before window hide');

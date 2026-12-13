@@ -236,11 +236,17 @@ interface Strings {
 	setCheckUpdates: string;
 	mcpIntroTitle: string;
 	mcpIntroDesc: string;
+	mcpPillSecurity: string;
+	mcpPillArch: string;
+	mcpToolsLabel: string;
+	mcpPromptsLabel: string;
 	mcpBinaryLabel: string;
 	mcpClaudeCodeLabel: string;
 	mcpJsonLabel: string;
+	mcpCodexLabel: string;
 	mcpCopy: string;
 	mcpCopyJson: string;
+	mcpCopyToml: string;
 	mcpCopied: string;
 }
 
@@ -446,12 +452,18 @@ const zh: Strings = {
 	setCheckUpdates: '检查更新',
 	mcpIntroTitle: '本地只读 MCP 检索引擎',
 	mcpIntroDesc:
-		'通过 stdio 将本地全文与截图 OCR 索引直接接入 Claude Code、Cursor 与 Claude Desktop，全程离线无上传。',
+		'通过 stdio 将本地全文与截图 OCR 索引接入 Claude Code、Cursor、Claude Desktop 与 Codex CLI，全程离线无上传。',
+	mcpPillSecurity: '只读快照 · 敏感凭据隔离 (.env / .ssh / 私钥)',
+	mcpPillArch: '多路 RRF 融合 · 近期时间线 · 页码/字符锚点直跳',
+	mcpToolsLabel: '工具',
+	mcpPromptsLabel: '指令',
 	mcpBinaryLabel: 'CLI 可执行文件',
 	mcpClaudeCodeLabel: 'Claude Code 一键接入',
 	mcpJsonLabel: 'Cursor / Claude Desktop 配置',
+	mcpCodexLabel: 'Codex CLI (~/.codex/config.toml)',
 	mcpCopy: '复制',
 	mcpCopyJson: '复制 JSON',
+	mcpCopyToml: '复制 TOML',
 	mcpCopied: '已复制 ✓'
 };
 
@@ -659,12 +671,18 @@ const en: Strings = {
 	setCheckUpdates: 'Releases',
 	mcpIntroTitle: 'Local Read-Only MCP Search',
 	mcpIntroDesc:
-		'Connect your local full-text and screenshot OCR index to Claude Code, Cursor, and Claude Desktop over stdio — 100% offline.',
+		'Connect your local full-text and screenshot OCR index to Claude Code, Cursor, Claude Desktop, and Codex CLI over stdio — 100% offline.',
+	mcpPillSecurity: 'Read-only snapshot · Secret Firewall (.env / .ssh / keys)',
+	mcpPillArch: 'RRF Multi-Search · Timeline · Page/Offset Jump',
+	mcpToolsLabel: 'Tools',
+	mcpPromptsLabel: 'Prompts',
 	mcpBinaryLabel: 'CLI binary path',
 	mcpClaudeCodeLabel: 'Claude Code CLI',
 	mcpJsonLabel: 'Cursor / Claude Desktop JSON',
+	mcpCodexLabel: 'Codex CLI (~/.codex/config.toml)',
 	mcpCopy: 'Copy',
 	mcpCopyJson: 'Copy JSON',
+	mcpCopyToml: 'Copy TOML',
 	mcpCopied: 'Copied ✓'
 };
 

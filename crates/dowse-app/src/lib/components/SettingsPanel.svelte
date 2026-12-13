@@ -75,8 +75,21 @@
 	let windowPosMsg = $state('');
 
 	// ── AI / MCP 与应用版本信息 ─────────────────────────────────────────────
+	const MCP_TOOLS = [
+		'multi_search',
+		'recent_files',
+		'search',
+		'preview',
+		'read_file_chunk'
+	] as const;
+	const MCP_PROMPTS = [
+		'inspect-latest-screenshot',
+		'weekly-work-digest',
+		'deep-doc-research'
+	] as const;
+
 	let mcpInfo = $state<McpInfo | null>(null);
-	let copiedTarget = $state<'claude' | 'json' | null>(null);
+	let copiedTarget = $state<'claude' | 'json' | 'toml' | null>(null);
 	let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// ── 多根索引目录管理状态（「索引与规则」顶部） ──────────────────────────
@@ -318,7 +331,7 @@
 		}
 	}
 
-	async function copyMcpSnippet(target: 'claude' | 'json', text: string) {
+	async function copyMcpSnippet(target: 'claude' | 'json' | 'toml', text: string) {
 		if (!text) return;
 		try {
 			await api.copyText(text);
@@ -998,6 +1011,50 @@
 					<span class="mcp-title">{t.mcpIntroTitle}</span>
 				</div>
 				<p class="field-hint">{t.mcpIntroDesc}</p>
+				<div class="mcp-pills">
+					<span class="mcp-pill security">
+						<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+							<path
+								d="M6 1.25L2.25 2.75v2.9c0 2.42 1.6 4.58 3.75 5.1 2.15-.52 3.75-2.68 3.75-5.1v-2.9L6 1.25z"
+								stroke="currentColor"
+								stroke-width="1.25"
+								stroke-linejoin="round"
+							/>
+							<path
+								d="M4.45 6.05l1.1 1.1 2.05-2.15"
+								stroke="currentColor"
+								stroke-width="1.25"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						</svg>
+						<span>{t.mcpPillSecurity}</span>
+					</span>
+					<span class="mcp-pill">
+						<span class="pill-dot" aria-hidden="true"></span>
+						<span>{t.mcpPillArch}</span>
+					</span>
+				</div>
+			</div>
+
+			<!-- 暴露的只读 MCP 工具与内置 Slash Prompts 能力速览 -->
+			<div class="mcp-caps">
+				<div class="mcp-cap-row">
+					<span class="mcp-cap-label">{t.mcpToolsLabel}</span>
+					<div class="mcp-cap-tags">
+						{#each MCP_TOOLS as tool (tool)}
+							<code class="cap-chip mono">{tool}</code>
+						{/each}
+					</div>
+				</div>
+				<div class="mcp-cap-row">
+					<span class="mcp-cap-label">{t.mcpPromptsLabel}</span>
+					<div class="mcp-cap-tags">
+						{#each MCP_PROMPTS as prompt (prompt)}
+							<code class="cap-chip prompt mono"><span class="cap-slash">/</span>{prompt}</code>
+						{/each}
+					</div>
+				</div>
 			</div>
 
 			<div class="field">
@@ -1048,6 +1105,27 @@
 				</div>
 				<pre class="code-well json-well mono selectable">{mcpInfo?.mcp_json ??
 						'{\n  "mcpServers": {\n    "dowse": {\n      "command": "dowse",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}'}</pre>
+			</div>
+
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.mcpCodexLabel}</span>
+					<button
+						type="button"
+						class="mini-btn"
+						class:primary={copiedTarget === 'toml'}
+						onclick={() =>
+							copyMcpSnippet(
+								'toml',
+								mcpInfo?.codex_toml ??
+									'[mcp_servers.dowse]\ncommand = "dowse"\nargs = ["mcp"]'
+							)}
+					>
+						{copiedTarget === 'toml' ? t.mcpCopied : t.mcpCopyToml}
+					</button>
+				</div>
+				<pre class="code-well toml-well mono selectable">{mcpInfo?.codex_toml ??
+						'[mcp_servers.dowse]\ncommand = "dowse"\nargs = ["mcp"]'}</pre>
 			</div>
 		{/if}
 	</div>
@@ -1565,6 +1643,95 @@
 		color: var(--fg-primary);
 	}
 
+	.mcp-pills {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+		margin-top: 3px;
+	}
+
+	.mcp-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 8px;
+		font-size: 10.5px;
+		line-height: 1.35;
+		border-radius: 999px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		color: var(--fg-secondary);
+	}
+
+	.mcp-pill.security {
+		background: color-mix(in srgb, var(--accent-soft) 62%, var(--badge-bg));
+		border-color: color-mix(in srgb, var(--accent-border) 72%, var(--badge-border));
+		color: var(--accent-strong);
+	}
+
+	.mcp-pill svg {
+		flex-shrink: 0;
+	}
+
+	.pill-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: 999px;
+		background: var(--accent-strong);
+		opacity: 0.8;
+		flex-shrink: 0;
+	}
+
+	.mcp-caps {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 10px;
+		background: var(--input-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+	}
+
+	.mcp-cap-row {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+	}
+
+	.mcp-cap-label {
+		flex-shrink: 0;
+		min-width: 42px;
+		font-size: 10.5px;
+		letter-spacing: 0.02em;
+		color: var(--fg-tertiary);
+	}
+
+	.mcp-cap-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.cap-chip {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		line-height: 1.35;
+		padding: 1.5px 6px;
+		border-radius: 4px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		color: var(--fg-primary);
+	}
+
+	.cap-chip.prompt {
+		color: var(--fg-secondary);
+	}
+
+	.cap-slash {
+		color: var(--accent-strong);
+		margin-right: 1px;
+	}
+
 	.selectable {
 		user-select: text;
 	}
@@ -1587,7 +1754,8 @@
 		font-family: inherit;
 	}
 
-	.code-well.json-well {
+	.code-well.json-well,
+	.code-well.toml-well {
 		white-space: pre;
 		max-height: 148px;
 		overflow-y: auto;

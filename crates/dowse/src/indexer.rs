@@ -354,6 +354,9 @@ fn add_file_document_with(
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
 ) -> Result<AddOutcome> {
+    if crate::secret_guard::is_sensitive_path(path) {
+        return Ok(AddOutcome::Skipped);
+    }
     if crate::storage::is_storage_artifact(path, index_dir) {
         return Ok(AddOutcome::Skipped);
     }
