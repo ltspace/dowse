@@ -58,6 +58,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     let mut requeued_ocr = false;
     for path in walk_index_files(root)
         .filter(|p| !crate::storage::is_storage_artifact(p, &index_dir))
+        .filter(|p| !crate::secret_guard::is_sensitive_path(p))
         .filter(|p| is_extractable(p) || is_image(p))
     {
         let Some((mtime, size)) = file_stat(&path) else {
@@ -92,7 +93,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
         }
     }
 
-    // 3. 索引里有、扫盘没见到 → 删除
+    // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙拦截的旧遗留条目） → 删除
     for path in indexed.keys() {
         if !seen.contains(path) {
             batch.push(PendingChange {
@@ -100,6 +101,11 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 op: PendingOp::Remove,
             });
             stats.removed += 1;
+            if crate::secret_guard::is_sensitive_path(path)
+                && OcrQueue::for_index_dir(&index_dir).cancel_pending(path)
+            {
+                requeued_ocr = true;
+            }
         }
     }
 
@@ -217,4 +223,81 @@ fn snapshot_indexed(
         );
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tantivy::doc;
+
+    #[test]
+    fn reconcile_purges_legacy_indexed_sensitive_paths() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-sec-")
+            .tempdir()?;
+
+        let normal_file = root.path().join("guide.md");
+        let legacy_secret_json = root.path().join("credentials.json");
+        let legacy_pem = root.path().join("foo.pem");
+        std::fs::write(&normal_file, "normaldocmarker")?;
+        std::fs::write(&legacy_secret_json, r#"{"token":"legacycredjsonsecret"}"#)?;
+        std::fs::write(&legacy_pem, "-----BEGIN PRIVATE KEY----- legacypemsecret")?;
+
+        let canonical_root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+
+        // 模拟旧版索引中曾残留过已被新防火墙拉黑的敏感文档（直接向底层 Tantivy 段注入旧记录）。
+        {
+            let data_dir = crate::meta::active_tantivy_dir(index_dir.path())?;
+            let index = tantivy::Index::open_in_dir(&data_dir)?;
+            crate::register_tokenizers(&index);
+            let (_, fields) = crate::build_schema();
+            let mut writer = index.writer(15 * 1024 * 1024)?;
+            for legacy_path in [
+                canonical_root.join("credentials.json"),
+                canonical_root.join("foo.pem"),
+            ] {
+                let path_str = legacy_path.to_string_lossy().into_owned();
+                let (mtime, size) = file_stat(&legacy_path).unwrap_or((1, 1));
+                writer.add_document(doc!(
+                    fields.path => path_str.clone(),
+                    fields.name => "credentials.json",
+                    fields.ext => "json",
+                    fields.content => "legacyinjectedsecretmarker",
+                    fields.mtime => mtime,
+                    fields.size => size,
+                    fields.kind => "text",
+                    fields.path_text => path_str,
+                    fields.name_chars => "credentials.json",
+                    fields.content_chars => "legacyinjectedsecretmarker",
+                    fields.name_prefixes => "credentials.json",
+                    fields.content_prefixes => "legacyinjectedsecretmarker",
+                ))?;
+            }
+            writer.commit()?;
+        }
+
+        // 对账前确认模拟的旧敏感记录确实存在于索引中。
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.search("legacyinjectedsecretmarker", 10)?.len(), 2);
+        }
+
+        // 执行启动对账：即使敏感文件仍在磁盘上且 (mtime, size) 未变，也应从索引中彻底清除。
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let stats = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(stats.removed, 2, "两条旧遗留敏感文档都应在启动对账时被清除");
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert!(
+            searcher
+                .search("legacyinjectedsecretmarker", 10)?
+                .is_empty(),
+            "对账后敏感文档不应再被检索到"
+        );
+        assert_eq!(searcher.search("normaldocmarker", 10)?.len(), 1);
+        Ok(())
+    }
 }

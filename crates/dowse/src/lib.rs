@@ -92,6 +92,7 @@ mod reconcile;
 mod roots;
 mod rules;
 mod searcher;
+mod secret_guard;
 mod status;
 mod storage;
 mod tokenizer;
@@ -126,6 +127,7 @@ pub use searcher::{
     IndexedContentChunk, PreviewDetail, PreviewHit, PreviewWindow, SearchHit, SearchPage, Searcher,
     SortMode, normalize_ranges,
 };
+pub use secret_guard::is_sensitive_path;
 pub use status::{IndexStatus, index_status};
 pub use storage::{
     MigrationOutcome, StorageUsage, available_disk_bytes, cleanup_old_storage, is_storage_artifact,
