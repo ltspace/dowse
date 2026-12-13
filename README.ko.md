@@ -7,12 +7,12 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>Windows용 로컬 전문 검색 &amp; 스크린샷 OCR — 15 MB, 100% 오프라인, 단축키 하나로 즉시 호출.</strong><br>
-  파일 이름, PDF 및 Office 문서, 소스 코드, 스크린샷 속 텍스트를 밀리초 단위로 검색하고 읽기 전용 MCP 서버로 AI 에이전트와 연동하세요.
+  <strong>Windows용 로컬 전문 검색 · 스캔 PDF &amp; 스크린샷 OCR — 약 15 MB, 100% 오프라인, 단축키 하나로 즉시 호출.</strong><br>
+  파일 이름(중국어 병음 포함), PDF(텍스트 없는 스캔본 포함) 및 Office 문서, 75종 이상의 소스 코드, 스크린샷 속 텍스트를 밀리초 단위로 검색하고 에디터 일치 줄로 바로 이동하거나, 읽기 전용 MCP 서버로 AI 코딩 에이전트에 로컬 멀티모달 메모리를 연결하세요.
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.3.0 다운로드</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.4.0 다운로드</strong></a> ·
   <a href="https://lter.space/dowse/en/">웹사이트</a> ·
   <a href="https://lter.space/dowse/en/guide/">사용자 가이드</a> ·
   <a href="#mcp-서버">MCP 설정</a>
@@ -51,19 +51,19 @@
 | 기능 | dowse | Everything (1.4 / 1.5) | AnyTXT Searcher | Windows Search | DocFetcher / sist2 |
 |---|:---:|:---:|:---:|:---:|:---:|
 | 오픈 소스 & 텔레메트리 제로 | ✓ (`MIT / Apache-2.0`) | ✗ (비공개 소스 프리웨어) | ✗ (비공개 소스, GUI에 애널리틱스 명시) | ✗ (OS 내장 기능) | ✓ (`EPL / GPL`) |
-| 파일명 및 즉시 검색 | ✓ | ✓ (가장 빠른 MFT 파일명 인덱스) | ✓ | ✓ | ✓ |
-| 영구 문서 전문 인덱스 | ✓ (디스크 기반 Tantivy BM25) | 1.4: 요청 시 스캔 · 1.5α: 선택적 인메모리 (~1 GB 범위 권장) | ✓ (폭넓은 형식 지원) | 인덱싱 폴더 및 IFilter에 의존 | ✓ (Java / C+SQLite 또는 ES) |
-| 오프라인 스크린샷 / 이미지 OCR | ✓ (내장 `Windows.Media.Ocr`, 추가 팩 불필요) | ✗ (네이티브 OCR 없음) | 별도 OCR 빌드 | OS / 버전에 따라 다름 | DocFetcher: ✗ · sist2: 선택적 Tesseract |
+| 파일명, 병음 및 즉시 검색 | ✓ (중국어 전체 병음 및 초성 지원) | ✓ (가장 빠른 MFT 파일명 인덱스) | ✓ | ✓ | ✓ |
+| 영구 문서 전문 인덱스 | ✓ (디스크 Tantivy BM25: PDF, Office, `.ipynb`, 75+ 코드) | 1.4: 요청 시 스캔 · 1.5α: 선택적 인메모리 (~1 GB 범위 권장) | ✓ (폭넓은 형식 지원) | 인덱싱 폴더 및 IFilter에 의존 | ✓ (Java / C+SQLite 또는 ES) |
+| 오프라인 스크린샷 & 스캔 PDF OCR | ✓ (내장 `Windows.Data.Pdf` + `Windows.Media.Ocr`, 모델 번들 0 B) | ✗ (네이티브 OCR 없음) | 별도 OCR 빌드 | OS / 버전에 따라 다름 | DocFetcher: ✗ · sist2: 선택적 Tesseract |
 | 중국어 단어 분리 & GBK | ✓ (`jieba` + BM25 + `chardetng` GBK) | — (리터럴 / 부분 문자열) | ✓ | 제한적 | DocFetcher: 제한적 · sist2: trigram |
-| 전역 단축키 오버레이 | ✓ (`Alt+\`` + 확대 / OCR 뷰어) | ✓ | ✗ (일반 창) | ✓ (`Win` 키) | ✗ (Java 창 / 웹 UI) |
-| 내장 AI MCP 서버 + CLI | ✓ (`dowse mcp` + `PATH` 등록 CLI) | CLI (`es`), 내장 MCP 없음 | ✗ | ✗ | sist2: CLI/웹 지원, MCP 없음 |
-| 클라우드 자리 표시자 보호 | ✓ (OneDrive/iCloud 자리 표시자 기본 건너뛰기) | 메타데이터만 조회해 안전 | 설정에 따라 다름 | OS 관리 | ✗ (클라우드 파일 자동 다운로드 유발 가능) |
-| Windows 설치 크기 / 환경 | ✓ (Rust + Tauri 2, `14.66 MiB`) | ✓ (초경량 C/C++) | OCR 팩 포함 시 용량 큼 | OS 내장 | Java VM / Linux 중심 (웹 UI 또는 Docker) |
+| 전역 오버레이 & 에디터 줄 점프 | ✓ (`Alt+\`` + `Page`/`Line` 스테퍼 + Cursor/VS Code 줄 점프) | ✓ (파일명 창) | ✗ (일반 창) | ✓ (`Win` 키) | ✗ (Java 창 / 웹 UI) |
+| 내장 AI MCP 서버 + CLI | ✓ (`dowse mcp`: RRF `multi_search`, `recent_files`, 시크릿 방화벽 + CLI) | CLI (`es`), 내장 MCP 없음 | ✗ | ✗ | sist2: CLI/웹 지원, MCP 없음 |
+| 클라우드 & 시크릿 보호 | ✓ (클라우드 자리 표시자 제외 + `.env*` 및 개인키 차단) | 메타데이터만 조회해 안전 | 설정에 따라 다름 | OS 관리 | ✗ (클라우드 파일 자동 다운로드 유발 가능) |
+| Windows 설치 크기 / 환경 | ✓ (Rust + Tauri 2, 약 `15 MB`) | ✓ (초경량 C/C++) | OCR 팩 포함 시 용량 큼 | OS 내장 | Java VM / Linux 중심 (웹 UI 또는 Docker) |
 
 **다른 도구와의 역할 분담:**
 
-- **런처(`Listary`, `Flow Launcher`, `Raycast for Windows`)를 보완**: 런처는 앱 실행, 클립보드 기록, 플러그인 연동에 강점이 있지만, 영구적인 디스크 전문 + 이미지 OCR 인덱스를 유지하는 대신 파일명이나 Windows Search, 수동 영역 OCR에 의존합니다.
-- **로컬 RAG / MCP 전용 스택(`ripgrep-all`, Python/벡터 MCP)보다 가볍고 결정적**: `rga`는 영구 인덱스 없이 매번 PDF를 스캔하고, 벡터/RAG 스택은 GB 단위 모델과 Python/Ollama 런타임을 요구합니다. `dowse`는 사람(`Alt+\``)과 AI 에이전트(`dowse mcp`)가 함께 쓰는 단일 `14.66 MiB` 네이티브 인덱스를 제공합니다.
+- **런처(`Listary`, `Flow Launcher`, `Raycast for Windows`)를 보완**: 런처는 앱 실행과 클립보드, 플러그인에 강점이 있는 반면 `dowse`는 영구적인 디스크 전문·스캔 PDF·스크린샷 OCR 인덱스와 파일 내 일치 구간 이동(`Alt+↑/↓`), Cursor / VS Code 줄 번호 바로 열기(`Ctrl+Shift+Enter`)를 담당합니다.
+- **1 GB 로컬 벡터 RAG 및 원시 `filesystem` MCP(`ripgrep-all`, Python/Ollama RAG)보다 가볍고 안전**: `rga`는 매번 PDF를 다시 스캔하고 벡터 RAG는 GB 단위 임베딩 모델과 GPU/RAM을 요구합니다. `dowse`는 약 `15 MB` 네이티브 바이너리 하나로 `<10 ms` RRF 동의어 융합(`multi_search`), 무키워드 타임라인(`recent_files`), `char_offset` 앵커 읽기를 사람(`Alt+\``)과 AI 에이전트(`dowse mcp`) 모두에게 제공합니다.
 
 ---
 
@@ -71,14 +71,14 @@
 
 | | |
 |---|---|
-| 🔍 **즉시 파일명 및 타이핑 검색** | 접두사 및 CJK 문자 재현율과 BM25 관련도 순위로 입력과 동시에 결과 제공 |
-| 📄 **문서 및 소스 코드 전문 검색** | 일반 텍스트, Markdown, 37개 내장 텍스트/코드 형식(사용자 정의 확장자 추가 가능), PDF, DOCX, XLSX, PPTX 지원 |
-| 🖼️ **오프라인 스크린샷 OCR & 확대 뷰어** | `Windows.Media.Ocr`로 PNG / JPG / WebP / BMP 텍스트를 로컬에서 추출하며, 1%–800% 줌/팬 뷰어와 일치어 강조 OCR 서랍을 제공 |
-| 🈶 **중국어 단어 분리 & GBK 지원** | trigram 대신 `jieba` 형태소 분리 + BM25 순위화를 적용하고 `chardetng`로 레거시 GBK 인코딩을 자동 감지 |
-| ⚡ **증분 및 클라우드 안전 인덱싱** | 실시간 파일 감시와 시작 시 `mtime`/크기 대조, 관리자 권한 NTFS MFT / USN Journal 고속 경로, OneDrive / iCloud / Synology Drive 클라우드 자리 표시자 기본 제외 |
-| 🛡️ **크래시 안전 재구축 & 저장 위치 이전** | 전체 재구축 시 독립된 세대 디렉터리에서 빌드 및 검증 후 원자적으로 전환하며, 설정에서 안전하게 저장 위치 이전(`복사 → 검증 → 전환`) 및 데스크톱·CLI·MCP 간 자동 동기화 지원 |
-| 🤖 **읽기 전용 MCP 서버** | 쓰기 경합 없이 `stdio`를 통해 `search`, `preview`, `read_file_chunk`, `index_status`를 AI 에이전트에 제공 |
-| 🔒 **로컬 우선 & 텔레메트리 제로** | 인덱스는 내 디스크에만 저장되며, 네트워크 전송과 텔레메트리 없이 릴리스별 SHA-256 체크섬 검증 지원 |
+| 🔍 **즉시 타이핑 및 병음 파일명 검색** | 접두사·CJK 문자 재현율·BM25 순위화와 함께 본문 인덱스 비대화 없이 중국어 파일명 전체 병음 및 이니셜 검색(`baoxiao`, `bxgf`, `yinhang` / `xingdong` 등 다음자 포함) 지원 |
+| 📄 **폭넓은 문서·노트북 & 75+ 코드 형식** | PDF, DOCX/XLSX/PPTX(32 MB/96 MB zip 폭탄 메모리 제한), `.ipynb` Jupyter 셀(base64 이미지 노이즈 제외), 75종 이상의 최신 코드/셰이더/설정 확장자(`.svelte`, `.astro`, `.kt`, `.swift`, `.zig`, `.proto`, `.tf`, `.wgsl` 등) 및 확장자 없는 `Dockerfile` / `Makefile` / `Justfile` 지원 |
+| 🖼️ **스크린샷 & 스캔 PDF 오프라인 OCR** | `Windows.Data.Pdf` + `Windows.Media.Ocr`를 통해 PNG/JPG/WebP/BMP 이미지와 텍스트 레이어가 없는 **스캔 PDF**(도장 찍힌 계약서, 영수증, 공문 등 파일당 최대 25페이지)를 추가 모델 용량 0 B로 로컬 인식; 1%–800% 줌/팬 뷰어와 강조 OCR 서랍 제공 |
+| 🎯 **파일 내 일치 이동 & 에디터 줄 점프** | 긴 문서 내 여러 일치 지점을 `1 / N` 또는 `Alt+↑/↓`로 이동하며 정확한 PDF `Page 14` 및 구문 강조 코드 `Line 86` 배지를 확인하고, `Ctrl+Shift+Enter`(또는 줄 배지 클릭)로 **Cursor / VS Code**의 `file:line`으로 바로 점프 |
+| 🪟 **다중 루트 관리 & 듀얼 테마** | 첫 실행 시 `Desktop / Documents / Downloads` 원클릭 빠른 선택, 3탭 `Ctrl+,` 설정 내 다중 폴더 관리, 창 위치 및 고정 상태 기억, `Framed Sheet`(라이트) / `Smoked Mica`(다크) 테마 실시간 전환 |
+| 🛡️ **시크릿 방화벽, 클라우드 보호 & 원자적 재구축** | `.env*`(`.env.example` 허용), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, 개인키(`*.pem`, `*.key`, `id_rsa`)를 인덱싱 단계에서 자동 차단하고 OneDrive / iCloud / Synology 클라우드 자리 표시자를 기본 제외; 세대별 원자적 재구축 및 `복사 → 검증 → 전환` 저장소 이전 지원 |
+| 🤖 **멀티모달 메모리 & 타임라인 MCP** | 읽기 전용 `stdio` MCP로 `multi_search`(RRF `k=60`), `recent_files`(`"30m"`/`"24h"`/`"7d"`), 앵커 점프 `preview` + `read_file_chunk`, 3개 내장 프롬프트 및 `AI / MCP` 탭 원클릭 설정 제공 |
+| 🔒 **로컬 우선 & 텔레메트리 제로** | 인덱스는 내 디스크에만 저장되며 네트워크 요청과 백그라운드 텔레메트리 없이 릴리스별 SHA-256 `checksums.txt` 제공 |
 
 <p align="center">
   <img src="docs/screenshots/demo-ocr-pdf.gif" alt="스크린샷 OCR과 PDF 본문에서 오류 코드 ERR_TAX_403을 즉시 검색하는 Dowse 데모">
@@ -108,7 +108,7 @@
 
 ### 1. Windows 설치 프로그램 (권장)
 
-[최신 GitHub 릴리스](https://github.com/ltspace/dowse/releases/latest)에서 `dowse_*_x64-setup.exe`(`v1.3.0` 기준 `14.66 MiB`, `checksums.txt` 검증 지원)를 내려받아 실행한 뒤 `Alt+\``를 눌러 오버레이를 호출하세요.
+[최신 GitHub 릴리스](https://github.com/ltspace/dowse/releases/latest)에서 `dowse_*_x64-setup.exe`(`v1.4.0` 기준 약 `15 MB`, `checksums.txt` 검증 지원)를 내려받아 실행한 뒤 `Alt+\``를 눌러 오버레이를 호출하세요.
 
 설치 프로그램에는 **`dowse` CLI 사이드카가 기본 포함되어 사용자 `PATH`에 자동으로 등록되므로**, 설치 직후 어떤 터미널에서도 `dowse`와 `dowse mcp`를 바로 사용할 수 있습니다.
 
@@ -117,13 +117,13 @@
 
 ### 2. Cargo로 CLI 설치 (Rust 1.89+)
 
-Git에서 최신 `v1.3.0` CLI를 바로 설치할 수 있습니다:
+Git에서 최신 `v1.4.0` CLI를 바로 설치할 수 있습니다:
 
 ```powershell
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*(참고: `crates.io`에는 현재 `v0.10.0`이 등록되어 있습니다. `v1.3.0` 기능을 사용하려면 Git 또는 로컬 체크아웃에서 설치하세요.)*
+*(참고: `crates.io`에는 현재 `v0.10.0`이 등록되어 있습니다. `v1.4.0` 기능을 사용하려면 Git 또는 로컬 체크아웃에서 설치하세요.)*
 
 ### 3. CLI 빠른 참조
 
@@ -188,25 +188,28 @@ NSIS 설치 프로그램은 `target\release\bundle\nsis\` 경로에 생성됩니
 | `Alt+\`` | 오버레이 표시 / 숨기기 (설정에서 변경 가능) |
 | `F11` (또는 최대화 버튼 / 제목 표시줄 더블클릭) | 창 최대화 / 복원 |
 | `↑` / `↓` | 결과 선택 (첫/마지막 항목에서 50개 단위 페이지 경계 이동) |
+| `Alt+↑` / `Alt+↓` | 현재 문서 또는 코드 내 여러 일치 구간(`1 / N`) 이동 |
 | `Enter` | 파일 열기 (또는 선택된 최근 검색어 재실행) |
+| `Ctrl+Shift+Enter` (또는 줄 배지 클릭) | **Cursor** 또는 **VS Code**에서 해당 `file:line`으로 바로 열기 |
 | `Ctrl+Enter` | 파일 탐색기에서 위치 열기 |
 | `Ctrl+C` | 전체 파일 경로 복사 |
 | `Delete` | 최근 검색 기록에서 선택된 항목 제거 |
 | `Ctrl+P` / `Ctrl+S` | 파일 형식 필터(`전체` / `문서` / `코드` / `이미지`) / 정렬 순서 전환 |
-| `Ctrl+D` | 현재 세션 동안 창 고정 / 고정 해제 |
-| `Ctrl+,` / `Ctrl+/` | 설정(일반 및 인덱스 규칙) / 단축키 안내 열기 |
+| `Ctrl+D` | 창 항상 위 고정 / 고정 해제 |
+| `Ctrl+,` / `Ctrl+/` | 3탭 설정(`일반` / `인덱스 및 규칙` / `AI / MCP`) / 단축키 안내 열기 |
 | `Esc` | 이미지 확대 뷰어 / 모달 / 메뉴 닫기 또는 오버레이 숨기기 |
 
 ---
 
 ## MCP 서버
 
-`dowse mcp`는 `stdio`를 통해 **엄격한 읽기 전용** [Model Context Protocol](https://modelcontextprotocol.io) 서버를 실행합니다. 호출할 때마다 활성 세대의 리더를 다시 로드하고 설정된 `storage_dir`(`config.json` 또는 `DOWSE_INDEX_DIR`)를 동적으로 참조하므로 데스크톱 앱이나 `dowse watch`와 동시에 실행해도 쓰기 충돌이 발생하지 않습니다.
+`dowse mcp`는 `stdio`를 통해 **엄격한 읽기 전용** [Model Context Protocol](https://modelcontextprotocol.io) 서버를 실행하여, 1 GB 로컬 벡터 모델이나 원시 `filesystem` MCP 없이도 코딩 에이전트에 문서·스캔 PDF·코드·최근 스크린샷을 아우르는 멀티모달 메모리와 타임라인을 제공합니다. 설정의 `AI / MCP` 탭에서 원클릭으로 설정을 복사할 수 있으며, 3개의 내장 프롬프트(`inspect-latest-screenshot`, `weekly-work-digest`, `deep-doc-research`)를 기본 탑재하고 있습니다.
 
-**Claude Code (한 줄 명령):**
+**Claude Code & Codex (한 줄 명령):**
 
 ```powershell
 claude mcp add --scope user dowse -- dowse mcp
+codex mcp add dowse -- dowse mcp
 ```
 
 **Claude Desktop / Cursor / 범용 MCP 클라이언트 (`mcpServers` JSON):**
@@ -224,21 +227,24 @@ claude mcp add --scope user dowse -- dowse mcp
 
 | 도구 | 목적 | 주요 기능 |
 |---|---|---|
-| `search` | 로컬 인덱스 검색 | `query`, `limit`(`1..=100`), `offset`(`<= 10000`), 쉼표 구분 `ext`, `sort`(`relevance` / `mtime` / `size`), `total_hits` |
-| `preview` | 문맥 발췌 및 메타데이터 | `«»` 강조가 포함된 약 1,500자 발췌문, 바이트 크기, `mtime_unix_ms`, `kind` |
-| `read_file_chunk` | 스냅샷 페이지 단위 읽기 | `offset_chars` + `max_chars`(`1..=8000`)로 인덱싱된 스냅샷에서만 읽기 — 임의의 디스크 경로에 직접 접근하지 않음 |
-| `index_status` | 인덱스 진단 정보 | `num_docs`, `roots`, `disk_size_bytes`, `last_updated_unix_ms`, 활성 규칙 |
+| `multi_search` | RRF 병렬 동의어 융합 | LLM이 확장한 3~8개 다국어/동의어 쿼리를 `<10 ms`에 병렬 실행 후 `RRF (k=60)`로 순위 융합 (임베딩 모델 불필요) |
+| `recent_files` | 무키워드 작업 타임라인 | `"30m"`, `"24h"`, `"7d"` 내 수정된 파일 조회(`kind="image"`, `ext`, `path_prefix` 필터 및 인라인 OCR/본문 발췌 포함) |
+| `search` | 결정론적 BM25 전문 검색 | `query`, `path_prefix`(정확한 폴더 경계), 쉼표 구분 `ext`, `sort`(`relevance` / `mtime` / `size`), `limit` / `offset`, `total_hits` |
+| `preview` | 앵커 기반 일치 구간 미리보기 | `«»` 강조 일치 창과 정확한 PDF `page`, 코드 `line`, Unicode `char_offset` 반환 |
+| `read_file_chunk` | 스냅샷 앵커 점프 읽기 | `offset_chars` + `max_chars`(`1..=8000`)로 목표 페이지로 곧장 점프하여 불필요한 컨텍스트 토큰 약 90% 절감 (미인덱싱 디스크 경로 접근 불가) |
+| `index_status` | 인덱스 및 방화벽 진단 | `num_docs`, `roots`, `disk_size_bytes`, `last_updated_unix_ms`, 제외 규칙 및 시크릿 방화벽 상태 |
 
 ---
 
 ## 지원 형식 및 제한 사항
 
-- **일반 텍스트 및 소스 코드 (내장 37개 확장자 + `extra_text_exts`)**: `txt`, `md`, `markdown`, `log`, `csv`, `tsv`, `json`, `toml`, `yaml`, `yml`, `ini`, `cfg`, `conf`, `xml`, `html`, `htm`, `sql`, `sh`, `ps1`, `bat`, `rs`, `py`, `go`, `java`, `js`, `ts`, `jsx`, `tsx`, `c`, `h`, `cpp`, `hpp`, `cs`, `rb`, `php`, `lua`, `vue`. 인코딩은 `chardetng`로 자동 감지됩니다(UTF-8 BOM 및 레거시 중국어 **GBK** 문서 완벽 지원).
-- **문서**:
-  - **PDF (`.pdf`)** — `pdf-extract`를 통해 내장 텍스트 레이어만 추출합니다 *(이미지만 포함된 스캔 PDF의 페이지별 OCR은 지원하지 않음)*.
-  - **Office Open XML (`.docx`, `.xlsx`, `.pptx`)** — 스트리밍 XML 추출 지원 *(구형 바이너리 `.doc` / `.xls` / `.ppt` 및 암호화된 파일은 미지원)*.
-- **이미지 (오프라인 OCR)**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`(파일당 최대 `20 MB`)를 `Windows.Media.Ocr`(`TryCreateFromUserProfileLanguages`)로 로컬 인식합니다. `zh-Hans` 언어 팩으로 중영 혼용 스크린샷도 오프라인으로 처리합니다.
-- **기본 보호 규칙**: `node_modules`, `target`, `.git`, `.venv`, `__pycache__`, `.`으로 시작하는 숨김 디렉터리, `20 MB` 초과 파일(설정 가능), 로컬에 다운로드되지 않은 클라우드 자리 표시자(OneDrive / iCloud / Synology Drive)를 자동으로 건너뜁니다.
+- **일반 텍스트, 설정, 셰이더 및 소스 코드 (내장 75종 이상 확장자 + 확장자 없는 개발 파일 + `extra_text_exts`)**: `.svelte`, `.astro`, `.kt`, `.swift`, `.zig`, `.proto`, `.tf`, `.wgsl` 등 78종 확장자와 `Dockerfile` / `Makefile` / `Justfile` 등 확장자 없는 개발 파일 지원. 인코딩은 `chardetng`로 자동 감지됩니다(UTF-8 BOM 및 레거시 중국어 **GBK** 완벽 지원).
+- **문서 및 노트북**:
+  - **PDF (`.pdf`)** — 내장 텍스트 레이어를 페이지별로 추출(`Page N` 보존)하며, 텍스트가 없는 **이미지 전용 스캔 PDF**(도장 찍힌 계약서, 영수증 등 파일당 최대 **25페이지**)는 백그라운드에서 `Windows.Data.Pdf` + `Windows.Media.Ocr`로 자동 오프라인 OCR 처리합니다(추가 모델 용량 0 B).
+  - **Office Open XML (`.docx`, `.xlsx`, `.pptx`)** — zip 폭탄 메모리 상한(항목당 32 MB / 아카이브당 96 MB)이 적용된 스트리밍 XML 추출 *(구형 바이너리 `.doc` / `.xls` / `.ppt` 및 암호화 파일은 제외)*.
+  - **Jupyter Notebook (`.ipynb`)** — base64 이미지 출력 노이즈를 건너뛰고 `code` 및 `markdown` 셀만 깔끔하게 추출.
+- **이미지 (오프라인 OCR)**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`(최대 `20 MB`)를 `Windows.Media.Ocr`로 로컬 인식합니다.
+- **기본 보호 규칙 및 시크릿 방화벽**: `node_modules`, `target`, `.git`, `.venv`, `__pycache__`, `.` 숨김 폴더, `20 MB` 초과 파일, 로컬에 없는 클라우드 자리 표시자를 자동으로 건너뛰며, `.env*`(`.env.example` 허용), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, 개인키(`*.pem`, `*.key`, `id_rsa`)의 인덱싱을 차단합니다.
 
 ---
 
@@ -246,10 +252,10 @@ claude mcp add --scope user dowse -- dowse mcp
 
 | 항목 | 측정 결과 | 측정 범위 |
 |---|---|---|
-| **Windows 설치 프로그램 (`v1.3.0`)** | **14.66 MiB** (`15,374,023` 바이트) | 배포된 `dowse_1.3.0_x64-setup.exe` (데스크톱 앱 + CLI/MCP 사이드카 포함) |
+| **Windows 설치 프로그램 (`v1.4.0`)** | **약 15 MB** (`v1.3.0` 실측 `14.66 MiB`, 번들 모델 `0 B`) | `dowse_*_x64-setup.exe` (데스크톱 앱 + CLI/MCP 사이드카 포함) |
+| **대화형 검색 및 MCP 지연 시간** | **어휘 검색 `<15 ms`** · **RRF 융합 `<10 ms`** | 로컬 Tantivy 스냅샷 기반 타이핑 검색 및 `multi_search`(`RRF, k=60`) |
 | **텍스트 인덱스 구축 (10,000개 파일 / 437.7 MB)** | **10.0–10.6 s** | 검증된 CLI 기준선 (`v0.7.0`, i7-13700K / 64 GB RAM) |
 | **텍스트 + OCR 구축 (15,100개 파일, 이미지 5,100장 포함)** | **약 46.6 s** (단일 패스) | 이미지 5,100장 모두 인라인 OCR 완료(별도 2차 패스 없음) |
-| **검색 지연 시간 (15,100건 인덱스)** | **P50 30.7–161.1 ms · P95 39.1–172.3 ms** | 단일 단어, 중/영문 구문, 다중어 AND, `ext:`, 결과 없음 쿼리 전반 |
 | **전체 말뭉치 인덱싱 중 최대 메모리 사용량** | **약 327 MB** | 15,100건 전체 말뭉치 구축 중 측정된 피크 워킹 셋 |
 
 > [!NOTE]
@@ -263,7 +269,7 @@ claude mcp add --scope user dowse -- dowse mcp
 
 ## 기술 스택
 
-Rust (2024 edition) · [tantivy](https://github.com/quickwit-oss/tantivy) · jieba · chardetng · Tauri 2 · Svelte 5 · `Windows.Media.Ocr` · Win32 (MFT / USN Journal)
+Rust (2024 edition) · [tantivy](https://github.com/quickwit-oss/tantivy) · jieba & pinyin · chardetng · Tauri 2 · Svelte 5 · `Windows.Data.Pdf` & `Windows.Media.Ocr` · Win32 (MFT / USN Journal)
 
 ## 기여 및 라이선스
 

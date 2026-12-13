@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Dowse — Offline Full-Text &amp; Screenshot OCR Search for Windows</title>
-  <meta name="description" content="14.66 MiB open-source offline Windows search: press Alt+` to search file names, PDF, Office, 37 code formats, and screenshot OCR with a read-only MCP server.">
+  <title>Dowse — Offline Full-Text, Scanned PDF &amp; OCR Search for Windows</title>
+  <meta name="description" content="~15 MB open-source offline Windows search: press Alt+` for filenames, scanned PDFs, Office, 75+ code formats &amp; screenshot OCR, with RRF and timeline MCP for AI.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/en/">
@@ -17,12 +17,12 @@
   <meta property="og:type" content="website">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://lter.space/dowse/en/">
-  <meta property="og:title" content="Dowse — Offline Full-Text &amp; Screenshot OCR Search for Windows">
-  <meta property="og:description" content="14.66 MiB, 100% offline Windows search for file names, PDF, Office, 37 code formats, and Windows.Media.Ocr screenshots, with read-only MCP for AI agents.">
+  <meta property="og:title" content="Dowse — Offline Full-Text, Scanned PDF &amp; OCR Search for Windows">
+  <meta property="og:description" content="~15 MB, 100% offline Windows search for filenames, scanned PDFs, Office, 75+ code formats, and Windows.Media.Ocr screenshots, plus RRF &amp; timeline MCP for AI agents.">
   <meta property="og:image" content="https://lter.space/dowse/assets/hero.png">
   <meta property="og:image:width" content="2580">
   <meta property="og:image:height" content="1680">
-  <meta property="og:image:alt" content="Dowse v1.3.0 desktop search overlay with live results on the left and a syntax-highlighted preview on the right">
+  <meta property="og:image:alt" content="Dowse v1.4.0 desktop search overlay with live results on the left and a syntax-highlighted preview with editor line-jump pill on the right">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
   {
@@ -31,12 +31,12 @@
     "@id": "https://lter.space/dowse/#software",
     "name": "Dowse",
     "alternateName": "dowse",
-    "softwareVersion": "1.3.0",
+    "softwareVersion": "1.4.0",
     "url": "https://lter.space/dowse/en/",
     "downloadUrl": "https://github.com/ltspace/dowse/releases/latest",
     "codeRepository": "https://github.com/ltspace/dowse",
     "image": "https://lter.space/dowse/assets/hero.png",
-    "description": "14.66 MiB open-source, 100% offline local full-text and screenshot OCR search for Windows. Press Alt+` to search file names, PDF, DOCX/XLSX/PPTX, 37 code formats, and Windows.Media.Ocr image text, with a built-in read-only MCP server.",
+    "description": "~15 MB open-source, 100% offline local full-text, scanned PDF, and screenshot OCR search for Windows. Press Alt+` to search file names, PDFs (including image-only scans), DOCX/XLSX/PPTX, Jupyter notebooks, 75+ code formats, and Windows.Media.Ocr image text, with an upgraded RRF and timeline MCP server for AI coding agents.",
     "applicationCategory": "UtilitiesApplication",
     "applicationSubCategory": "Desktop search",
     "operatingSystem": "Windows 10, Windows 11",
@@ -44,14 +44,14 @@
     "license": "https://github.com/ltspace/dowse/blob/main/LICENSE-MIT",
     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
     "featureList": [
-      "14.66 MiB Rust + Tauri 2 Windows installer, 100% offline with zero telemetry",
-      "Global Alt+` hotkey overlay with F11 maximize/restore and remembered window size",
-      "Full-text indexing for PDF, DOCX, XLSX, PPTX, 37 code/text formats, and GBK encoding detection",
-      "Offline Windows.Media.Ocr image search, 1%–800% zoom/pan viewer, and highlighted OCR drawer",
-      "jieba Chinese segmentation, BM25 ranking, comma-separated multi-tag AND, and text:/content: body-only filter",
-      "Skips dehydrated cloud-only placeholders (OneDrive, iCloud, Synology Drive) by default",
-      "Crash-safe generational rebuilds, staged live progress, and copy-verify-switch storage migration",
-      "Built-in read-only MCP server (search, preview, read_file_chunk, index_status) and bundled PATH CLI"
+      "~15 MB Rust + Tauri 2 Windows installer, 0 bytes of bundled model bloat, 100% offline with zero telemetry",
+      "Global Alt+` hotkey overlay with Framed Sheet & Smoked Mica dual themes, remembered window position, and pin state",
+      "Offline Windows.Data.Pdf + Windows.Media.Ocr recognition for PNG/JPG/WebP/BMP screenshots and textless scanned PDFs (up to 25 pages/file)",
+      "Full-text indexing for DOCX/XLSX/PPTX (zip-bomb capped), .ipynb notebooks, 75+ code/shader/config extensions, Dockerfile/Makefile/Justfile, and GBK auto-detection",
+      "jieba Chinese segmentation, filename full-pinyin & initials recall (with common heteronyms), and Tantivy BM25 ranking",
+      "In-file match stepper (Alt+Up/Down), exact PDF Page N and code Line N badges, and Ctrl+Shift+Enter jump to Cursor / VS Code at file:line",
+      "Index-time Secret Firewall blocking .env* (allowing .env.example), .ssh, .aws, .kube, terraform.tfstate, and private keys, plus cloud-placeholder skip",
+      "Read-only dowse mcp server with multi_search (RRF synonym fusion), recent_files timeline, anchor char_offset jump reading, and 3 built-in MCP prompts"
     ]
   }
   </script>
@@ -67,8 +67,13 @@
       },
       {
         "@type": "Question",
-        "name": "Can it search scanned PDFs?",
-        "acceptedAnswer": {"@type": "Answer", "text": "Dowse extracts existing PDF text layers. Its offline OCR pipeline targets standalone PNG, JPG, WebP, and BMP images and does not yet OCR every page of an image-only scanned PDF."}
+        "name": "Can it search image-only scanned PDFs?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. Embedded PDF text layers are extracted per page with exact page numbers, while textless scanned PDFs (stamped contracts, invoices, notices, up to 25 pages per file) automatically render through Windows.Data.Pdf into Windows.Media.Ocr offline in the background with zero bundled model bloat."}
+      },
+      {
+        "@type": "Question",
+        "name": "Will connecting dowse mcp expose my .env files or SSH keys to AI agents?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Dowse enforces an index-time Secret Firewall and read-only snapshot isolation: .env* files (except .env.example templates), .ssh, .aws, .kube, .npmrc, terraform.tfstate, and private keys (*.pem, *.key, id_rsa) are excluded from the index, and read_file_chunk only serves indexed text snapshots rather than arbitrary disk paths."}
       },
       {
         "@type": "Question",
@@ -98,7 +103,7 @@
       <a href="#mcp">MCP</a>
       <a href="guide/">Guide</a>
       <a href="../" hreflang="zh-CN">中文</a>
-      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.3.0</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.4.0</a>
     </div>
   </div></nav>
 
@@ -108,15 +113,15 @@
     <div class="hero-scrim" aria-hidden="true"></div>
     <div class="wrap">
       <div class="hero-head">
-        <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.3.0 · Native Rust + Tantivy</span></div>
+        <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.4.0 · Native Rust + Tantivy</span></div>
         <h1>Forgot the filename? Search inside.</h1>
-        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs, Office docs, 37 code formats, and screenshots. Everything stays on disk, and Claude Code or Cursor can query the same index over MCP.</p>
+        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs (including image-only scans), Office docs, notebooks, 75+ code formats, and screenshots. Jump straight to matched lines in Cursor or VS Code, and give Claude Code or Codex local multimodal memory via <code>dowse mcp</code>.</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.3.0 (14.66 MiB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.4.0 (~15 MB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">User guide</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>
-        <p class="hero-meta">MIT / Apache-2.0 open source · Windows 10 &amp; 11 · Offline, zero telemetry</p>
+        <p class="hero-meta">MIT / Apache-2.0 open source · Windows 10 &amp; 11 · Zero bundled model bloat, zero telemetry</p>
       </div>
 
       <div class="cmd-stage">
@@ -194,14 +199,14 @@
     <section class="section" id="stage">
       <div class="wrap">
         <div class="section-head">
-          <h2>Preview hits before opening a file</h2>
-          <p>Skim matched passages on the left and inspect highlighted code, PDF text, or screenshot OCR on the right. No opening ten files just to check which one is right.</p>
+          <h2>Step through hits and jump to the exact line</h2>
+          <p>Skim matches on the left, inspect syntax-colored code, PDF page badges, or screenshot OCR on the right, and open Cursor or VS Code straight at <code>file:line</code>.</p>
         </div>
         <div class="stage-tabs" role="tablist" aria-label="Product showcase views">
           <button type="button" class="stage-tab is-active" role="tab" aria-selected="true" aria-controls="panel-demo" id="tab-demo" data-stage-tab="demo">OCR + PDF Demo</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-hero" id="tab-hero" data-stage-tab="hero">Split-Pane Overlay</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-hero" id="tab-hero" data-stage-tab="hero">Line-Jump Preview</button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-ocr" id="tab-ocr" data-stage-tab="ocr">1%–800% Image Zoom</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" data-stage-tab="settings">Themes &amp; Storage</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-settings" id="tab-settings" data-stage-tab="settings">3-Tab Settings &amp; MCP</button>
         </div>
         <div class="studio-stage">
           <img class="studio-stage-bg" src="../assets/studio-backdrop.jpg" alt="" aria-hidden="true" width="1920" height="1080" loading="lazy">
@@ -211,16 +216,16 @@
             <figcaption class="stage-caption">Press <code>Alt+`</code>, match an error code inside a Slack screenshot via local OCR, then step down to the PDF policy that explains it.</figcaption>
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-hero" aria-labelledby="tab-hero" data-stage-panel="hero" hidden>
-            <img class="studio-shot" src="../assets/hero.png" alt="Dowse Smoked Mica dark search overlay with live results on the left and highlighted preview on the right" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">Results stream in pages of 50 with highlighted excerpts on the right, backed by the same on-disk index used by the CLI and MCP.</figcaption>
+            <img class="studio-shot" src="../assets/hero.png" alt="Dowse Smoked Mica dark search overlay showing syntax-colored code preview, match stepper, and editor line-jump pill" width="2580" height="1680" loading="lazy">
+            <figcaption class="stage-caption">Step across in-file hits (<code>1 / N</code> or <code>Alt+↑/↓</code>), check exact <code>Page 14</code> or <code>Line 86</code> badges, and press <code>Ctrl+Shift+Enter</code> (or click the line pill) to jump straight into Cursor or VS Code.</figcaption>
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-ocr" aria-labelledby="tab-ocr" data-stage-panel="ocr" hidden>
             <img class="studio-shot" src="../assets/ocr-preview.png" alt="Dowse Framed Sheet light theme showing image preview, 1% to 800% zoom viewer, and highlighted OCR text drawer" width="2580" height="1680" loading="lazy">
             <figcaption class="stage-caption">Open dense screenshots in the 1%–800% zoom and pan viewer, or copy recognized lines straight from the OCR drawer.</figcaption>
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" data-stage-panel="settings" hidden>
-            <img class="studio-shot" src="../assets/settings.png" alt="Dowse Settings panel showing Framed Sheet and Smoked Mica themes, global hotkey, cloud-placeholder skip, and storage migration" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">Switch live between Framed Sheet and Smoked Mica themes (or follow Windows), rebind your hotkey, set folder exclusions, and migrate index storage drives.</figcaption>
+            <img class="studio-shot" src="../assets/settings.png" alt="Dowse 3-tab Settings panel showing General, Index & Rules multi-folder manager, and 1-click AI / MCP setup" width="2580" height="1680" loading="lazy">
+            <figcaption class="stage-caption">Manage multiple indexed folders, switch live between Framed Sheet and Smoked Mica themes, migrate index drives, and grab 1-click MCP snippets from the <code>AI / MCP</code> tab.</figcaption>
           </figure>
         </div>
       </div>
@@ -230,12 +235,12 @@
       <div class="wrap">
         <div class="split-chapter">
           <div class="split-copy">
-            <h2>Search screenshots without renaming them</h2>
-            <p>Chat receipts, stack-trace popups, and invoices usually land on disk as <code>IMG_2026...</code> or <code>Screenshot (42).png</code>. Dowse runs Windows’ built-in <code>Windows.Media.Ocr</code> locally across PNG, JPG, WebP, and BMP files on standard Windows 10 and 11 PCs. No cloud uploads, and no Copilot+ NPU required.</p>
+            <h2>Search screenshots and scanned PDFs offline</h2>
+            <p>Chat receipts, stack-trace popups, and stamped contract scans usually land on disk as <code>Screenshot (42).png</code> or textless PDFs. Dowse chains Windows’ native <code>Windows.Data.Pdf</code> renderer into <code>Windows.Media.Ocr</code> locally across standard Windows 10 and 11 PCs. Zero cloud uploads, zero Copilot+ NPU requirement, and zero bytes of bundled model bloat inside a ~15 MB installer.</p>
             <ul class="spec-list">
-              <li><strong>Formats</strong><span>PNG, JPG, WebP, and BMP (up to 20 MB per file)</span></li>
-              <li><strong>Inspection</strong><span>1%–800% zoom/pan viewer with a copyable OCR text drawer</span></li>
-              <li><strong>Honest limit</strong><span>Indexes existing PDF text layers; does not OCR scanned image-only PDFs page by page</span></li>
+              <li><strong>Images &amp; scans</strong><span>PNG, JPG, WebP, BMP (≤20 MB) plus image-only scanned PDFs (up to 25 pages/file)</span></li>
+              <li><strong>Inspection</strong><span>1%–800% zoom/pan viewer, copyable OCR drawer, and exact PDF <code>Page N</code> badges</span></li>
+              <li><strong>Broad formats</strong><span>DOCX/XLSX/PPTX (zip-bomb capped), <code>.ipynb</code> cells, 75+ code/shader/config exts &amp; <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code></span></li>
             </ul>
           </div>
           <div class="ocr-stage-wrap" data-ocr-stage>
@@ -259,36 +264,36 @@
     <section class="section" id="keyboard">
       <div class="wrap">
         <div class="section-head">
-          <h2>Fast on the keyboard, quiet on your disk</h2>
-          <p>Search, filter, and pin the window without touching your mouse, while background indexing leaves cloud-only files and active work alone.</p>
+          <h2>Launcher speed, straight to the matched line</h2>
+          <p>Quick-pick Desktop, Documents, or Downloads on cold start, step across in-file hits, and jump straight into your editor while background indexing stays quiet.</p>
         </div>
         <div class="keyboard-deck">
           <div class="keycap-row" role="group" aria-label="Dowse keyboard shortcuts">
-            <button type="button" class="keycap is-active" data-hotkey="Alt+`" data-key-title="Alt+` · Toggle global overlay" data-key-desc="Summon or hide Dowse from any app. Window dimensions are remembered per monitor.">Alt+`</button>
-            <button type="button" class="keycap" data-hotkey="F11" data-key-title="F11 · Maximize or restore" data-key-desc="Expand the split view for wide code files, spreadsheets, or high-DPI screenshots.">F11</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+P" data-key-title="Ctrl+P · Filter by file kind" data-key-desc="Narrow hits to documents, code, or images without rewriting your query.">Ctrl+P</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+S" data-key-title="Ctrl+S · Change sort order" data-key-desc="Switch ranking between BM25 relevance, modified date, and file size.">Ctrl+S</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+D" data-key-title="Ctrl+D · Pin window on top" data-key-desc="Keep Dowse floating above your editor or browser while cross-referencing a file.">Ctrl+D</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+," data-key-title="Ctrl+, · Open Settings" data-key-desc="Rebind your hotkey, edit excluded folders, toggle cloud-placeholder skip, or move the index drive.">Ctrl+,</button>
+            <button type="button" class="keycap is-active" data-hotkey="Alt+`" data-key-title="Alt+` · Toggle global overlay" data-key-desc="Summon or hide Dowse from any app. Remembers window position and per-monitor size.">Alt+`</button>
+            <button type="button" class="keycap" data-hotkey="Alt+↑/↓" data-key-title="Alt+↑/↓ · Step in-file matches" data-key-desc="Cycle through multiple hits inside a long PDF or code file (1 / N) with exact Page and Line badges.">Alt+↑/↓</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+Shift+Enter" data-key-title="Ctrl+Shift+Enter · Open editor at line" data-key-desc="Launch Cursor or VS Code straight at file:line for the active code or config match.">Ctrl+Shift+↵</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+P" data-key-title="Ctrl+P / Ctrl+S · Filter &amp; sort" data-key-desc="Filter by Docs, Code, or Images, or switch sorting between BM25 relevance, modified date, and size.">Ctrl+P</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+D" data-key-title="Ctrl+D · Pin window on top" data-key-desc="Keep Dowse floating above your editor or browser while cross-referencing a document.">Ctrl+D</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+," data-key-title="Ctrl+, · 3-Tab Settings" data-key-desc="Manage multiple indexed roots, Framed Sheet &amp; Smoked Mica themes, drive migration, and 1-click AI / MCP setup.">Ctrl+,</button>
           </div>
           <div class="key-readout">
             <div class="key-readout-title" data-key-title>Alt+` · Toggle global overlay</div>
-            <div class="key-readout-desc" data-key-desc>Summon or hide Dowse from any app. Window dimensions are remembered per monitor.</div>
+            <div class="key-readout-desc" data-key-desc>Summon or hide Dowse from any app. Remembers window position and per-monitor size.</div>
           </div>
         </div>
 
         <div class="unboxed-columns">
           <div class="unboxed-col">
-            <h3>Tantivy BM25, CJK, and legacy encodings</h3>
-            <p>Pairs BM25 relevance ranking with <code>jieba</code> Chinese segmentation and <code>chardetng</code> encoding detection (including legacy GBK text). Restrict matches to body and OCR text with <code>text:</code> or <code>content:</code>, combine terms with commas, or filter with <code>"phrases"</code>, <code>ext:</code>, <code>path:</code>, <code>mtime:</code>, <code>size:</code>, <code>OR</code>, and <code>-exclude</code>.</p>
+            <h3>BM25, CJK pinyin, and legacy encodings</h3>
+            <p>Pairs Tantivy BM25 with <code>jieba</code> Chinese segmentation, filename full-pinyin &amp; initials search (<code>bxgf</code>, <code>baoxiao</code>, plus common heteronyms like <code>yinhang</code> / <code>xingdong</code> with zero body-index bloat), and <code>chardetng</code> UTF-8 BOM / GBK detection. Supports <code>text:</code>, <code>"phrases"</code>, <code>ext:</code>, <code>path:</code>, <code>mtime:</code>, <code>size:</code>, <code>OR</code>, and <code>-exclude</code>.</p>
           </div>
           <div class="unboxed-col">
-            <h3>Leaves cloud placeholders untouched</h3>
-            <p>Dehydrated OneDrive, iCloud, and Synology Drive placeholders are skipped by default so indexing never triggers surprise downloads. Indexes PDF text layers, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code>, and 37 code formats up to 20 MB (plus custom <code>extra_text_exts</code>). Legacy <code>.doc</code>, <code>.xls</code>, <code>.ppt</code>, and encrypted files are excluded.</p>
+            <h3>Secret firewall &amp; cloud-placeholder safety</h3>
+            <p>A built-in Secret Firewall keeps <code>.env*</code> (while allowing <code>.env.example</code>), <code>.ssh</code>, <code>.aws</code>, <code>.kube</code>, <code>.npmrc</code>, <code>terraform.tfstate</code>, and private keys (<code>*.pem</code>, <code>*.key</code>, <code>id_rsa</code>) out of the index, and dehydrated OneDrive / iCloud / Synology Drive placeholders are skipped by default. Cleanly extracts <code>.ipynb</code> cells (skipping base64 image noise) and 75+ code/shader/config extensions.</p>
           </div>
           <div class="unboxed-col">
-            <h3>Crash-safe rebuilds and drive moves</h3>
-            <p>Rebuilds write into a fresh generation with live <code>Scanning → Indexing → Committing → Merging</code> status and flip atomically once verified, so an interrupted run never corrupts your working index. Moving storage to another drive runs <code>copy → verify → switch</code> across Desktop, CLI, and MCP.</p>
+            <h3>Multi-root manager &amp; crash-safe rebuilds</h3>
+            <p>Add, remove, or rebuild individual folders inside <code>Ctrl+,</code> Settings. Full rebuilds write into an isolated generation with live <code>Scanning → Indexing → Committing → Merging</code> progress and flip atomically once verified. Moving storage across drives runs <code>copy → verify → switch</code> across Desktop, CLI, and MCP.</p>
           </div>
         </div>
       </div>
@@ -298,24 +303,32 @@
       <div class="wrap">
         <div class="split-chapter">
           <div class="split-copy">
-            <h2>Give Claude Code and Cursor the same index</h2>
-            <p>The installer adds <code>dowse</code> to your user <code>PATH</code>, with no Python runtime or multi-gigabyte vector stack to babysit. Running <code>dowse mcp</code> exposes a strictly read-only <code>stdio</code> server that works alongside the desktop app and follows index migrations automatically.</p>
+            <h2>Local multimodal memory for coding agents</h2>
+            <p>Skip 1 GB local embedding models and raw <code>filesystem</code> MCPs that grep blindly across your disk. <code>dowse mcp</code> serves a read-only Tantivy snapshot over <code>stdio</code> (<code>&lt;15 ms</code> typical query latency) backed by the Secret Firewall—giving Claude Code, Cursor, Claude Desktop, and Codex instant recall across Office docs, scanned PDFs, screenshots, and code, plus 3 built-in prompts (<code>inspect-latest-screenshot</code>, <code>weekly-work-digest</code>, <code>deep-doc-research</code>) and 1-click setup in Settings (<code>AI / MCP</code>).</p>
             <div class="mcp-manifest">
               <div class="mcp-tool-row">
-                <code>search</code>
-                <span class="mcp-tool-desc">Run full Dowse queries across docs, code, and screenshot OCR with extension filters, sorting, and pagination.</span>
+                <code>multi_search</code>
+                <span class="mcp-tool-desc">RRF parallel synonym fusion (<code>k=60</code>). The LLM expands 3–8 bilingual/synonym angles in one call; Dowse fuses them in <code>&lt;10 ms</code> with zero GPU or vector model RAM.</span>
+              </div>
+              <div class="mcp-tool-row">
+                <code>recent_files</code>
+                <span class="mcp-tool-desc">Zero-keyword timeline for <code>"30m"</code>, <code>"24h"</code>, or <code>"7d"</code> (filterable by <code>kind="image"</code>, <code>ext</code>, or <code>path_prefix</code>) with inline OCR/text excerpts for fresh screenshots and weekly digests.</span>
               </div>
               <div class="mcp-tool-row">
                 <code>preview</code>
-                <span class="mcp-tool-desc">Fetch a ~1,500-character <code>«»</code> highlighted excerpt and file metadata so agents can triage hits without burning context tokens.</span>
+                <span class="mcp-tool-desc">Anchor-aware preview returning all matched <code>«»</code> windows with exact PDF <code>page</code>, code <code>line</code>, and Unicode <code>char_offset</code> metadata.</span>
               </div>
               <div class="mcp-tool-row">
                 <code>read_file_chunk</code>
-                <span class="mcp-tool-desc">Page through indexed text snapshots only. Agents can never use Dowse to browse unindexed folders on your drive.</span>
+                <span class="mcp-tool-desc">Jump straight to Page 94 of a PDF via <code>offset_chars</code>, cutting ~90% of wasted context tokens while staying strictly inside the indexed snapshot.</span>
+              </div>
+              <div class="mcp-tool-row">
+                <code>search</code>
+                <span class="mcp-tool-desc">Deterministic BM25 lexical search with exact <code>path_prefix</code> folder boundaries, multi-extension <code>ext</code>, date/size operators, and pinyin filename recall.</span>
               </div>
               <div class="mcp-tool-row">
                 <code>index_status</code>
-                <span class="mcp-tool-desc">Check live document counts, indexed roots, disk usage, and active exclusion rules on every call.</span>
+                <span class="mcp-tool-desc">Inspect live document counts, indexed roots, disk usage, and active exclusion and secret-firewall rules.</span>
               </div>
             </div>
           </div>
@@ -324,7 +337,8 @@
             <div class="mcp-terminal-bar">
               <div class="mcp-tabs" role="tablist" aria-label="MCP client setup">
                 <button type="button" class="mcp-tab is-active" role="tab" aria-selected="true" aria-controls="pane-claude" id="tab-mcp-claude" data-mcp-tab="claude">Claude Code</button>
-                <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-json" id="tab-mcp-json" data-mcp-tab="json">Cursor / Desktop / Codex</button>
+                <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-json" id="tab-mcp-json" data-mcp-tab="json">Cursor / Desktop</button>
+                <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-codex" id="tab-mcp-codex" data-mcp-tab="codex">Codex</button>
               </div>
               <button type="button" class="copy-btn" data-copy-active>Copy</button>
             </div>
@@ -341,6 +355,9 @@
   }
 }</code></pre>
             </div>
+            <div class="mcp-pane" role="tabpanel" id="pane-codex" aria-labelledby="tab-mcp-codex" data-mcp-pane="codex" hidden>
+              <pre><code id="mcp-codex">codex mcp add dowse -- dowse mcp</code></pre>
+            </div>
           </div>
         </div>
       </div>
@@ -350,7 +367,7 @@
       <div class="wrap">
         <div class="section-head">
           <h2>Where Dowse fits on Windows</h2>
-          <p>For pure filename lookups, Everything is still unbeatable. Dowse is built for what happens next: offline full-text search across PDFs, Office docs, code, and unnamed screenshots, in an open-source app your AI tools can query too.</p>
+          <p>For pure filename lookups, Everything is still unbeatable. Dowse is built for what happens next: offline full-text search across scanned PDFs, Office docs, 75+ code formats, and unnamed screenshots, in a ~15 MB app your AI agents can query safely.</p>
         </div>
         <div class="table-wrap">
           <table>
@@ -375,47 +392,47 @@
               </tr>
               <tr>
                 <td>Persistent document full-text</td>
-                <td class="col-dowse">On-disk Tantivy BM25 index</td>
+                <td class="col-dowse">On-disk Tantivy BM25 (PDF, Office, .ipynb, 75+ code exts)</td>
                 <td>1.4 on-demand; 1.5α opt-in in-RAM</td>
                 <td>Supported (broad formats)</td>
                 <td>Depends on indexed folders &amp; IFilters</td>
                 <td>Supported (Java / C+SQLite or ES)</td>
               </tr>
               <tr>
-                <td>Offline screenshot / image OCR</td>
-                <td class="col-dowse">Built-in Windows.Media.Ocr</td>
+                <td>Screenshot &amp; scanned PDF OCR</td>
+                <td class="col-dowse">Windows.Data.Pdf + Windows.Media.Ocr (0 B model bloat)</td>
                 <td>No native OCR</td>
                 <td>Requires separate OCR build</td>
                 <td>OS / version dependent</td>
                 <td>DocFetcher none; sist2 optional Tesseract</td>
               </tr>
               <tr>
-                <td>Chinese segmentation &amp; GBK</td>
-                <td class="col-dowse">jieba + BM25 + chardetng</td>
+                <td>Chinese, pinyin &amp; GBK</td>
+                <td class="col-dowse">jieba + BM25 + filename pinyin/heteronyms + chardetng</td>
                 <td>Literal / substring matching</td>
                 <td>Supported</td>
                 <td>Limited</td>
                 <td>DocFetcher limited; sist2 trigrams</td>
               </tr>
               <tr>
-                <td>Global hotkey overlay</td>
-                <td class="col-dowse">Alt+` overlay + zoom / OCR viewer</td>
-                <td>Supported</td>
+                <td>Overlay &amp; editor line-jump</td>
+                <td class="col-dowse">Alt+` dual-theme overlay + Page/Line stepper + Cursor/VS Code jump</td>
+                <td>Filename window</td>
                 <td>Standard window</td>
                 <td>Win key system search</td>
                 <td>Java window / Web UI</td>
               </tr>
               <tr>
                 <td>Built-in AI MCP + CLI</td>
-                <td class="col-dowse">Built-in dowse mcp + PATH CLI</td>
+                <td class="col-dowse">dowse mcp (RRF multi_search, recent_files, Secret Firewall) + CLI</td>
                 <td>CLI (es) only, no MCP</td>
                 <td>None</td>
                 <td>None</td>
                 <td>sist2 CLI / Web, no MCP</td>
               </tr>
               <tr>
-                <td>Cloud placeholder safety</td>
-                <td class="col-dowse">Skips dehydrated placeholders by default</td>
+                <td>Cloud &amp; secret protection</td>
+                <td class="col-dowse">Skips cloud placeholders + blocks .env* &amp; private keys</td>
                 <td>Metadata-only safe</td>
                 <td>Depends on config</td>
                 <td>OS-managed</td>
@@ -423,7 +440,7 @@
               </tr>
               <tr>
                 <td>Windows footprint</td>
-                <td class="col-dowse">14.66 MiB (Rust + Tauri 2)</td>
+                <td class="col-dowse">~15 MB (Rust + Tauri 2)</td>
                 <td>Tiny C/C++</td>
                 <td>Larger with OCR pack</td>
                 <td>OS built-in</td>
@@ -432,7 +449,7 @@
             </tbody>
           </table>
         </div>
-        <p class="compare-footnote">Already using Listary, Flow Launcher, or Raycast for Windows? Keep them. Launchers excel at opening apps, clipboard history, and plugins, while Dowse maintains the persistent full-text and screenshot OCR index they don’t. And unlike on-demand scanners such as <code>ripgrep-all</code> or multi-gigabyte local vector stacks, Dowse serves both your keyboard and <code>dowse mcp</code> from a single lightweight BM25 index.</p>
+        <p class="compare-footnote">Already using Listary, Flow Launcher, or Raycast for Windows? Keep them. Launchers excel at opening apps, clipboard history, and plugins, while Dowse maintains the persistent full-text, scanned-PDF, and screenshot OCR index they don’t. And unlike on-demand scanners such as <code>ripgrep-all</code> or 1 GB+ local vector RAG stacks, Dowse serves both your keyboard and coding agents from one ~15 MB native binary with RRF synonym fusion and zero-keyword timelines.</p>
       </div>
     </section>
 
@@ -445,15 +462,15 @@
         <ol class="steps-row">
           <li class="step-item">
             <strong>Install the client</strong>
-            <p>Download <code>dowse_*_x64-setup.exe</code> (14.66 MiB for v1.3.0) from GitHub Releases. Installation automatically adds the <code>dowse</code> CLI to your user <code>PATH</code>.</p>
+            <p>Download <code>dowse_*_x64-setup.exe</code> (~15 MB for v1.4.0) from GitHub Releases. Installation automatically adds the <code>dowse</code> CLI to your user <code>PATH</code>.</p>
           </li>
           <li class="step-item">
-            <strong>Add working folders</strong>
-            <p>Pick the docs, code, or screenshot folders you actually search and let <code>Scanning → Indexing → Committing → Merging</code> complete. Cloud-only placeholders are skipped by default.</p>
+            <strong>Quick-pick working folders</strong>
+            <p>Click Desktop, Documents, or Downloads on first launch (or pick custom folders). Scanned PDFs and screenshots OCR automatically in the background while cloud placeholders and <code>.env*</code> secrets are skipped.</p>
           </li>
           <li class="step-item">
-            <strong>Search or connect MCP</strong>
-            <p>Press <code>Alt+`</code> anywhere to search files and screenshots, or register <code>dowse mcp</code> in Claude Code, Cursor, or Codex.</p>
+            <strong>Jump to lines or connect MCP</strong>
+            <p>Press <code>Alt+`</code> to search, <code>Ctrl+Shift+Enter</code> to jump into Cursor or VS Code at the matched line, or open <code>Ctrl+, → AI / MCP</code> for 1-click agent setup.</p>
           </li>
         </ol>
 
@@ -461,7 +478,8 @@
           <h2>Common questions</h2>
           <div class="faq">
             <details><summary>Does Dowse upload files or search queries?</summary><p>No. Parsing, indexing, OCR, and queries run strictly on your machine with zero network requests and zero telemetry. Because the index stores extracted text, protect your index folder as you would your source files.</p></details>
-            <details><summary>Can it search scanned PDFs?</summary><p>Dowse extracts existing PDF text layers. Its offline OCR pipeline targets standalone PNG, JPG, WebP, and BMP images and does not yet OCR every page of an image-only scanned PDF.</p></details>
+            <details><summary>Can it search image-only scanned PDFs?</summary><p>Yes. PDFs with embedded text layers are extracted per page with exact <code>Page N</code> badges, while textless scanned PDFs (stamped contracts, invoices, notices, up to 25 pages per file) automatically render through <code>Windows.Data.Pdf</code> into <code>Windows.Media.Ocr</code> offline in the background—adding zero bytes of bundled model bloat.</p></details>
+            <details><summary>Will connecting dowse mcp expose .env secrets or SSH keys to AI agents?</summary><p>Dowse enforces an index-time Secret Firewall and read-only snapshot isolation: <code>.env*</code> (while allowing <code>.env.example</code> templates), <code>.ssh</code>, <code>.aws</code>, <code>.kube</code>, <code>.npmrc</code>, <code>terraform.tfstate</code>, and private keys (<code>*.pem</code>, <code>*.key</code>, <code>id_rsa</code>) are blocked from entering the index, and <code>read_file_chunk</code> serves only indexed snapshots rather than arbitrary disk paths.</p></details>
             <details><summary>Does it require administrator privileges?</summary><p>No. Normal indexing, OCR, desktop search, and MCP work under a standard user account. Administrator rights only enable the faster NTFS MFT / USN Journal path when available.</p></details>
             <details><summary>Will indexing OneDrive or iCloud folders download cloud-only files?</summary><p>Not by default. Dowse skips dehydrated cloud-only placeholders (OneDrive, iCloud, Synology Drive) unless you explicitly disable <code>skip-cloud</code> in rules or Settings.</p></details>
             <details><summary>Can I move the index to another drive?</summary><p>Yes. Pick a new storage directory in Settings and Dowse safely migrates the index using <code>copy → verify → switch</code>, keeping the Desktop app, CLI, and <code>dowse mcp</code> in sync.</p></details>
@@ -474,9 +492,9 @@
       <canvas class="closing-gl" data-webgl-closing aria-hidden="true"></canvas>
       <div class="wrap">
         <h2>Stop digging through folders</h2>
-        <p>14.66 MiB native installer. MIT / Apache-2.0 open source. Every file and query stays on your machine.</p>
+        <p>~15 MB native installer. MIT / Apache-2.0 open source. Shared offline index for your keyboard and your AI agents.</p>
         <div class="cta">
-          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.3.0 (14.66 MiB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
+          <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.4.0 (~15 MB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">Read user guide</a>
           <a class="cta-link" href="https://github.com/ltspace/dowse">GitHub ↗</a>
         </div>

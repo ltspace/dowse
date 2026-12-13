@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dowse Windows 桌面版使用指南</title>
-  <meta name="description" content="Dowse Windows 桌面版使用指南：添加索引文件夹、搜索文件内容、使用筛选与快捷键、调整索引规则，以及排查常见问题。">
+  <meta name="description" content="Dowse v1.4.0 Windows 使用指南：一键索引目录、拼音与全文搜索、扫描件 PDF 与截图离线 OCR、直达编辑器行号，以及接入 AI 只读 MCP。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/guide/">
@@ -23,14 +23,14 @@
       <a href="#shortcuts">快捷键</a>
       <a href="#troubleshooting">常见问题</a>
       <a href="../en/guide/" hreflang="en">English</a>
-      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.3.0</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.4.0</a>
     </div>
   </div></nav>
 
   <header class="doc-header"><div class="doc-wrap">
     <h1>使用 Dowse 搜索本地文件</h1>
-    <p class="lead">选好常用目录并跑完首次建索引后，随时按快捷键就能搜文件名、文档正文和截图里的文字。</p>
-    <p class="meta">Dowse 桌面版使用指南 · 适用于 v1.3.0 · 界面语言：中文 / English</p>
+    <p class="lead">选好常用目录并跑完首次建索引后，随时按快捷键就能搜文件名（含拼音）、文档与扫描件正文、代码行及截图文字，还能将只读索引安全接给 AI 编码助手。</p>
+    <p class="meta">Dowse 桌面版使用指南 · 适用于 v1.4.0 · 界面语言：中文 / English</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -38,44 +38,47 @@
       <b>本页内容</b>
       <ol>
         <li><a href="#start">安装与第一次索引</a></li>
-        <li><a href="#search">日常搜索和结果操作</a></li>
-        <li><a href="#syntax">搜索语法</a></li>
+        <li><a href="#search">日常搜索、页码步进与跳行</a></li>
+        <li><a href="#syntax">搜索语法与拼音检索</a></li>
         <li><a href="#shortcuts">键盘快捷键</a></li>
-        <li><a href="#settings">设置与索引规则</a></li>
+        <li><a href="#settings">三栏设置、多目录与 AI / MCP</a></li>
         <li><a href="#maintenance">维护索引</a></li>
-        <li><a href="#ocr-privacy">OCR 与隐私</a></li>
+        <li><a href="#ocr-privacy">扫描件 PDF、OCR 与隐私</a></li>
         <li><a href="#troubleshooting">常见问题</a></li>
       </ol>
     </div>
 
     <h2 id="start">安装与第一次索引</h2>
     <ol>
-      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.3.0</code> 安装包为 <code>14.66 MiB</code>，附带用于核验 SHA-256 的 <code>checksums.txt</code>）。安装包会自动捆绑 <code>dowse</code> CLI sidecar 并添加到当前用户的 <code>PATH</code>，安装后即可在终端直接使用 <code>dowse</code> 和 <code>dowse mcp</code>。当前安装包没有代码签名；如果 SmartScreen 拦截，确认文件来自本项目发布页后，点“更多信息”再点“仍要运行”。</li>
-      <li><strong>呼出搜索窗口。</strong>启动后，Dowse 会常驻系统托盘。按 <code>Alt+`</code>（数字 1 左边的反引号键）打开窗口；也可以左键点托盘图标。</li>
-      <li><strong>选择第一个文件夹。</strong>第一次打开时，点“选择目录并建索引”，选择一个经常需要搜索的位置，例如“文档”或工作资料目录。Dowse 只会搜索你主动加入的文件夹。</li>
-      <li><strong>等文字索引完成。</strong>窗口会实时显示当前阶段（<code>扫描 → 索引 → 提交 → 合并</code>）、已处理数量和当前文件名。文字阶段完成后就可以搜索；图片较多时，OCR 会继续在后台处理，底部进度条会显示剩余进度。</li>
+      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.4.0</code> 安装包约 <code>15 MB</code>，附带用于核验 SHA-256 的 <code>checksums.txt</code>）。安装包会自动捆绑 <code>dowse</code> CLI sidecar 并添加到当前用户的 <code>PATH</code>，安装后即可在终端直接使用 <code>dowse</code> 和 <code>dowse mcp</code>。当前安装包暂未购买商业代码签名；如果 SmartScreen 拦截，核对发布页校验和后点“更多信息”再点“仍要运行”。</li>
+      <li><strong>呼出搜索窗口。</strong>启动后，Dowse 常驻系统托盘。按 <code>Alt+`</code>（数字 1 左边的反引号键）打开窗口，也可以左键点托盘图标。</li>
+      <li><strong>选择第一个文件夹。</strong>首次打开时，界面提供<strong>桌面 / 文档 / 下载</strong>一键快捷建库按钮，也可点“选择其他文件夹…”手动指定工作目录（若误选整个磁盘根目录，会弹出二次确认避免扫入大量系统临时文件）。Dowse 只会搜索你主动加入的文件夹。</li>
+      <li><strong>等文字索引完成。</strong>窗口会实时显示当前阶段（<code>扫描 → 索引 → 提交 → 合并</code>）、已处理数量和当前文件名。文字阶段完成后即可立即检索；图片与无文字层扫描版 PDF 较多时，离线 OCR 会继续在后台排队处理，底部状态条会持续刷新剩余进度。</li>
     </ol>
 
-    <div class="callout"><p><strong>建议从小范围开始。</strong>先加入真正存放资料的文件夹，而不是整个系统盘。结果更干净，第一次索引也更快。以后可在托盘菜单的“索引文件夹”中继续添加。</p></div>
+    <div class="callout"><p><strong>建议从资料目录起步。</strong>先加入真正存放工作文档、代码或截图的文件夹，而不是整个系统盘。结果更干净，首次建索引也更快。后续随时可在 <code>Ctrl+,</code>「设置 → 索引与规则」或托盘菜单中添加更多目录。</p></div>
 
-    <h3>添加更多文件夹</h3>
-    <p>右键单击托盘图标，打开“索引文件夹” → “添加文件夹…”。新增目录会并入现有索引，不会替换已经加入的目录。菜单会在每个索引目录后显示当前文档数。</p>
+    <h3>管理多个文件夹</h3>
+    <p>按 <code>Ctrl+,</code> 切换到“索引与规则”页签（或右键托盘图标 → “索引文件夹”），即可看到每个已注册目录及其当前收录的文档篇数，支持添加新文件夹、单独重建或移除某个目录。新增目录会并入同一份索引，不会覆盖既有目录。</p>
 
-    <h2 id="search">日常搜索和结果操作</h2>
-    <p>按 <code>Alt+`</code> 呼出 Dowse 后直接输入。你可以输入文件名的一部分，也可以输入 PDF、Office 文档、代码或文本文件中的词句。多个词默认要求同时出现；如果记得原句，用双引号包起来会更准确。</p>
-    <p>结果左侧显示文件名、路径和命中片段，右侧是预览。拖动中间分隔线可以调整两边宽度。搜索超过 50 条时，结果标题右侧会出现页码；在本页最后一条继续按 <code>↓</code>，也会自动进入下一页。</p>
+    <h2 id="search">日常搜索、页码步进与跳行</h2>
+    <p>按 <code>Alt+`</code> 呼出 Dowse 后即可键入查询。既能搜文件名（支持中文全拼如 <code>baoxiao</code>、首字母缩写如 <code>bxgf</code>，以及 <code>yinhang</code> / <code>xingdong</code> 等常见多音字），也能搜 PDF（含纯图片扫描件）、DOCX/XLSX/PPTX、<code>.ipynb</code> 笔记本、75+ 种代码配置及无后缀 <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code> 里的正文。多个词默认按交集（AND）匹配；记得连续原句时用双引号包起来更精准。</p>
+    <p>左侧列出文件名、路径和命中摘录，右侧同步展示预览；拖动中间分隔线可调节双栏比例。结果超过 50 条时自动分页，在列表首尾按 <code>↑</code> / <code>↓</code> 会自动跨页。</p>
+
+    <h3>文内多处命中步进与编辑器跳行</h3>
+    <p>当一篇长文档或源文件内部有多处命中时，右侧预览栏顶部会出现 <code>1 / N</code> 步进器：点击左右箭头或直接按 <code>Alt+↑</code> / <code>Alt+↓</code> 即可在各处命中窗口间切换。PDF 预览会精确显示<strong>第 N 页</strong>徽标；代码与配置文件会附带语法着色与<strong>第 N 行</strong>胶囊——若本机安装了 <strong>Cursor</strong> 或 <strong>VS Code</strong>，点击该行号胶囊或按 <code>Ctrl+Shift+Enter</code> 即可直接打开编辑器并把光标定位到对应的 <code>file:line</code>。</p>
 
     <h3>筛选和排序</h3>
-    <p>搜索框右侧有“全部类型”和“相关性”两个轻量菜单。类型可切换为文档、代码或图片；排序可选相关性、最新优先、最旧优先或最大优先。非默认选择会保留在界面上，方便确认当前条件。</p>
+    <p>搜索框右侧设有“全部类型”和“相关性”两个轻量菜单（快捷键 <code>Ctrl+P</code> 与 <code>Ctrl+S</code>）。类型可过滤为文档、代码或图片；排序可选相关性、最新优先、最旧优先或最大优先。</p>
 
-    <h3>打开、定位和复制</h3>
+    <h3>打开、定位、置顶和窗口记忆</h3>
     <ul>
       <li>双击结果或选中后按 <code>Enter</code>：用系统默认程序打开文件。</li>
+      <li>按 <code>Ctrl+Shift+Enter</code>（或点击预览栏行号胶囊）：在 Cursor / VS Code 中直达命中行。</li>
       <li>按 <code>Ctrl+Enter</code>：在文件资源管理器中定位文件。</li>
-      <li>按 <code>Ctrl+C</code>：复制完整路径。</li>
-      <li>右键结果：可打开文件、定位所在文件夹、复制路径或只复制文件名。</li>
+      <li>按 <code>Ctrl+C</code>：复制完整路径；右键任意结果行可打开资源管理器风格菜单。</li>
     </ul>
-    <p>窗口右上角的图钉会让 Dowse 在失去焦点后继续留在桌面上，适合一边查资料一边整理。固定状态只对本次运行有效。按 <code>F11</code>（或点击右上角最大化按钮、双击标题栏）可以最大化或还原窗口；自定义窗口尺寸会自动记住，并安全夹紧到当前显示器工作区。</p>
+    <p>按 <code>Ctrl+D</code>（或点右上角图钉）可将浮窗固定在桌面最上层，失焦也不会自动收起，并记住常驻图钉状态。拖拽移动过的窗口位置与自定义窗口尺寸都会自动记住（安全夹紧至当前显示器工作区），也可按 <code>F11</code> 一键最大化 / 还原。</p>
 
     <h3>图片预览、放大查看与 OCR 抽屉</h3>
     <p>选中图片结果时，右侧会直接展示图片预览以及可折叠的 OCR 文本抽屉，并高亮显示命中的识别词。点击放大后可进入 <strong>1%–800% 图片缩放与平移查看器</strong>，支持适应窗口、适应宽度、100% 原始尺寸和拖拽平移；按 <code>Esc</code> 可退出放大查看器并返回预览，不会直接关闭主窗口。</p>
@@ -83,8 +86,8 @@
     <h3>最近搜索</h3>
     <p>清空搜索框后，Dowse 会列出最近 10 条搜索记录。用方向键选择，按 <code>Enter</code> 再次搜索；按 <code>Delete</code> 删除当前一条。记录只保存在本机。</p>
 
-    <h2 id="syntax">搜索语法</h2>
-    <p>大多数时候直接输入几个词就够了。需要缩小范围时，可以把下面的写法放在同一条查询里。</p>
+    <h2 id="syntax">搜索语法与拼音检索</h2>
+    <p>大多数时候输入关键词或中文文件名的全拼 / 拼音首字母就够了（拼音展开仅作用于文件名辅助字段，不会拖慢或撑大正文索引）。需要进一步收窄范围时，可在同一条查询里组合以下操作符：</p>
     <div class="table-wrap"><table>
       <thead><tr><th>写法</th><th>作用</th><th>示例</th></tr></thead>
       <tbody>
@@ -108,7 +111,9 @@
         <tr><td><code>Alt+`</code></td><td>呼出或隐藏 Dowse；可在设置中改键</td></tr>
         <tr><td><code>F11</code></td><td>最大化或还原窗口（也可点右上角最大化按钮或双击标题栏）</td></tr>
         <tr><td><code>↑</code> / <code>↓</code></td><td>选择结果；到达列表边缘时跨页</td></tr>
+        <tr><td><code>Alt+↑</code> / <code>Alt+↓</code></td><td>在当前文件的多处命中片段（<code>1 / N</code>）之间跳转</td></tr>
         <tr><td><code>Enter</code></td><td>打开选中的文件</td></tr>
+        <tr><td><code>Ctrl+Shift+Enter</code></td><td>在 Cursor 或 VS Code 中直达当前命中的代码行（<code>file:line</code>）</td></tr>
         <tr><td><code>Ctrl+Enter</code></td><td>在文件资源管理器中定位</td></tr>
         <tr><td><code>Ctrl+C</code></td><td>复制所选文件的完整路径</td></tr>
         <tr><td><code>Delete</code></td><td>从最近搜索记录中删除所选条目</td></tr>
@@ -121,26 +126,33 @@
       </tbody>
     </table></div>
 
-    <h2 id="settings">设置与索引规则</h2>
-    <p>点击窗口右上角的小齿轮、按 <code>Ctrl+,</code>，或右键托盘图标选择“设置…”，都能打开设置面板。</p>
+    <h2 id="settings">三栏设置、多目录与 AI / MCP</h2>
+    <p>点击窗口右上角齿轮、按 <code>Ctrl+,</code>，或右键托盘图标选择“设置…”，均可打开三栏设置面板（<strong>通用</strong> / <strong>索引与规则</strong> / <strong>AI / MCP</strong>）。</p>
 
     <h3>通用</h3>
     <ul>
-      <li><strong>呼出快捷键：</strong>点“改键”后按下新组合，再确认。组合必须包含 Ctrl、Alt、Shift 或 Win 中至少一个修饰键。如果被别的软件占用，Dowse 会保留旧快捷键。</li>
-      <li><strong>开机自启：</strong>控制登录 Windows 后是否自动启动 Dowse。</li>
-      <li><strong>界面语言：</strong>可跟随系统，也可固定为中文或 English。更改语言后需要重启应用。</li>
-      <li><strong>索引存储位置：</strong>查看当前索引磁盘占用与目标盘可用空间，并可通过安全的 <code>复制 → 校验 → 切换</code> 流程迁移到其他本地文件夹；新路径会自动同步给桌面端、<code>dowse</code> CLI 与 <code>dowse mcp</code>，也支持用环境变量 <code>DOWSE_INDEX_DIR</code> 覆盖。</li>
+      <li><strong>外观主题：</strong>支持在<strong>白昼画纸</strong>（浅色）、<strong>烟熏云母</strong>（深色）与<strong>跟随系统</strong>之间实时无闪烁切换；窗口始终保持不透明渲染以保证文字锐利。</li>
+      <li><strong>呼出快捷键与开机自启：</strong>点“改键”按下含 Ctrl / Alt / Shift / Win 的新组合即可更新；可开关登录 Windows 时自动驻留托盘。</li>
+      <li><strong>界面语言与窗口位置：</strong>可跟随系统或固定中文 / English（重启生效）；拖拽过窗口后支持一键重置回默认居中偏上位置。</li>
+      <li><strong>索引存储位置：</strong>查看当前索引占用与目标盘剩余空间，通过安全的 <code>复制 → 校验 → 切换</code> 迁移到其他本地盘；桌面端、<code>dowse</code> CLI 与 <code>dowse mcp</code> 自动同步，也可用环境变量 <code>DOWSE_INDEX_DIR</code> 覆盖。</li>
     </ul>
-    <p>注：Dowse 浮窗始终保持不透明显示（不提供透明/磨砂效果），以确保文字与预览对比清晰。</p>
 
-    <h3>索引规则</h3>
+    <h3>索引与规则</h3>
     <ul>
-      <li><strong>跳过云盘占位文件：</strong>默认开启。自动跳过 OneDrive、iCloud、Synology Drive 等尚未下载到本地的云盘占位文件，不会在索引时触发云盘自动下载。可在设置中开关，或通过 <code>dowse rules set --skip-cloud true|false</code> 调整。</li>
-      <li><strong>排除目录：</strong>填写不需要索引的目录名，以逗号或换行分隔。默认排除 <code>node_modules</code>、<code>target</code>、<code>.git</code>、<code>.venv</code> 和 <code>__pycache__</code>；所有以点开头的目录始终排除。</li>
-      <li><strong>追加文本扩展名：</strong>用于项目自己的纯文本格式，例如 <code>rst, adoc</code>。这里是追加内建列表，不会覆盖它；扩展名不必带点。</li>
-      <li><strong>单文件体积上限：</strong>默认 20 MB。超过上限的文件会跳过，避免异常大的文件拖慢索引。</li>
+      <li><strong>索引目录管理：</strong>集中查看所有已加入目录及各自文档数，一键添加新文件夹、单独重建或移除指定目录，修改规则后也可点“保存并立即重建”刷新全部已注册目录。</li>
+      <li><strong>跳过云盘占位文件：</strong>默认开启。自动跳过 OneDrive、iCloud、Synology Drive 等未下载到本地的脱机占位文件，避免建库触发静默下载（也可执行 <code>dowse rules set --skip-cloud true|false</code>）。</li>
+      <li><strong>排除目录与内置密钥防火墙：</strong>默认排除 <code>node_modules</code>、<code>target</code>、<code>.git</code>、<code>.venv</code>、<code>__pycache__</code> 及所有点开头目录；同时内置硬性密钥防火墙，默认阻止 <code>.env*</code>（保留 <code>.env.example</code> 等模板）、<code>.ssh</code>、<code>.aws</code>、<code>.kube</code>、<code>.npmrc</code>、<code>terraform.tfstate</code> 与 <code>*.pem</code> / <code>*.key</code> / <code>id_rsa</code> 私钥进入索引。</li>
+      <li><strong>格式范围与单文件上限：</strong>内建覆盖 PDF、DOCX/XLSX/PPTX（带单条目 32 MB / 整包 96 MB 防压缩炸弹保护）、<code>.ipynb</code>（仅抽取代码与 Markdown 单元格，跳过 base64 输出图片）、75+ 种代码/着色器配置格式及 <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code>，并可在“追加文本扩展名”中补充自定义纯文本后缀；单文件体积上限默认 20 MB。</li>
     </ul>
-    <p>规则保存后，新发生的文件变更会使用新规则；要让已有索引完全一致，请重建索引。只有一个索引目录时，可以在面板里“立即重建”。有多个目录时，请从托盘菜单逐个重建。</p>
+
+    <h3>AI / MCP（接入编码 Agent）</h3>
+    <p>切换到 <code>AI / MCP</code> 页签，可一键复制面向 <strong>Claude Code</strong>、<strong>Cursor</strong>、<strong>Claude Desktop</strong> 与 <strong>Codex</strong> 的只读 <code>stdio</code> 配置。相比动辄占用 1 GB 内存/显存的本地向量 RAG 或扫全盘的裸 <code>filesystem</code> MCP，<code>dowse mcp</code> 直接复用本机 Tantivy 快照：</p>
+    <ul>
+      <li><code>multi_search</code>：Agent 一次展开 3–8 组双语/同义查询，Dowse 在 <code>&lt;10 ms</code> 内并行执行并通过 <code>RRF (k=60)</code> 融合排序。</li>
+      <li><code>recent_files</code>：按 <code>"30m"</code>、<code>"24h"</code>、<code>"7d"</code> 拉取近期改动文件（支持 <code>kind="image"</code>、<code>ext</code>、<code>path_prefix</code>）与内联 OCR/正文摘录，无需关键词即可查刚截的报错图或汇总周报。</li>
+      <li><code>preview</code> + <code>read_file_chunk</code>：<code>preview</code> 返回所有命中窗口的精确 <code>page</code>、<code>line</code> 与 <code>char_offset</code>，让 Agent 通过 <code>offset_chars</code> 直跳长 PDF 目标页，节省约 90% 无关上下文 Token。</li>
+      <li>内置 3 个开箱即用 MCP Prompts：<code>inspect-latest-screenshot</code>、<code>weekly-work-digest</code>、<code>deep-doc-research</code>。</li>
+    </ul>
 
     <h2 id="maintenance">维护索引文件夹</h2>
     <p>Dowse 运行时会监听文件新增、修改、移动和删除；下次启动时也会根据修改时间和文件大小补上关机期间的变化。正常使用不需要定期手动重建。</p>
@@ -152,16 +164,16 @@
     </ul>
     <p>索引或 OCR 进行时仍可隐藏窗口。托盘图标的提示文字和再次打开后的进度会反映当前状态。</p>
 
-    <h2 id="ocr-privacy">OCR 与隐私</h2>
-    <p>Dowse 使用 Windows 自带的 <code>Windows.Media.Ocr</code> 识别 PNG、JPG、WebP 和 BMP 图片中的文字。识别在本机完成，图片不会发送给云端。中文系统的简体中文语言包也可处理常见的中英文混排截图。</p>
-    <div class="callout"><p><strong>扫描版 PDF 是一个例外。</strong>Dowse 会读取 PDF 自带的文字层，但当前不会逐页 OCR 只有图片、没有文字层的扫描 PDF。需要搜索这类资料时，请先用其他工具给 PDF 添加可搜索文字层。</p></div>
-    <p>文件解析、索引、搜索和最近搜索记录都留在本机。索引和配置默认位于 <code>%LOCALAPPDATA%\dowse\data</code>（也可在设置中迁移至其他本地文件夹）；索引包含从文件中提取的正文，应像原文件一样受到保护。Dowse 不包含遥测，也不会上传搜索词。完整说明见<a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私政策</a>。</p>
+    <h2 id="ocr-privacy">扫描件 PDF、OCR 与隐私</h2>
+    <p>Dowse 使用 Windows 原生 <code>Windows.Media.Ocr</code> 离线识别 PNG、JPG、WebP 和 BMP 图片中的文字；对于没有任何内嵌文字层的<strong>纯图片扫描版 PDF</strong>（如盖章合同、扫描发票、通知扫描件），Dowse 会自动通过系统自带的 <code>Windows.Data.Pdf</code> 在后台逐页渲染并送入离线 OCR 管线（单个扫描 PDF 最多识别前 25 页），安装包无需捆绑任何外部模型文件。中文系统的 <code>zh-Hans</code> 语言包可离线处理中英混排内容。</p>
+    <div class="callout"><p><strong>扫描件页数与格式边界。</strong>带原生文字层的 PDF 不限页数且支持按页定位；无文字层的扫描版 PDF 自动识别前 25 页以兼顾后台 CPU 预算；加密/密码保护文档及旧式二进制 <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> 会安全跳过。</p></div>
+    <p>文件解析、索引、搜索和最近搜索记录都留在本机。索引和配置默认位于 <code>%LOCALAPPDATA%\dowse\data</code>（也可在设置中迁移至其他本地文件夹）；索引包含从文件中提取的正文（<code>.env*</code> 与常见私钥已被密钥防火墙默认排除），应像原文件一样受到保护。Dowse 不包含遥测，也不会上传搜索词。完整说明见<a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">隐私政策</a>。</p>
 
     <h2 id="troubleshooting">常见问题</h2>
     <div class="faq">
-      <details><summary>按快捷键没有出现窗口</summary><p>先查看系统托盘里是否有 Dowse 图标；单击图标可以直接显示窗口。如果另一个应用占用了快捷键，右键托盘图标打开“设置…”，换一个组合。窗口可能已经固定在别的屏幕上，也可以先从托盘选择“显示 Dowse”。</p></details>
-      <details><summary>明明有这个文件，为什么搜不到？</summary><p>先确认文件位于托盘“索引文件夹”列出的路径下。再检查扩展名、排除目录和单文件体积上限；图片还要等 OCR 阶段完成。刚改过索引规则时，请重建对应目录。旧式 <code>.doc</code>、<code>.xls</code>、<code>.ppt</code> 以及加密或密码保护的文档目前不会抽取正文。</p></details>
-      <details><summary>能搜到文件名，但搜不到 PDF 或 Office 正文</summary><p>PDF 必须带文字层；图片扫描 PDF 不会自动 OCR。Office 正文支持 DOCX、XLSX 和 PPTX。损坏、加密或密码保护的文件会被跳过。可以先用原应用打开文件，确认正文可正常读取。</p></details>
+      <details><summary>按快捷键没有出现窗口</summary><p>先查看系统托盘里是否有 Dowse 图标；单击图标可以直接显示窗口。如果另一个应用占用了快捷键，右键托盘图标打开“设置…”，换一个组合。窗口如果曾被拖到副屏，也可在“设置 → 通用 → 窗口位置”点“重置位置”。</p></details>
+      <details><summary>明明有这个文件，为什么搜不到？</summary><p>先在 <code>Ctrl+,</code>「索引与规则」确认文件位于已注册的索引目录下。再检查扩展名、排除目录和单文件体积上限（默认 20 MB）；图片与无文字层扫描版 PDF 需等待后台 OCR 队列处理完成。<code>.env*</code> 与私钥类文件会被密钥防火墙有意拦截；旧式 <code>.doc</code>、<code>.xls</code>、<code>.ppt</code> 及加密文档不会抽取正文。</p></details>
+      <details><summary>能搜到文件名，但搜不到扫描版 PDF 或 Office 正文</summary><p>无文字层的扫描版 PDF 会进入后台离线 OCR 队列（自动识别前 25 页，需系统具备可用的 Windows OCR 语言包如 <code>zh-Hans</code>），留意窗口底部 OCR 进度条完成后再搜。Office 正文支持 DOCX、XLSX 和 PPTX；损坏、加密或密码保护的文件会被跳过。</p></details>
       <details><summary>修改或删除文件后，结果没有马上变化</summary><p>保持 Dowse 在托盘中运行，文件监听会增量更新。若文件由特殊同步工具批量替换，重启 Dowse 会进行一次对账；仍不一致时，从托盘重建该索引目录。</p></details>
       <details><summary>必须以管理员身份运行吗？</summary><p>不必。普通索引、文件监听、OCR 和搜索都可在标准用户权限下工作。管理员权限只用于条件允许时启用更快的 NTFS 路径。</p></details>
       <details><summary>OneDrive / iCloud 里的文件为什么没有被索引？</summary><p>为防止扫描触发云盘按需文件静默下载并占满磁盘或流量，Dowse 默认开启了“跳过云盘占位文件”，仅索引已经下载到本机的内容。若确实需要索引云盘文件，请先在资源管理器中将其保留在本机，或在“设置 → 索引规则”中关闭该选项（也可执行 <code>dowse rules set --skip-cloud false</code>）。</p></details>
