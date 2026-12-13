@@ -14,6 +14,8 @@
 //! 字节就是切串 panic，不只是搜错。所以汉字段喂给 jieba 后要把它给出的
 //! 段内 offset 加回该段在原串里的字节基址。
 
+use std::collections::HashSet;
+
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_script::{Script, UnicodeScript};
 
@@ -204,13 +206,7 @@ impl AutocompletePrefixTokenizer {
             });
         }
     }
-}
-
-impl Tokenizer for AutocompletePrefixTokenizer {
-    type TokenStream<'a> = VecTokenStream;
-
-    fn token_stream(&mut self, text: &str) -> VecTokenStream {
-        let mut tokens = Vec::new();
+    fn collect_non_cjk_prefixes(text: &str, tokens: &mut Vec<Token>) -> usize {
         let mut start: Option<usize> = None;
         let mut position = 0usize;
 
@@ -218,12 +214,55 @@ impl Tokenizer for AutocompletePrefixTokenizer {
             if ch.is_alphanumeric() && !is_cjk(ch) {
                 start.get_or_insert(offset);
             } else if let Some(offset_from) = start.take() {
-                Self::emit_prefixes(text, offset_from, offset, position, &mut tokens);
+                Self::emit_prefixes(text, offset_from, offset, position, tokens);
                 position += 1;
             }
         }
         if let Some(offset_from) = start {
-            Self::emit_prefixes(text, offset_from, text.len(), position, &mut tokens);
+            Self::emit_prefixes(text, offset_from, text.len(), position, tokens);
+            position += 1;
+        }
+        position
+    }
+}
+
+impl Tokenizer for AutocompletePrefixTokenizer {
+    type TokenStream<'a> = VecTokenStream;
+
+    fn token_stream(&mut self, text: &str) -> VecTokenStream {
+        let mut tokens = Vec::new();
+        Self::collect_non_cjk_prefixes(text, &mut tokens);
+        VecTokenStream { tokens, index: 0 }
+    }
+}
+
+/// 文件名专用的输入即搜前缀分词器：发出与 [`AutocompletePrefixTokenizer`] 完全一致的
+/// 非 CJK 字母数字前缀，并追加汉字串的全拼前缀与首字母缩写前缀（见 `crate::pinyin`）。
+///
+/// 仅绑定在 `name_prefixes` 字段上；`content_prefixes` 保持 `AutocompletePrefixTokenizer`，
+/// 不产生任何正文拼音索引体积开销。
+#[derive(Clone, Default)]
+pub(crate) struct NameAutocompletePrefixTokenizer;
+
+impl Tokenizer for NameAutocompletePrefixTokenizer {
+    type TokenStream<'a> = VecTokenStream;
+
+    fn token_stream(&mut self, text: &str) -> VecTokenStream {
+        let mut tokens = Vec::new();
+        let mut position = AutocompletePrefixTokenizer::collect_non_cjk_prefixes(text, &mut tokens);
+        let mut seen: HashSet<String> = tokens.iter().map(|tok| tok.text.clone()).collect();
+
+        for py in crate::pinyin::filename_pinyin_tokens(text) {
+            if seen.insert(py.text.clone()) {
+                tokens.push(Token {
+                    offset_from: py.offset_from,
+                    offset_to: py.offset_to,
+                    position,
+                    text: py.text,
+                    position_length: 1,
+                });
+                position += 1;
+            }
         }
 
         VecTokenStream { tokens, index: 0 }
@@ -418,6 +457,31 @@ mod tests {
         );
         assert!(tokens[..9].iter().all(|token| token.position == 0));
         assert!(tokens[9..].iter().all(|token| token.position == 1));
+    }
+
+    #[test]
+    fn name_autocomplete_prefix_tokenizer_combines_ascii_and_deduped_pinyin() {
+        let mut tokenizer = NameAutocompletePrefixTokenizer;
+        let mut stream = tokenizer.token_stream("2026财务报销规范_终版.docx");
+        let mut texts = Vec::new();
+        while stream.advance() {
+            texts.push(stream.token().text.clone());
+        }
+        let unique: HashSet<&str> = texts.iter().map(String::as_str).collect();
+        assert_eq!(
+            texts.len(),
+            unique.len(),
+            "文件名索引前缀词项不应包含重复项"
+        );
+        for expected in [
+            "2", "20", "202", "2026", "d", "do", "doc", "docx", "cwbxgf", "bxgf", "baoxiao",
+            "guifan", "zb",
+        ] {
+            assert!(
+                unique.contains(expected),
+                "文件名分词结果缺少 {expected:?}: {texts:?}"
+            );
+        }
     }
 
     #[test]

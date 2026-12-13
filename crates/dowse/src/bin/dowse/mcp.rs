@@ -56,6 +56,11 @@ pub struct SearchParams {
     /// 只保留这些扩展名的结果（不含点）。逗号分隔可给多个，如 "md" 或 "md,pdf,txt"；
     /// 不需要按扩展名过滤就整个字段别传（传空串或纯逗号会报参数错误）
     pub ext: Option<String>,
+    /// 将搜索结果严格限定在该目录路径（含子目录）内部的文件，如 `"D:\\projects\\api"` 或 `"D:/projects/api"`。
+    /// 自动兼容正反斜杠、大小写与 Windows `\\?\` 前缀，并强制要求精确目录分隔符边界（例如 `"D:\\docs"`
+    /// 不会误命中兄弟目录 `"D:\\docs2"` 或 `"D:\\docs中文"`），免去在 `query` 中手写 `path:` 与转义反斜杠。
+    /// 不需要限定目录时请省略该字段（传空串会报参数错误）
+    pub path_prefix: Option<String>,
     /// 排序方式：relevance（默认，按相关度）/ mtime（按修改时间，新的在前）/
     /// size（按体积，大的在前）。非 relevance 排序下 BM25 分数没有意义，结果里
     /// 不返回 score 字段。传其它值会报参数错误
@@ -312,7 +317,7 @@ impl DowseMcpServer {
     }
 
     #[tool(
-        description = "在本地全文索引里搜索，返回命中列表；命中词用 «» 标出。查询串支持空格或逗号分隔多标签（AND）与 \"短语\"，并支持内联操作符：text:关键词 / content:关键词（仅匹配正文或图片 OCR 文字）、path:关键词（按路径）、mtime:>2026-01-01 / mtime:<=2026-07（按修改日期，比较符 > >= < <=，日期 YYYY-MM-DD 或 YYYY-MM）、size:>10mb / size:<500kb（按体积，单位 kb/mb/gb）、大写 OR 分组（组内为 AND）、-词 或 NOT 词 排除；带空格的操作数加引号如 text:\"dark mode\"、path:\"我的 文档\"。默认按相关度排序，可用 sort 改按修改时间/体积排；ext 可按扩展名过滤（逗号分隔多个）；limit/offset 翻页，返回里的 total_hits 是匹配总数。先用这个工具定位候选文件，再用 preview 看更长的上下文。",
+        description = "在本地 Tantivy BM25 词法全文 + 离线截图/PDF OCR 索引里搜索（非向量语义检索），返回命中列表；命中词用 «» 标出。查询串宜用精炼的领域关键词、错误码或大写 OR 同义词组（如 `限流 OR rate limit`），避免冗长自然语言问句；支持中文文件名全拼/首字母检索、空格或逗号分隔多标签（AND）与 \"短语\"，并支持内联操作符：text:关键词 / content:关键词（仅匹配正文或图片 OCR 文字）、path:关键词（按路径分词）、mtime:>2026-01-01 / mtime:<=2026-07（按修改日期，比较符 > >= < <=，日期 YYYY-MM-DD 或 YYYY-MM）、size:>10mb / size:<500kb（按体积，单位 kb/mb/gb）、大写 OR 分组（组内为 AND）、-词 或 NOT 词 排除；带空格的操作数加引号如 text:\"dark mode\"。限定某个工作区/文件夹请优先传 path_prefix 参数（精确目录边界，无需转义反斜杠）；ext 可按扩展名过滤（逗号分隔多个）；sort 支持 relevance/mtime/size；limit/offset 翻页，total_hits 为精确匹配总数。先用 search 定位文件，再用 preview 或 read_file_chunk 阅读正文。",
         output_schema = schema_for_output::<SearchOutput>(),
         annotations(title = "全文搜索", read_only_hint = true)
     )]
@@ -323,6 +328,7 @@ impl DowseMcpServer {
             limit,
             offset,
             ext,
+            path_prefix,
             sort,
         }): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -365,13 +371,34 @@ impl DowseMcpServer {
         let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
         let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
 
+        let clean_path_prefix: Option<&str> = match path_prefix.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(McpError::invalid_params(
+                        "path_prefix 传了就必须是非空目录路径（如 \"D:/projects/api\"），不需要限定目录就整个字段别传",
+                        None,
+                    ));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+
         let index_dir = self.resolve_index_dir();
         let searcher = match open_and_reload(&index_dir) {
             Ok(s) => s,
             Err(tool_error) => return Ok(tool_error),
         };
         let page = searcher
-            .search_paged(&query, limit, offset, ext_group, sort_mode)
+            .search_paged_with_prefix(
+                &query,
+                limit,
+                offset,
+                ext_group,
+                sort_mode,
+                clean_path_prefix,
+            )
             .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
 
         // 只有相关性排序下 BM25 分数才有意义；mtime/size 排序时不带 score。
@@ -497,10 +524,12 @@ impl ServerHandler for DowseMcpServer {
                     .with_website_url("https://lter.space/dowse/"),
             )
             .with_instructions(
-                "dowse 是本地全文搜索索引的只读接口。先用 search 定位文件；用 preview 查看命中附近上下文，\
-                 需要更多正文时按 next_offset_chars 分页调用 read_file_chunk；也可以先用 index_status 检查索引范围与更新时间。\
-                 read_file_chunk 只返回已经入索引的内容，不直接读取任意路径。这里没有修改文件或索引的工具——\
-                 建立/重建索引由用户在 dowse-app 或 `dowse index` CLI 中触发。",
+                "dowse 是本地 Tantivy BM25 词法全文 + Windows 离线截图/PDF/Office OCR 索引的只读 MCP 接口（非向量 embedding 语义数据库）。\
+                 检索建议：\
+                 1) 查询词请使用精炼的领域关键词、标识符、错误码，或用大写 `OR` 组合同义词（如 `termA OR termB`、`报销 OR 差旅 OR reimbursement`），不要把冗长的自然语言问句整句塞进 query（默认词间为 AND 合取）；文件名同时支持中文全拼与拼音首字母前缀检索。\
+                 2) 若首次查询返回 0 条命中，请自动使用同义词、更短的词根、中英文双语等价词或减少 AND 词数重试，必要时调用 `index_status` 核对收录根目录与排除规则。\
+                 3) 收窄范围：限定某个工作区/子目录请传 `path_prefix`（如 `\"D:/projects/api\"`，精确目录边界且无需手工转义反斜杠）；按文件类型过滤传 `ext`（如 `\"md,pdf,docx\"`）；按时间与体积边界在 query 内写 `mtime:>2026-01-01`、`size:<10mb`；仅搜正文与图片 OCR 文字写 `text:关键词`。\
+                 4) 阅读流程：先用 `search` 定位候选，再用 `preview` 查看命中上下文（约 1500 字），需要完整已索引的 PDF/Office/OCR 文本时按 `next_offset_chars` 分页调用 `read_file_chunk`。本服务完全只读，建立/重建索引由用户在 dowse-app 或 `dowse index` CLI 触发。",
             )
     }
 }
@@ -540,6 +569,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -556,6 +586,7 @@ mod tests {
                 limit: Some(0),
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -568,6 +599,7 @@ mod tests {
                 limit: Some(MAX_SEARCH_LIMIT + 1),
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -580,6 +612,7 @@ mod tests {
                 limit: None,
                 offset: Some(MAX_SEARCH_OFFSET + 1),
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -596,6 +629,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: Some(String::new()),
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -617,6 +651,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -708,6 +743,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -839,6 +875,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: Some("bogus".to_owned()),
             }))
             .await
@@ -867,6 +904,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: Some("md,txt".to_owned()),
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -884,6 +922,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: Some("md".to_owned()),
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -900,6 +939,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: Some("size".to_owned()),
             }))
             .await
@@ -918,6 +958,7 @@ mod tests {
                 limit: Some(1),
                 offset: Some(0),
                 ext: None,
+                path_prefix: None,
                 sort: Some("size".to_owned()),
             }))
             .await
@@ -932,6 +973,7 @@ mod tests {
                 limit: Some(1),
                 offset: Some(1),
                 ext: None,
+                path_prefix: None,
                 sort: Some("size".to_owned()),
             }))
             .await
@@ -967,6 +1009,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -991,6 +1034,7 @@ mod tests {
                 limit: None,
                 offset: None,
                 ext: None,
+                path_prefix: None,
                 sort: None,
             }))
             .await
@@ -998,5 +1042,78 @@ mod tests {
             .into_typed()
             .unwrap();
         assert_eq!(second.total_hits, 1);
+    }
+
+    #[tokio::test]
+    async fn search_rejects_empty_path_prefix_and_scopes_directory_with_accurate_pagination() {
+        let index_dir = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("dowse-mcp-pfx-")
+            .tempdir()
+            .unwrap();
+        let docs = root.path().join("docs");
+        let docs_sub = docs.join("sub");
+        let docs_cn = root.path().join("docs中文");
+        let docs_2 = root.path().join("docs2");
+        for d in [&docs_sub, &docs_cn, &docs_2] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(docs.join("a.md"), "限流 aaaaa").unwrap();
+        std::fs::write(docs_sub.join("b.md"), "限流 bb").unwrap();
+        std::fs::write(docs_cn.join("leak_cn.md"), "限流 ccccccccc").unwrap();
+        std::fs::write(docs_2.join("leak_2.md"), "限流 ddddddddd").unwrap();
+        dowse::rebuild_index(index_dir.path(), root.path()).unwrap();
+
+        let server = DowseMcpServer::new(index_dir.path().to_path_buf());
+
+        // 空/空白 path_prefix 应明确拒绝，不能静默退化为全库搜索。
+        let err = server
+            .search(Parameters(SearchParams {
+                query: "限流".to_owned(),
+                limit: None,
+                offset: None,
+                ext: None,
+                path_prefix: Some("   ".to_owned()),
+                sort: None,
+            }))
+            .await
+            .expect_err("空白 path_prefix 应报参数错误");
+        assert!(err.message.contains("path_prefix"));
+
+        let slash_prefix = docs.to_string_lossy().replace('\\', "/");
+        let page1: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "限流".to_owned(),
+                limit: Some(1),
+                offset: Some(0),
+                ext: None,
+                path_prefix: Some(slash_prefix.clone()),
+                sort: Some("size".to_owned()),
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(page1.total_hits, 2);
+        assert_eq!(page1.total_docs, 4);
+        assert_eq!(page1.hits.len(), 1);
+        assert!(page1.hits[0].path.ends_with("a.md"));
+
+        let page2: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "限流".to_owned(),
+                limit: Some(1),
+                offset: Some(1),
+                ext: None,
+                path_prefix: Some(slash_prefix),
+                sort: Some("size".to_owned()),
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(page2.total_hits, 2);
+        assert_eq!(page2.hits.len(), 1);
+        assert!(page2.hits[0].path.ends_with("b.md"));
     }
 }

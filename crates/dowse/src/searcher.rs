@@ -414,6 +414,48 @@ impl Searcher {
         ext_group: Option<&[&str]>,
         sort: SortMode,
     ) -> Result<SearchPage> {
+        self.search_paged_with_prefix(query_str, limit, offset, ext_group, sort, None)
+    }
+
+    /// 带精确目录前缀限定的分页搜索（供 MCP `search` 工具的 `path_prefix` 等场景使用）。
+    ///
+    /// 在 [`search_paged`](Self::search_paged) 的基础上，当 `path_prefix` 为 `Some(dir)` 时，
+    /// 在 tantivy 查询层将结果严格收敛到 `dir` 目录内部的文件：
+    /// - 自动兼容 `\\?\` / `\\?\UNC\` 扩展长度前缀、正反斜杠（`\` 与 `/`）以及大小写差异；
+    /// - 强制要求前缀后紧跟路径分隔符边界，因此 `"D:\\docs"` 会命中 `D:\docs\a.md` 与
+    ///   `\\?\D:\docs\sub\b.md`，绝不会误命中同级兄弟目录 `D:\docs中文\a.md` 或 `D:\docs2\a.md`；
+    /// - 过滤在 `TopDocs` 与 `Count` 收集器之前同一趟完成，返回的分页 `hits` 与匹配总数
+    ///   [`SearchPage::total`] 均 100% 精确。
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> anyhow::Result<()> {
+    /// use std::path::Path;
+    /// use dowse::{Searcher, SortMode};
+    ///
+    /// let searcher = Searcher::open(Path::new("./my-index"))?;
+    /// let page = searcher.search_paged_with_prefix(
+    ///     "限流",
+    ///     20,
+    ///     0,
+    ///     None,
+    ///     SortMode::Relevance,
+    ///     Some(r"D:\projects\api"),
+    /// )?;
+    /// println!("目录内命中 {} 条（共 {} 条）", page.hits.len(), page.total);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn search_paged_with_prefix(
+        &self,
+        query_str: &str,
+        limit: usize,
+        offset: usize,
+        ext_group: Option<&[&str]>,
+        sort: SortMode,
+        path_prefix: Option<&str>,
+    ) -> Result<SearchPage> {
         // 把查询串解析成（检索用查询, 只含内容词的高亮查询）：普通输入走稳定的
         // autocomplete 召回；查询语法和结构化操作符仍按原 QueryParser/规则拼。摘要只
         // 认内容词那份，path:/mtime:/size: 这些操作符不进高亮（它们的 term 落在别的
@@ -421,29 +463,32 @@ impl Searcher {
         // 再用纯内容查询喂它是双保险，也让意图更清楚）。
         let typeahead_prefix = typeahead_prefix_token(query_str);
         let (retrieval_query, snippet_query) = self.build_queries(query_str)?;
-        let query: Box<dyn Query> = match ext_group {
-            Some(exts) if !exts.is_empty() => {
-                let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
-                    .iter()
-                    .map(|ext| {
-                        let term =
-                            Term::from_field_text(self.fields.ext, &ext.to_ascii_lowercase());
-                        (
-                            Occur::Should,
-                            Box::new(TermQuery::new(term, IndexRecordOption::Basic))
-                                as Box<dyn Query>,
-                        )
-                    })
-                    .collect();
-                Box::new(BooleanQuery::new(vec![
-                    (Occur::Must, retrieval_query),
+        let mut musts: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
+        if let Some(exts) = ext_group
+            && !exts.is_empty()
+        {
+            let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
+                .iter()
+                .map(|ext| {
+                    let term = Term::from_field_text(self.fields.ext, &ext.to_ascii_lowercase());
                     (
-                        Occur::Must,
-                        Box::new(BooleanQuery::new(ext_should)) as Box<dyn Query>,
-                    ),
-                ]))
-            }
-            _ => retrieval_query,
+                        Occur::Should,
+                        Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>,
+                    )
+                })
+                .collect();
+            musts.push((
+                Occur::Must,
+                Box::new(BooleanQuery::new(ext_should)) as Box<dyn Query>,
+            ));
+        }
+        if let Some(prefix) = path_prefix {
+            musts.push((Occur::Must, self.build_path_prefix_query(prefix)?));
+        }
+        let query: Box<dyn Query> = if musts.len() == 1 {
+            musts.pop().expect("刚放入至少一项").1
+        } else {
+            Box::new(BooleanQuery::new(musts))
         };
         let searcher = self.reader.searcher();
 
@@ -601,7 +646,7 @@ impl Searcher {
                     word_prefix_query(self.fields.content_prefixes, self.fields.content, word)?,
                 ),
                 TypeaheadPart::Word(word) => (
-                    term_query(self.fields.name, word),
+                    word_prefix_query(self.fields.name_prefixes, self.fields.name, word)?,
                     term_query(self.fields.content, word),
                     term_query(self.fields.content, word),
                 ),
@@ -802,6 +847,44 @@ impl Searcher {
             })
             .collect();
         Ok(Box::new(BooleanQuery::new(clauses)))
+    }
+
+    /// 构造精确目录边界的 `path` 字段过滤查询（0 权重过滤，不干扰 BM25 打分）。
+    ///
+    /// 同时兼容字面归一形态与磁盘 canonicalize（展开 Windows 8.3 短名）后的形态，确保
+    /// 无论索引存的是原始路径还是 `\\?\` 扩展长路径，都能严格按目录分隔符边界命中。
+    fn build_path_prefix_query(&self, raw_prefix: &str) -> Result<Box<dyn Query>> {
+        let trimmed = raw_prefix.trim();
+        if trimmed.is_empty() {
+            bail!("path_prefix 不能为空");
+        }
+        let primary_pattern = path_prefix_regex_pattern(trimmed)?;
+        let mut queries: Vec<(Occur, Box<dyn Query>)> = vec![(
+            Occur::Should,
+            Box::new(RegexQuery::from_pattern(
+                &primary_pattern,
+                self.fields.path,
+            )?) as Box<dyn Query>,
+        )];
+
+        let disk_norm = crate::meta::best_effort_normalize(Path::new(trimmed));
+        let disk_norm_str = disk_norm.to_string_lossy();
+        if let Ok(alt_pattern) = path_prefix_regex_pattern(&disk_norm_str)
+            && alt_pattern != primary_pattern
+        {
+            queries.push((
+                Occur::Should,
+                Box::new(RegexQuery::from_pattern(&alt_pattern, self.fields.path)?)
+                    as Box<dyn Query>,
+            ));
+        }
+
+        let filter: Box<dyn Query> = if queries.len() == 1 {
+            queries.pop().expect("已判定长度为 1").1
+        } else {
+            Box::new(BooleanQuery::new(queries))
+        };
+        Ok(Box::new(BoostQuery::new(filter, 0.0)))
     }
 
     /// 把一条 `mtime:` 过滤拼成 mtime 字段上的 [`RangeQuery`]。mtime 是 i64 FAST 字段，
@@ -1140,6 +1223,184 @@ fn snippet_with_fallback(
 
     let head: String = content.chars().take(fallback_chars).collect();
     (head, Vec::new())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrefixRoot {
+    Drive(char),
+    Unc,
+    PosixRoot,
+    Relative,
+}
+
+/// 把用户传入的目录前缀编译为 `fields.path`（STRING）上的锚定正则表达式：
+/// 兼容可选 `\\?\` / `\\?\UNC\` 前缀、正反斜杠混写与大小写不敏感，并强制末尾带 `[\\/].+`
+/// 分隔符边界，防止 `D:\docs` 误命中同级兄弟目录 `D:\docs中文` 或 `D:\docs2`。
+fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("path_prefix 不能为空");
+    }
+
+    let (root, rest) = if let Some(after_verbatim) = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+    {
+        if after_verbatim.len() >= 4
+            && after_verbatim.is_char_boundary(4)
+            && (after_verbatim[..4].eq_ignore_ascii_case("UNC\\")
+                || after_verbatim[..4].eq_ignore_ascii_case("UNC/"))
+        {
+            (PrefixRoot::Unc, &after_verbatim[4..])
+        } else if after_verbatim.len() >= 2
+            && after_verbatim.as_bytes()[0].is_ascii_alphabetic()
+            && after_verbatim.as_bytes()[1] == b':'
+        {
+            (
+                PrefixRoot::Drive(after_verbatim.as_bytes()[0] as char),
+                &after_verbatim[2..],
+            )
+        } else {
+            (PrefixRoot::Relative, after_verbatim)
+        }
+    } else if trimmed.len() >= 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+    {
+        (
+            PrefixRoot::Drive(trimmed.as_bytes()[0] as char),
+            &trimmed[2..],
+        )
+    } else if let Some(after_unc) = trimmed
+        .strip_prefix(r"\\")
+        .or_else(|| trimmed.strip_prefix("//"))
+    {
+        (PrefixRoot::Unc, after_unc)
+    } else if let Some(after_root) = trimmed
+        .strip_prefix('/')
+        .or_else(|| trimmed.strip_prefix('\\'))
+    {
+        (PrefixRoot::PosixRoot, after_root)
+    } else {
+        (PrefixRoot::Relative, trimmed)
+    };
+
+    let mut components: Vec<&str> = Vec::new();
+    for seg in rest.split(['\\', '/']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            let min_keep = match root {
+                PrefixRoot::Unc => 2,
+                _ => 0,
+            };
+            if components.len() > min_keep {
+                components.pop();
+            }
+            continue;
+        }
+        components.push(seg);
+    }
+
+    if root == PrefixRoot::Unc && components.len() < 2 {
+        bail!("UNC path_prefix 至少需要包含服务器与共享名，例如 \\\\server\\share");
+    }
+    if root == PrefixRoot::Relative && components.is_empty() {
+        bail!("path_prefix 不能为空或仅含当前目录符号");
+    }
+
+    let mut pattern = String::with_capacity(trimmed.len() * 4 + 32);
+    match root {
+        PrefixRoot::Drive(drive) => {
+            pattern.push_str(r"(?:\\\\\?\\)?[");
+            pattern.push(drive.to_ascii_lowercase());
+            pattern.push(drive.to_ascii_uppercase());
+            pattern.push_str("]:");
+            for comp in &components {
+                pattern.push_str(r"[\\/]");
+                push_case_insensitive_regex_literal(comp, &mut pattern);
+            }
+            pattern.push_str(r"[\\/].+");
+        }
+        PrefixRoot::Unc => {
+            pattern.push_str(r"(?:\\\\\?\\[uU][nN][cC]\\|\\\\|//)");
+            for (idx, comp) in components.iter().enumerate() {
+                if idx > 0 {
+                    pattern.push_str(r"[\\/]");
+                }
+                push_case_insensitive_regex_literal(comp, &mut pattern);
+            }
+            pattern.push_str(r"[\\/].+");
+        }
+        PrefixRoot::PosixRoot => {
+            for comp in &components {
+                pattern.push_str(r"[\\/]");
+                push_case_insensitive_regex_literal(comp, &mut pattern);
+            }
+            pattern.push_str(r"[\\/].+");
+        }
+        PrefixRoot::Relative => {
+            for (idx, comp) in components.iter().enumerate() {
+                if idx > 0 {
+                    pattern.push_str(r"[\\/]");
+                }
+                push_case_insensitive_regex_literal(comp, &mut pattern);
+            }
+            pattern.push_str(r"[\\/].+");
+        }
+    }
+    Ok(pattern)
+}
+
+fn push_case_insensitive_regex_literal(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        if ch.is_ascii_alphabetic() {
+            out.push('[');
+            out.push(ch.to_ascii_lowercase());
+            out.push(ch.to_ascii_uppercase());
+            out.push(']');
+        } else if matches!(
+            ch,
+            '\\' | '.'
+                | '+'
+                | '*'
+                | '?'
+                | '('
+                | ')'
+                | '|'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '^'
+                | '$'
+                | '#'
+                | '&'
+                | '-'
+                | '~'
+        ) {
+            out.push('\\');
+            out.push(ch);
+        } else {
+            let mut lo_iter = ch.to_lowercase();
+            let mut hi_iter = ch.to_uppercase();
+            if let (Some(lo), None, Some(hi), None) = (
+                lo_iter.next(),
+                lo_iter.next(),
+                hi_iter.next(),
+                hi_iter.next(),
+            ) && lo != hi
+            {
+                out.push('[');
+                out.push(lo);
+                out.push(hi);
+                out.push(']');
+            } else {
+                out.push(ch);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2129,6 +2390,327 @@ mod tests {
         let cjk_hits = searcher.search("text:北极，text:看板", 10)?;
         assert_eq!(cjk_hits.len(), 1);
         assert!(cjk_hits[0].path.ends_with("cjk_shot.txt"));
+        Ok(())
+    }
+
+    fn write_minimal_office_zip(path: &Path, entry_name: &str, xml_body: &str) -> Result<()> {
+        use std::io::Write;
+        let file = std::fs::File::create(path)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file(entry_name, opts)?;
+        zip.write_all(xml_body.as_bytes())?;
+        zip.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn filename_pinyin_recalls_initials_full_trailing_space_multiword_and_heteronyms() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-pinyin-").tempdir()?;
+
+        // 正文故意不含文件名里的拼音字母或关键词，确保命中 100% 来自文件名拼音索引。
+        write_minimal_office_zip(
+            &target_dir.path().join("2026财务报销规范_终版.docx"),
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:t>差旅与发票核验流程说明</w:t></w:p></w:body></w:document>",
+        )?;
+        write_minimal_office_zip(
+            &target_dir.path().join("银行对账单.xlsx"),
+            "xl/sharedStrings.xml",
+            "<sst><si><t>季度流水明细汇总</t></si></sst>",
+        )?;
+        std::fs::write(
+            target_dir.path().join("行动方案.md"),
+            "第一阶段里程碑推进表",
+        )?;
+        std::fs::write(
+            target_dir.path().join("noise.md"),
+            "无关背景材料，正文里即使有文字也不会产生拼音词项",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for query in [
+            "cwbxgf",
+            "bxgf",
+            "baoxiao",
+            "guifan",
+            "bxgf ",
+            "2026 bxgf",
+            "bxgf 2026",
+            "bxgf docx",
+            "baoxiao guifan",
+        ] {
+            let hits = searcher.search(query, 10)?;
+            assert_eq!(
+                hits.len(),
+                1,
+                "查询 {query:?} 应精确召回 2026财务报销规范_终版.docx，实际: {:?}",
+                hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            );
+            assert!(
+                hits[0].path.ends_with("2026财务报销规范_终版.docx"),
+                "查询 {query:?} 命中文件不符: {}",
+                hits[0].path
+            );
+        }
+
+        // 多音字 `行`：银行 (yinhang / yhdzd) 与 行动 (xingdong / xdfa) 互不漏召回。
+        let bank_hits = searcher.search("yinhang", 10)?;
+        assert_eq!(bank_hits.len(), 1);
+        assert!(bank_hits[0].path.ends_with("银行对账单.xlsx"));
+
+        let action_hits = searcher.search("xingdong", 10)?;
+        assert_eq!(action_hits.len(), 1);
+        assert!(action_hits[0].path.ends_with("行动方案.md"));
+
+        // 正文不建立拼音索引：正文中的“差旅”（chalv / cl）不应通过拼音被召回。
+        assert!(
+            searcher.search("chalv", 10)?.is_empty(),
+            "正文不建拼音索引，保证零正文索引膨胀"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_v6_index_with_autocomplete_prefix_on_name_opens_seamlessly() -> Result<()> {
+        use tantivy::schema::{
+            FAST, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions,
+        };
+
+        let index_dir = tempfile::tempdir()?;
+        let mut builder = Schema::builder();
+        let jieba_indexing = TextFieldIndexing::default()
+            .set_tokenizer("jieba")
+            .set_index_option(IndexRecordOption::WithFreqsAndPositions);
+        let jieba_text = TextOptions::default()
+            .set_indexing_options(jieba_indexing.clone())
+            .set_stored();
+        let jieba_indexed_only = TextOptions::default().set_indexing_options(jieba_indexing);
+        let cjk_chars_indexing = TextFieldIndexing::default()
+            .set_tokenizer("cjk_chars")
+            .set_index_option(IndexRecordOption::WithFreqsAndPositions);
+        let cjk_chars_indexed_only =
+            TextOptions::default().set_indexing_options(cjk_chars_indexing);
+        let legacy_prefix_indexing = TextFieldIndexing::default()
+            .set_tokenizer("autocomplete_prefix")
+            .set_index_option(IndexRecordOption::WithFreqs);
+        let legacy_prefix_indexed_only =
+            TextOptions::default().set_indexing_options(legacy_prefix_indexing);
+
+        let f_path = builder.add_text_field("path", STRING | STORED);
+        let f_name = builder.add_text_field("name", jieba_text.clone());
+        let f_ext = builder.add_text_field("ext", STRING | STORED);
+        let f_content = builder.add_text_field("content", jieba_text);
+        let f_mtime = builder.add_i64_field("mtime", STORED | FAST);
+        let f_size = builder.add_u64_field("size", STORED | FAST);
+        let f_kind = builder.add_text_field("kind", STRING | STORED);
+        let f_path_text = builder.add_text_field("path_text", jieba_indexed_only);
+        let f_name_chars = builder.add_text_field("name_chars", cjk_chars_indexed_only.clone());
+        let f_content_chars = builder.add_text_field("content_chars", cjk_chars_indexed_only);
+        let f_name_prefixes =
+            builder.add_text_field("name_prefixes", legacy_prefix_indexed_only.clone());
+        let f_content_prefixes =
+            builder.add_text_field("content_prefixes", legacy_prefix_indexed_only);
+        let legacy_schema = builder.build();
+
+        let index = Index::create_in_dir(index_dir.path(), legacy_schema)?;
+        register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+        writer.add_document(doc!(
+            f_path => r"D:\notes\northstar.md",
+            f_name => "northstar.md",
+            f_ext => "md",
+            f_content => "legacy v1.3.0 schema v6 body",
+            f_mtime => 1i64,
+            f_size => 28u64,
+            f_kind => "text",
+            f_path_text => r"D:\notes\northstar.md",
+            f_name_chars => "northstar.md",
+            f_content_chars => "legacy v1.3.0 schema v6 body",
+            f_name_prefixes => "northstar.md",
+            f_content_prefixes => "legacy v1.3.0 schema v6 body",
+        ))?;
+        writer.commit()?;
+        drop(writer);
+
+        crate::meta::save_meta(
+            index_dir.path(),
+            &crate::meta::IndexMeta {
+                schema_version: crate::meta::SCHEMA_VERSION,
+                roots: vec![std::path::PathBuf::from(r"D:\notes")],
+                usn_cursors: std::collections::HashMap::new(),
+                active_generation: None,
+            },
+        )?;
+
+        let searcher = Searcher::open(index_dir.path())?;
+        let hits = searcher.search("north", 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, r"D:\notes\northstar.md");
+        Ok(())
+    }
+
+    #[test]
+    fn path_prefix_enforces_exact_directory_boundary_verbatim_unc_and_pagination() -> Result<()> {
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 20_000_000)?;
+
+        let entries = [
+            (r"D:\docs\a.md", 300u64),
+            (r"\\?\D:\docs\sub\b.md", 200u64),
+            (r"d:\DOCS\deep\c.md", 100u64),
+            (r"D:\docs中文\leak_cn.md", 400u64),
+            (r"D:\docs2\leak_num.md", 500u64),
+            (r"D:\docs_archive\leak_under.md", 600u64),
+            (r"\\?\D:\docs中文\leak_verbatim.md", 700u64),
+            (r"\\server\share\docs\u1.md", 250u64),
+            (r"\\?\UNC\SERVER\Share\docs\sub\u2.md", 150u64),
+            (r"\\server\share\docs2\u_leak.md", 350u64),
+        ];
+
+        for (p, sz) in entries {
+            let content = "统一检索标记 tokenmarker";
+            writer.add_document(doc!(
+                fields.path => p,
+                fields.name => "doc.md",
+                fields.ext => "md",
+                fields.content => content,
+                fields.mtime => 100i64,
+                fields.size => sz,
+                fields.kind => "text",
+                fields.path_text => p,
+                fields.name_chars => "doc.md",
+                fields.content_chars => content,
+                fields.name_prefixes => "doc.md",
+                fields.content_prefixes => content,
+            ))?;
+        }
+        writer.commit()?;
+
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+        };
+
+        for variant in [
+            r"D:\docs",
+            r"D:\docs\",
+            "D:/docs",
+            "d:/DOCS/",
+            r"\\?\D:\docs",
+        ] {
+            let page1 = searcher.search_paged_with_prefix(
+                "tokenmarker",
+                2,
+                0,
+                None,
+                SortMode::SizeDesc,
+                Some(variant),
+            )?;
+            assert_eq!(
+                page1.total, 3,
+                "前缀 {variant:?} 应严格匹配 D:\\docs 下的 3 个文件，排除兄弟目录"
+            );
+            assert_eq!(page1.hits.len(), 2);
+            assert_eq!(page1.hits[0].path, r"D:\docs\a.md");
+            assert_eq!(page1.hits[1].path, r"\\?\D:\docs\sub\b.md");
+
+            let page2 = searcher.search_paged_with_prefix(
+                "tokenmarker",
+                2,
+                2,
+                None,
+                SortMode::SizeDesc,
+                Some(variant),
+            )?;
+            assert_eq!(page2.total, 3);
+            assert_eq!(page2.hits.len(), 1);
+            assert_eq!(page2.hits[0].path, r"d:\DOCS\deep\c.md");
+        }
+
+        // UNC 与 \\?\UNC\ 归一及兄弟目录隔离。
+        let unc_page = searcher.search_paged_with_prefix(
+            "tokenmarker",
+            10,
+            0,
+            None,
+            SortMode::SizeDesc,
+            Some(r"\\server\share\docs"),
+        )?;
+        assert_eq!(unc_page.total, 2);
+        assert_eq!(unc_page.hits[0].path, r"\\server\share\docs\u1.md");
+        assert_eq!(
+            unc_page.hits[1].path,
+            r"\\?\UNC\SERVER\Share\docs\sub\u2.md"
+        );
+
+        // 真实临时目录索引：验证 docs vs docs中文 & docs_archive 在磁盘重建路径下同样严格隔离。
+        let disk_index = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-pfx-").tempdir()?;
+        let docs_dir = root.path().join("docs");
+        let docs_sub = docs_dir.join("sub");
+        let docs_cn = root.path().join("docs中文");
+        let docs_arch = root.path().join("docs_archive");
+        for dir in [&docs_sub, &docs_cn, &docs_arch] {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(docs_dir.join("one.md"), "shared_keyword")?;
+        std::fs::write(docs_sub.join("two.md"), "shared_keyword")?;
+        std::fs::write(docs_cn.join("three.md"), "shared_keyword")?;
+        std::fs::write(docs_arch.join("four.md"), "shared_keyword")?;
+
+        crate::rebuild_index(disk_index.path(), root.path())?;
+        let disk_searcher = Searcher::open(disk_index.path())?;
+        let docs_prefix_forward = docs_dir.to_string_lossy().replace('\\', "/");
+        let p1 = disk_searcher.search_paged_with_prefix(
+            "shared_keyword",
+            1,
+            0,
+            None,
+            SortMode::Relevance,
+            Some(&docs_prefix_forward),
+        )?;
+        let p2 = disk_searcher.search_paged_with_prefix(
+            "shared_keyword",
+            1,
+            1,
+            None,
+            SortMode::Relevance,
+            Some(&docs_prefix_forward),
+        )?;
+        assert_eq!(p1.total, 2);
+        assert_eq!(p2.total, 2);
+        assert_eq!(p1.hits.len(), 1);
+        assert_eq!(p2.hits.len(), 1);
+        assert_ne!(p1.hits[0].path, p2.hits[0].path);
+        for hit in p1.hits.iter().chain(p2.hits.iter()) {
+            assert!(
+                !hit.path.contains("docs中文") && !hit.path.contains("docs_archive"),
+                "不应泄漏兄弟目录结果: {}",
+                hit.path
+            );
+        }
+
+        // `\\?\` 后紧跟多字节汉字时不发生 UTF-8 切串越界。
+        let cjk_verbatim = searcher.search_paged_with_prefix(
+            "tokenmarker",
+            10,
+            0,
+            None,
+            SortMode::Relevance,
+            Some(r"\\?\中文目录"),
+        )?;
+        assert_eq!(cjk_verbatim.total, 0);
+
         Ok(())
     }
 }
