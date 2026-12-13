@@ -1,0 +1,335 @@
+//! 多路同义词并行检索与倒数排名融合（Reciprocal Rank Fusion, RRF）。
+//!
+//! 本地 BM25 词法索引不依赖 1 GB 级本地向量模型，而是让上层 AI Agent 在单次调用里并发扇出
+//! `2..=10` 组中英双语、领域同义词、缩写或拼音首字母子查询（如
+//! `["报销 差旅", "reimbursement", "住宿标准", "bxgf"]`），在毫秒级内用 RRF 公式
+//! `score(d) = Σ 1 / (k + rank_i(d))` 融合多路候选集，既显著提升跨表述召回率，
+//! 又把同时命中多路同义词的高置信文档自然推到榜首。
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use anyhow::{Result, bail};
+
+use crate::Searcher;
+use crate::searcher::SortMode;
+
+/// 标准倒数排名融合（Reciprocal Rank Fusion）平滑常数 `k = 60.0`（Cormack et al., SIGIR 2009）。
+pub const RRF_K: f32 = 60.0;
+
+/// 单次 RRF 融合允许的最大子查询路数。
+pub const MAX_MULTI_SEARCH_QUERIES: usize = 10;
+
+/// 单路子查询的精确命中统计。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryHitStat {
+    /// 经首尾空白裁剪、去重后的子查询串。
+    pub query: String,
+    /// 该路子查询在索引中的精确匹配文档总数（不受候选池深度截断）。
+    pub total_hits: usize,
+}
+
+/// 多路 RRF 融合后的单条命中文档。
+#[derive(Debug, Clone)]
+pub struct MultiSearchHit {
+    /// 命中文件的完整路径。
+    pub path: String,
+    /// 文件扩展名（不含点，小写），无扩展名时为空串。
+    pub ext: String,
+    /// 多路倒数排名累加得分 `Σ 1.0 / (RRF_K + rank)`（`rank` 从 1 起计）。
+    pub rrf_score: f32,
+    /// 该文档在所有命中的子查询中取得的最高单路 BM25 分数。
+    pub best_bm25_score: f32,
+    /// 命中该文档的子查询列表（保持输入顺序，去重无重复）。
+    pub matched_queries: Vec<String>,
+    /// 来自该文档单路排名最靠前（名次相同时取 BM25 分数更高者）那一路的命中上下文摘要。
+    pub snippet: String,
+    /// `snippet` 内命中词的 UTF-8 字节高亮区间（有序且互不重叠）。
+    pub highlighted: Vec<Range<usize>>,
+}
+
+/// 多路同义词 RRF 融合检索结果。
+#[derive(Debug, Clone)]
+pub struct MultiSearchResult {
+    /// 按 `rrf_score` 降序排列并按 `limit` 截断后的融合命中列表。
+    pub hits: Vec<MultiSearchHit>,
+    /// 各有效子查询各自的全库精确命中总数（按输入去重顺序排列）。
+    pub per_query_totals: Vec<QueryHitStat>,
+    /// 所有子查询候选池去重合并后的唯一候选文档总数（按 `limit` 截断前）。
+    pub unique_candidates: usize,
+}
+
+struct CandidateAcc {
+    ext: String,
+    rrf_score: f32,
+    best_bm25_score: f32,
+    best_rank: usize,
+    best_rank_score: f32,
+    matched_queries: Vec<String>,
+    snippet: String,
+    highlighted: Vec<Range<usize>>,
+}
+
+impl Searcher {
+    /// 对 `1..=10` 路同义词/多表述子查询执行检索并用倒数排名融合（RRF）合并排序。
+    ///
+    /// - 先对输入子查询裁剪首尾空白、剔除空串并在保持原顺序的前提下精确去重；
+    ///   若输入超过 [`MAX_MULTI_SEARCH_QUERIES`]（10 路）或清洗后无有效查询词则返回错误。
+    /// - 每路子查询取 `limit.saturating_mul(3).clamp(30, 120)` 条相关性候选参与融合，
+    ///   第 `idx` 条（0-based，`rank = idx + 1`）累加 `1.0 / (RRF_K + rank as f32)`。
+    /// - 代表摘要（`snippet` / `highlighted`）取自将该文档排在最靠前名次的那路子查询
+    ///   （名次相同时取单路 BM25 分数更高者）。
+    /// - 融合结果按 `rrf_score` 降序排列；若分数相同，依次按 `matched_queries.len()` 降序、
+    ///   `best_bm25_score` 降序、`path` 字典序升序稳定决胜，最后截断至 `limit` 条。
+    pub fn multi_search_rrf(
+        &self,
+        queries: &[String],
+        limit: usize,
+        ext_group: Option<&[&str]>,
+        path_prefix: Option<&str>,
+    ) -> Result<MultiSearchResult> {
+        if queries.len() > MAX_MULTI_SEARCH_QUERIES {
+            bail!(
+                "multi_search 最多支持 {} 路子查询，当前传入 {} 路",
+                MAX_MULTI_SEARCH_QUERIES,
+                queries.len()
+            );
+        }
+
+        let mut seen = HashSet::with_capacity(queries.len());
+        let mut deduped: Vec<String> = Vec::with_capacity(queries.len());
+        for raw in queries {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(trimmed.to_owned()) {
+                deduped.push(trimmed.to_owned());
+            }
+        }
+
+        if deduped.is_empty() {
+            bail!("multi_search 至少需要 1 个非空查询词");
+        }
+
+        let per_query_depth = limit.saturating_mul(3).clamp(30, 120);
+        let mut per_query_totals = Vec::with_capacity(deduped.len());
+        let mut fused: HashMap<String, CandidateAcc> = HashMap::new();
+
+        for q in &deduped {
+            let page = self.search_paged_with_prefix(
+                q,
+                per_query_depth,
+                0,
+                ext_group,
+                SortMode::Relevance,
+                path_prefix,
+            )?;
+            per_query_totals.push(QueryHitStat {
+                query: q.clone(),
+                total_hits: page.total,
+            });
+
+            for (idx, hit) in page.hits.into_iter().enumerate() {
+                let rank = idx + 1;
+                let contrib = 1.0 / (RRF_K + rank as f32);
+
+                match fused.get_mut(&hit.path) {
+                    Some(acc) => {
+                        acc.rrf_score += contrib;
+                        if hit.score > acc.best_bm25_score {
+                            acc.best_bm25_score = hit.score;
+                        }
+                        if !acc.matched_queries.iter().any(|existing| existing == q) {
+                            acc.matched_queries.push(q.clone());
+                        }
+                        if rank < acc.best_rank
+                            || (rank == acc.best_rank && hit.score > acc.best_rank_score)
+                        {
+                            acc.best_rank = rank;
+                            acc.best_rank_score = hit.score;
+                            acc.ext = hit.ext;
+                            acc.snippet = hit.snippet;
+                            acc.highlighted = hit.highlighted;
+                        }
+                    }
+                    None => {
+                        let path = hit.path;
+                        fused.insert(
+                            path,
+                            CandidateAcc {
+                                ext: hit.ext,
+                                rrf_score: contrib,
+                                best_bm25_score: hit.score,
+                                best_rank: rank,
+                                best_rank_score: hit.score,
+                                matched_queries: vec![q.clone()],
+                                snippet: hit.snippet,
+                                highlighted: hit.highlighted,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let unique_candidates = fused.len();
+        let mut hits: Vec<MultiSearchHit> = fused
+            .into_iter()
+            .map(|(path, acc)| MultiSearchHit {
+                path,
+                ext: acc.ext,
+                rrf_score: acc.rrf_score,
+                best_bm25_score: acc.best_bm25_score,
+                matched_queries: acc.matched_queries,
+                snippet: acc.snippet,
+                highlighted: acc.highlighted,
+            })
+            .collect();
+
+        hits.sort_by(|a, b| {
+            b.rrf_score
+                .total_cmp(&a.rrf_score)
+                .then_with(|| b.matched_queries.len().cmp(&a.matched_queries.len()))
+                .then_with(|| b.best_bm25_score.total_cmp(&a.best_bm25_score))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        hits.truncate(limit);
+
+        Ok(MultiSearchResult {
+            hits,
+            per_query_totals,
+            unique_candidates,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_search_rrf_boosts_consensus_doc_above_single_query_winner() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-rrf-").tempdir()?;
+
+        // single_cn.md 高频重复中文词，在单路 "报销" 查询中 BM25 排第 1，但不含英文或住宿标准。
+        std::fs::write(
+            target_dir.path().join("single_cn.md"),
+            "报销 报销 报销 报销 流程草稿备忘。",
+        )?;
+        // single_en.md 高频重复英文词，在单路 "reimbursement" 查询中 BM25 排第 1，但不含中文。
+        std::fs::write(
+            target_dir.path().join("single_en.md"),
+            "reimbursement reimbursement reimbursement memo draft.",
+        )?;
+        // consensus_policy.md 同时覆盖中英双语同义词与具体条款，单路各排第 2，但两路同时命中，
+        // RRF 分数 2 * 1/(60+2) = 0.03226 > 单路第 1 的 1/(60+1) = 0.01639！
+        std::fs::write(
+            target_dir.path().join("consensus_policy.md"),
+            "2026 差旅报销与住宿标准总则（Travel Reimbursement Policy）：一线城市上限 650 元/晚。",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        let res = searcher.multi_search_rrf(
+            &[
+                "  报销 ".to_string(),
+                "reimbursement".to_string(),
+                "报销".to_string(), // 重复项应被自动去重，不重复计分
+                "   ".to_string(),  // 纯空白应被忽略
+            ],
+            10,
+            None,
+            None,
+        )?;
+
+        assert_eq!(
+            res.per_query_totals,
+            vec![
+                QueryHitStat {
+                    query: "报销".to_string(),
+                    total_hits: 2,
+                },
+                QueryHitStat {
+                    query: "reimbursement".to_string(),
+                    total_hits: 2,
+                },
+            ]
+        );
+        assert_eq!(res.unique_candidates, 3);
+        assert_eq!(res.hits.len(), 3);
+
+        let top = &res.hits[0];
+        assert!(
+            top.path.ends_with("consensus_policy.md"),
+            "同时命中双语子查询的文档应当通过 RRF 跃居第 1，实际榜首: {}",
+            top.path
+        );
+        assert_eq!(
+            top.matched_queries,
+            vec!["报销".to_string(), "reimbursement".to_string()]
+        );
+        assert!(
+            top.rrf_score > res.hits[1].rrf_score,
+            "2 路第 2 名的 RRF 分数 ({}) 应高于单路第 1 名 ({})",
+            top.rrf_score,
+            res.hits[1].rrf_score
+        );
+        assert!(!top.highlighted.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_search_rrf_respects_ext_path_prefix_and_validates_query_bounds() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-rrf-scope-")
+            .tempdir()?;
+        let finance = root.path().join("finance");
+        let finance_old = root.path().join("finance_archive");
+        std::fs::create_dir_all(&finance)?;
+        std::fs::create_dir_all(&finance_old)?;
+
+        std::fs::write(finance.join("guide.md"), "差旅报销 reimbursement 标准")?;
+        std::fs::write(finance.join("notes.txt"), "差旅报销 txt 备忘")?;
+        std::fs::write(
+            finance_old.join("legacy.md"),
+            "差旅报销 reimbursement 旧版归档",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 空列表或全空白应报错
+        assert!(searcher.multi_search_rrf(&[], 10, None, None).is_err());
+        assert!(
+            searcher
+                .multi_search_rrf(&["  ".to_string(), "".to_string()], 10, None, None)
+                .is_err()
+        );
+
+        // 超过 10 路查询应报错
+        let too_many: Vec<String> = (0..11).map(|i| format!("term_{i}")).collect();
+        assert!(
+            searcher
+                .multi_search_rrf(&too_many, 10, None, None)
+                .is_err()
+        );
+
+        // ext_group + path_prefix（同时验证不泄漏 finance_archive 兄弟目录）
+        let prefix = finance.to_string_lossy();
+        let scoped = searcher.multi_search_rrf(
+            &["报销".to_string(), "reimbursement".to_string()],
+            5,
+            Some(&["md"]),
+            Some(&prefix),
+        )?;
+        assert_eq!(scoped.unique_candidates, 1);
+        assert_eq!(scoped.hits.len(), 1);
+        assert!(scoped.hits[0].path.ends_with("guide.md"));
+        assert_eq!(scoped.hits[0].ext, "md");
+        Ok(())
+    }
+}

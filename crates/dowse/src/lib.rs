@@ -83,6 +83,7 @@ mod indexer;
 mod meta;
 #[cfg(windows)]
 mod mft;
+mod multi_search;
 mod ocr;
 mod ocr_queue;
 mod ocr_worker;
@@ -94,6 +95,7 @@ mod rules;
 mod searcher;
 mod status;
 mod storage;
+mod timeline;
 mod tokenizer;
 mod updater;
 #[cfg(windows)]
@@ -111,6 +113,9 @@ pub use indexer::{
 };
 pub use meta::{
     IndexMetaState, cleanup_stale_generations, inspect_index_meta, registered_roots, same_root_path,
+};
+pub use multi_search::{
+    MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, MultiSearchResult, QueryHitStat, RRF_K,
 };
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
@@ -132,6 +137,7 @@ pub use storage::{
     is_storage_location_available, measure_storage_usage, migrate_storage_files,
     read_configured_storage_dir, resolve_index_dir,
 };
+pub use timeline::{RecentFileHit, RecentFilesOptions, RecentFilesPage};
 pub use updater::{BatchOutcome, IndexUpdater};
 pub use volume::ntfs_fast_path_available;
 pub use watch::{

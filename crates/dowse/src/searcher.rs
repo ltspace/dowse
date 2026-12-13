@@ -233,26 +233,31 @@ pub struct PreviewHit {
     pub ext: String,
 }
 
-/// 预览面板里的单个命中上下文窗口（支持同文件内多处命中跳转与行号/页码定位）。
+/// 预览面板里的单个命中上下文窗口（支持同文件内多处命中跳转与行号/页码/字符偏移定位）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewWindow {
     /// 当前窗口的文本切片（已剔除 `\x0C` 分页控制符）。
     pub snippet: String,
     /// `snippet` 内命中词的 UTF-8 字节高亮区间（已对齐并去重归一化）。
     pub highlighted: Vec<Range<usize>>,
+    /// 当前窗口起点在已索引 `content` 原文中的 0-based Unicode 字符偏移，
+    /// 可直接传给 [`Searcher::read_indexed_content_chunk`] 的 `offset_chars` 直达该段上下文。
+    pub char_offset: usize,
     /// 文本/代码文件的 1-based 命中起始行号（按原文首个高亮位置前 `\n` 计数）。
     pub line: Option<usize>,
     /// 分页文档（如带 `\x0C` 分页符的 PDF）的 1-based 命中页码。
     pub page: Option<usize>,
 }
 
-/// 按路径提取的多窗口预览详情（含同文件内多处命中窗口、全文总命中数与文档元数据）。
+/// 按路径提取的多窗口预览详情（含同文件内多处命中窗口、全文总命中数、总字符数与文档元数据）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewDetail {
     /// 按原文顺序排列的不重叠上下文窗口列表（至多 `max_windows` 个）。
     pub windows: Vec<PreviewWindow>,
     /// 全文命中词区间总数（归一化后）；仅文件名匹配或查询词为空时为 `0`。
     pub match_count: usize,
+    /// 已索引 `content` 原文的 Unicode 总字符数（与 [`Searcher::read_indexed_content_chunk`] 计数口径一致）。
+    pub total_chars: usize,
     /// 原文件体积（字节），来自建索引时存的 `size` 字段。
     pub size: u64,
     /// 原文件 mtime（毫秒级 Unix 时间戳），来自建索引时存的 `mtime` 字段。
@@ -297,9 +302,9 @@ pub struct SearchPage {
 /// 之后别处提交的新写入；要读到最新一次 commit 的结果，调用方必须显式调用
 /// [`Searcher::reload`]。
 pub struct Searcher {
-    reader: IndexReader,
-    parser: QueryParser,
-    fields: Fields,
+    pub(crate) reader: IndexReader,
+    pub(crate) parser: QueryParser,
+    pub(crate) fields: Fields,
 }
 
 impl Searcher {
@@ -502,22 +507,9 @@ impl Searcher {
         let (retrieval_query, snippet_query) = self.build_queries(query_str)?;
         let mut musts: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
         if let Some(exts) = ext_group
-            && !exts.is_empty()
+            && let Some(ext_q) = self.build_ext_group_query(exts)
         {
-            let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
-                .iter()
-                .map(|ext| {
-                    let term = Term::from_field_text(self.fields.ext, &ext.to_ascii_lowercase());
-                    (
-                        Occur::Should,
-                        Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>,
-                    )
-                })
-                .collect();
-            musts.push((
-                Occur::Must,
-                Box::new(BooleanQuery::new(ext_should)) as Box<dyn Query>,
-            ));
+            musts.push((Occur::Must, ext_q));
         }
         if let Some(prefix) = path_prefix {
             musts.push((Occur::Must, self.build_path_prefix_query(prefix)?));
@@ -886,11 +878,29 @@ impl Searcher {
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
+    /// 构造扩展名分组过滤查询（`exts` 为空切片时返回 `None`）。
+    pub(crate) fn build_ext_group_query(&self, exts: &[&str]) -> Option<Box<dyn Query>> {
+        if exts.is_empty() {
+            return None;
+        }
+        let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
+            .iter()
+            .map(|ext| {
+                let term = Term::from_field_text(self.fields.ext, &ext.to_ascii_lowercase());
+                (
+                    Occur::Should,
+                    Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>,
+                )
+            })
+            .collect();
+        Some(Box::new(BooleanQuery::new(ext_should)))
+    }
+
     /// 构造精确目录边界的 `path` 字段过滤查询（0 权重过滤，不干扰 BM25 打分）。
     ///
     /// 同时兼容字面归一形态与磁盘 canonicalize（展开 Windows 8.3 短名）后的形态，确保
     /// 无论索引存的是原始路径还是 `\\?\` 扩展长路径，都能严格按目录分隔符边界命中。
-    fn build_path_prefix_query(&self, raw_prefix: &str) -> Result<Box<dyn Query>> {
+    pub(crate) fn build_path_prefix_query(&self, raw_prefix: &str) -> Result<Box<dyn Query>> {
         let trimmed = raw_prefix.trim();
         if trimmed.is_empty() {
             bail!("path_prefix 不能为空");
@@ -1172,6 +1182,7 @@ impl Searcher {
         let (size, mtime, ext) = self.doc_meta(&doc);
 
         let window_cap = max_windows.max(1);
+        let total_chars = content.chars().count();
         let ext_lower = ext.to_ascii_lowercase();
         let is_paged_pdf = ext_lower == "pdf" && content.contains('\x0C');
         let all_matches = collect_content_match_ranges(content, query_str)?;
@@ -1185,10 +1196,12 @@ impl Searcher {
                 windows: vec![PreviewWindow {
                     snippet,
                     highlighted: Vec::new(),
+                    char_offset: 0,
                     line,
                     page,
                 }],
                 match_count: 0,
+                total_chars,
                 size,
                 mtime,
                 ext,
@@ -1198,13 +1211,31 @@ impl Searcher {
         let mut windows = Vec::with_capacity(all_matches.len().min(window_cap));
         let mut idx = 0usize;
         let mut prev_win_end = 0usize;
+        let mut char_cursor_byte = 0usize;
+        let mut char_cursor_count = 0usize;
 
         while idx < all_matches.len() && windows.len() < window_cap {
             let first = &all_matches[idx];
             let raw_start = step_back_chars(content, first.start, PREVIEW_WINDOW_LEAD_CHARS)
                 .max(prev_win_end)
                 .min(first.start);
-            let win_start = snap_window_start_to_line(content, raw_start, first.start);
+            let win_start = if is_paged_pdf
+                && let Some(rel_ff) = content[raw_start..first.start].rfind('\x0C')
+            {
+                let mut page_start = raw_start + rel_ff + 1;
+                while page_start < first.start
+                    && matches!(content.as_bytes()[page_start], b'\n' | b'\r')
+                {
+                    page_start += 1;
+                }
+                page_start
+            } else {
+                snap_window_start_to_line(content, raw_start, first.start)
+            };
+            char_cursor_count += content[char_cursor_byte..win_start].chars().count();
+            char_cursor_byte = win_start;
+            let char_offset = char_cursor_count;
+
             let mut win_end =
                 step_forward_chars(content, win_start, PREVIEW_WINDOW_CHARS).max(first.end);
 
@@ -1240,6 +1271,7 @@ impl Searcher {
             windows.push(PreviewWindow {
                 snippet,
                 highlighted,
+                char_offset,
                 line,
                 page,
             });
@@ -1251,6 +1283,7 @@ impl Searcher {
         Ok(Some(PreviewDetail {
             windows,
             match_count,
+            total_chars,
             size,
             mtime,
             ext,
@@ -3566,6 +3599,127 @@ mod tests {
                 .preview_windows(r"D:\repo\src\nonexistent.rs", "rate", 24)?
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_windows_char_offset_round_trips_with_read_indexed_content_chunk() -> Result<()> {
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        register_tokenizers(&index);
+        let mut writer = index.writer(30_000_000)?;
+
+        // 1) 多段中英混排长源码：验证 total_chars 与各窗口 char_offset -> read_indexed_content_chunk 零误差对齐
+        let mut code_lines = vec![
+            "// 头部注释：初始化配置模块".to_string(),
+            "pub fn stage_one() { let marker = \"北极星锚点\"; }".to_string(),
+        ];
+        while code_lines.len() < 45 {
+            code_lines.push(format!(
+                "// line {:03}: 中英混排填充段落 padding_segment_data 指标监控流水",
+                code_lines.len() + 1
+            ));
+        }
+        code_lines.push("pub fn stage_two() { println!(\"第二段 北极星锚点 触发\"); }".to_string());
+        while code_lines.len() < 90 {
+            code_lines.push(format!(
+                "// line {:03}: 尾部填充段落 trailing_buffer_check 状态巡检记录",
+                code_lines.len() + 1
+            ));
+        }
+        code_lines
+            .push("pub fn stage_three() { println!(\"第三段 北极星锚点 收尾\"); }".to_string());
+        let code_body = code_lines.join("\n");
+
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\src\stages.rs",
+            fields.name => "stages.rs",
+            fields.ext => "rs",
+            fields.content => code_body.as_str(),
+            fields.mtime => 1_700_000_000_000i64,
+            fields.size => code_body.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\src\stages.rs",
+            fields.name_chars => "",
+            fields.content_chars => code_body.as_str(),
+            fields.name_prefixes => "stages rs",
+            fields.content_prefixes => code_body.as_str(),
+        ))?;
+
+        // 2) 带 \x0C 分页符的多页 PDF：验证跨页窗口 char_offset 直达目标页正文开头，无前页残留或前导 \x0C
+        let pdf_body = concat!(
+            "封面与目录：2026 年度系统稳定性白皮书，含北极星锚点总览。\x0C",
+            "第二页空白填充：本页仅展示拓扑示意图，不含检索词。\x0C",
+            "第三页核心方案：多路 RRF 检索与北极星锚点分块直跳协议详解。\x0C",
+            "第四页压测数据：北极星锚点 P99 延迟低于 5ms。"
+        );
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\docs\whitepaper.pdf",
+            fields.name => "whitepaper.pdf",
+            fields.ext => "pdf",
+            fields.content => pdf_body,
+            fields.mtime => 1_700_000_000_000i64,
+            fields.size => pdf_body.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\docs\whitepaper.pdf",
+            fields.name_chars => "",
+            fields.content_chars => pdf_body,
+            fields.name_prefixes => "whitepaper pdf",
+            fields.content_prefixes => "",
+        ))?;
+        writer.commit()?;
+
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+        };
+
+        let code_detail = searcher
+            .preview_windows(r"D:\repo\src\stages.rs", "北极星锚点", 8)?
+            .expect("code preview detail");
+        assert_eq!(code_detail.total_chars, code_body.chars().count());
+        assert_eq!(code_detail.windows.len(), 3);
+        assert_eq!(code_detail.windows[0].char_offset, 0);
+        assert!(code_detail.windows[1].char_offset > 0);
+        assert!(code_detail.windows[2].char_offset > code_detail.windows[1].char_offset);
+        for (idx, win) in code_detail.windows.iter().enumerate() {
+            let win_chars = win.snippet.chars().count();
+            let chunk = searcher
+                .read_indexed_content_chunk(r"D:\repo\src\stages.rs", win.char_offset, win_chars)?
+                .expect("chunk at char_offset");
+            assert_eq!(
+                chunk.content, win.snippet,
+                "源码窗口 #{idx} 的 char_offset 传给 read_indexed_content_chunk 应逐字符吻合"
+            );
+        }
+
+        let pdf_detail = searcher
+            .preview_windows(r"D:\repo\docs\whitepaper.pdf", "北极星锚点", 8)?
+            .expect("pdf preview detail");
+        assert_eq!(pdf_detail.total_chars, pdf_body.chars().count());
+        assert_eq!(pdf_detail.windows.len(), 3);
+        assert_eq!(pdf_detail.windows[0].page, Some(1));
+        assert_eq!(pdf_detail.windows[1].page, Some(3));
+        assert_eq!(pdf_detail.windows[2].page, Some(4));
+        for (idx, win) in pdf_detail.windows.iter().enumerate() {
+            let win_chars = win.snippet.chars().count();
+            let chunk = searcher
+                .read_indexed_content_chunk(
+                    r"D:\repo\docs\whitepaper.pdf",
+                    win.char_offset,
+                    win_chars,
+                )?
+                .expect("pdf chunk at char_offset");
+            assert_eq!(
+                chunk.content, win.snippet,
+                "PDF 窗口 #{idx} (page {:?}) 的 char_offset 应直达该页正文起点",
+                win.page
+            );
+        }
+
         Ok(())
     }
 }

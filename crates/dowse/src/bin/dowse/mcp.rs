@@ -7,16 +7,24 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dowse::{
-    IndexStatus, PreviewHit, SearchHit, Searcher, SortMode, index_status as core_index_status,
+    IndexStatus, MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, PreviewDetail, QueryHitStat,
+    RecentFileHit, RecentFilesOptions, SearchHit, Searcher, SortMode,
+    index_status as core_index_status,
 };
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::tool::{IntoCallToolResult, schema_for_output};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
-    CallToolResponse, CallToolResult, Implementation, InitializeResult, ServerCapabilities,
+    CallToolResponse, CallToolResult, GetPromptResult, Implementation, InitializeResult,
+    PromptMessage, Role, ServerCapabilities,
 };
-use rmcp::{ErrorData as McpError, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{
+    ErrorData as McpError, ServerHandler, prompt, prompt_handler, prompt_router, tool,
+    tool_handler, tool_router,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,13 +35,29 @@ const HL_CLOSE: &str = "»";
 
 /// search 工具的默认返回条数。
 const DEFAULT_SEARCH_LIMIT: usize = 10;
+/// multi_search 与 recent_files 工具的默认返回条数。
+const DEFAULT_MULTI_SEARCH_LIMIT: usize = 15;
+const DEFAULT_RECENT_LIMIT: usize = 15;
 
 /// 避免失控的 agent 一次把整个索引搬进上下文。
 const MAX_SEARCH_LIMIT: usize = 100;
 const MAX_SEARCH_OFFSET: usize = 10_000;
 
+/// 多窗口 preview 默认与上限窗口数。
+const DEFAULT_PREVIEW_WINDOWS: usize = 8;
+const MAX_PREVIEW_WINDOWS: usize = 24;
+
+/// recent_files 默认附带的开头摘录字符数。
+const DEFAULT_RECENT_EXCERPT_CHARS: usize = 360;
+
 const DEFAULT_READ_CHARS: usize = 4_000;
 const MAX_READ_CHARS: usize = 8_000;
+
+const MS_PER_SEC: i64 = 1_000;
+const MS_PER_MIN: i64 = 60 * MS_PER_SEC;
+const MS_PER_HOUR: i64 = 60 * MS_PER_MIN;
+const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
+const MS_PER_WEEK: i64 = 7 * MS_PER_DAY;
 
 // ---------- 工具参数 ----------
 
@@ -68,22 +92,93 @@ pub struct SearchParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct MultiSearchParams {
+    /// 1..=10 组并行的同义词、中英双语等价词、领域术语或拼音首字母子查询，例如
+    /// `["报销 差旅", "reimbursement", "住宿标准", "bxgf"]`。每路独立检索后按倒数排名融合（RRF）
+    /// 汇总排序，同时命中多路表述的高置信文档会自动排到最前。
+    #[schemars(length(min = 1, max = MAX_MULTI_SEARCH_QUERIES))]
+    pub queries: Vec<String>,
+    /// 融合后最多返回几条结果，默认 15，范围 1..=100
+    #[schemars(range(min = 1, max = MAX_SEARCH_LIMIT))]
+    pub limit: Option<usize>,
+    /// 只保留这些扩展名的结果（不含点，逗号分隔，如 `"md,pdf,docx"`）；不需要过滤请省略
+    pub ext: Option<String>,
+    /// 将所有子查询严格限定在该目录（含子目录）内部，如 `"D:/projects/api"`；不需要限定请省略
+    pub path_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecentFilesParams {
+    /// 修改时间起点（含边界）：支持相对当前时间的时长（如 `"15m"`、`"30m"`、`"2h"`、`"24h"`、
+    /// `"7d"`、`"30d"`、`"2w"`，大小写不敏感，单位 `s/m/h/d/w`）、日历日期（`"YYYY-MM-DD"` 或
+    /// `"YYYY-MM"`，按 UTC 当天/当月 00:00 起）、RFC3339 时间戳（如 `"2026-03-15T10:00:00Z"` 或
+    /// `"+08:00"`）或 Unix 毫秒整数字符串。省略表示不限下界。
+    pub since: Option<String>,
+    /// 修改时间终点（含边界）：格式同 `since`；若传 `"YYYY-MM-DD"` 或 `"YYYY-MM"` 则包含该日/该月完整结束时刻。
+    pub until: Option<String>,
+    /// 只保留这些扩展名（不含点，逗号分隔，如 `"png,jpg,webp"` 或 `"md,pdf,docx,xlsx"`）；不需要过滤请省略
+    pub ext: Option<String>,
+    /// 按索引记录种类过滤：`"image"` 仅看截图与图片（含离线 OCR 文字摘录），`"text"` 仅看文档/代码/PDF/Office，
+    /// 省略或传 `"all"` 表示全部
+    pub kind: Option<String>,
+    /// 将结果严格限定在该目录（含子目录）内部，如 `"C:/Users/me/Pictures/Screenshots"`；不需要限定请省略
+    pub path_prefix: Option<String>,
+    /// 单页最多返回几条，默认 15，范围 1..=100
+    #[schemars(range(min = 1, max = MAX_SEARCH_LIMIT))]
+    pub limit: Option<usize>,
+    /// 跳过前多少条记录再取（配合 `total_hits` 翻页），默认 0，上限 10000
+    #[schemars(range(max = MAX_SEARCH_OFFSET))]
+    pub offset: Option<usize>,
+    /// 是否附带已索引正文或截图离线 OCR 文字的开头摘录（360 字），默认 `true`
+    pub include_excerpt: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PreviewParams {
-    /// 目标文件的完整路径，取自 search 结果里的 path 字段
+    /// 目标文件的完整路径，取自 search / multi_search / recent_files 结果里的 path 字段
     pub path: String,
     /// 定位高亮用的查询词，通常和 search 时用的一致
     pub query: String,
+    /// 最多返回几个不重叠的命中上下文窗口（同文件多处命中自动按约 1200 字聚类），默认 8，范围 1..=24
+    #[schemars(range(min = 1, max = MAX_PREVIEW_WINDOWS))]
+    pub max_windows: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadFileChunkParams {
-    /// 目标文件的完整路径，必须来自 search 结果
+    /// 目标文件的完整路径，必须来自 search / multi_search / recent_files 结果
     pub path: String,
-    /// 从第几个 Unicode 字符开始，默认 0
+    /// 从第几个 Unicode 字符开始，默认 0；可直接传入 `preview` 命中窗口里的 `char_offset` 直达目标段落/页码
     pub offset_chars: Option<usize>,
     /// 本次最多返回多少个 Unicode 字符，默认 4000，上限 8000
     #[schemars(range(min = 1, max = MAX_READ_CHARS))]
     pub max_chars: Option<usize>,
+}
+
+// ---------- 内置 Prompt 参数 ----------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectLatestScreenshotArgs {
+    /// 回溯多长时间内的最新截图，默认 `"1h"`（支持 `"15m"`、`"2h"`、`"24h"`、`"7d"` 等）
+    pub since: Option<String>,
+    /// 可选：仅在指定截图/项目目录下查找
+    pub path_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WeeklyWorkDigestArgs {
+    /// 回溯时间窗口，默认 `"7d"`（支持 `"24h"`、`"7d"`、`"2w"`、`"30d"` 或 `"YYYY-MM-DD"`）
+    pub since: Option<String>,
+    /// 可选：仅汇总指定工作区或文档目录下的文件变更
+    pub path_prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeepDocResearchArgs {
+    /// 需要深入检索与交叉核实的主题、问题或技术方案名称
+    pub topic: String,
+    /// 可选：将检索限定在指定目录（含子目录）内
+    pub path_prefix: Option<String>,
 }
 
 // ---------- 工具返回 ----------
@@ -92,7 +187,7 @@ pub struct ReadFileChunkParams {
 // 回一个具体类型来断言），运行时只往外序列化，不会反过来解。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SearchHitOut {
-    /// 命中文件的完整路径，可直接喂给文件读取/资源管理器工具
+    /// 命中文件的完整路径，可直接喂给 preview / read_file_chunk 工具
     pub path: String,
     /// BM25 相关度分数：只有 sort=relevance（默认）时才有意义并返回；按 mtime/size
     /// 排序时分数固定为 0、没有意义，这个字段整个省略（不是返回 0）
@@ -115,8 +210,83 @@ pub struct SearchOutput {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QueryHitStatOut {
+    /// 去重清洗后的子查询串
+    pub query: String,
+    /// 该路子查询在索引里的精确命中文档总数
+    pub total_hits: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MultiSearchHitOut {
+    /// 命中文件的完整路径，可直接传给 `preview` 或 `read_file_chunk`
+    pub path: String,
+    /// 多路倒数排名融合得分 `Σ 1 / (60 + rank)`；命中路数越多、各路名次越靠前则分数越高
+    pub rrf_score: f32,
+    /// 实际命中该文档的子查询列表（按输入顺序）
+    pub matched_queries: Vec<String>,
+    /// 来自该文档排名最靠前子查询的命中上下文片段，命中词用 «» 包起来
+    pub snippet: String,
+    /// 文件扩展名（不含点，小写），无扩展名是空串
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MultiSearchOutput {
+    /// 按 RRF 融合分数降序排列的命中文档列表
+    pub hits: Vec<MultiSearchHitOut>,
+    /// 各子查询的独立命中总数统计，便于判断哪些同义词真正召回了结果
+    pub per_query_totals: Vec<QueryHitStatOut>,
+    /// 多路候选池合并去重后的唯一候选文档数（截断前）
+    pub unique_candidates: usize,
+    /// 索引里的文档总数
+    pub total_docs: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RecentFileHitOut {
+    /// 文件完整路径，可直接传给 `read_file_chunk` 或 `preview`
+    pub path: String,
+    /// 文件扩展名（不含点，小写），无扩展名是空串
+    pub ext: String,
+    /// 索引记录种类：`"image"`（截图/图片）或 `"text"`（文档/代码/PDF/Office）
+    pub kind: String,
+    /// 文件最后修改时间，Unix 毫秒时间戳
+    pub mtime_unix_ms: i64,
+    /// 文件体积（字节）
+    pub size: u64,
+    /// 已索引正文或图片离线 OCR 文本的开头摘录；未开启摘录或内容为空（如待 OCR 图片）时省略
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RecentFilesOutput {
+    /// 按修改时间从新到旧排序的文件列表
+    pub hits: Vec<RecentFileHitOut>,
+    /// 满足筛选条件的文件总数（不受 `limit`/`offset` 截断）
+    pub total_hits: usize,
+    /// 索引里的文档总数
+    pub total_docs: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewWindowOut {
+    /// 当前命中窗口的上下文片段（约 1200 字），命中词用 «» 包起来
+    pub snippet: String,
+    /// 当前窗口起点在已索引全文中的 0-based Unicode 字符偏移，可直接传给 `read_file_chunk` 的 `offset_chars` 参数直达该段上下文
+    pub char_offset: usize,
+    /// 文本/代码文件的 1-based 命中起始行号
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// 分页文档（如带分页符的 PDF）的 1-based 命中页码
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PreviewOutput {
-    /// 命中上下文片段（约 1500 字），命中词用 «» 包起来
+    /// 首个命中窗口的上下文片段（向后兼容顶层摘要），命中词用 «» 包起来
     pub snippet: String,
     /// 原文件体积（字节）
     pub size: u64,
@@ -124,6 +294,12 @@ pub struct PreviewOutput {
     pub mtime_unix_ms: i64,
     /// 文件扩展名（不含点，小写），无扩展名是空串
     pub kind: String,
+    /// 全文命中查询词区间总数（仅文件名匹配时为 0）
+    pub match_count: usize,
+    /// 已索引全文的 Unicode 总字符数
+    pub total_chars: usize,
+    /// 按原文顺序排列的不重叠命中上下文窗口列表（含 `char_offset`、`line`、`page` 定位锚点）
+    pub windows: Vec<PreviewWindowOut>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -183,6 +359,34 @@ fn to_search_hit_out(hit: SearchHit, include_score: bool) -> SearchHitOut {
     }
 }
 
+fn to_multi_search_hit_out(hit: MultiSearchHit) -> MultiSearchHitOut {
+    MultiSearchHitOut {
+        path: hit.path,
+        rrf_score: hit.rrf_score,
+        matched_queries: hit.matched_queries,
+        snippet: mark_highlights(&hit.snippet, &hit.highlighted),
+        kind: hit.ext,
+    }
+}
+
+fn to_query_hit_stat_out(stat: QueryHitStat) -> QueryHitStatOut {
+    QueryHitStatOut {
+        query: stat.query,
+        total_hits: stat.total_hits,
+    }
+}
+
+fn to_recent_file_hit_out(hit: RecentFileHit) -> RecentFileHitOut {
+    RecentFileHitOut {
+        path: hit.path,
+        ext: hit.ext,
+        kind: hit.kind,
+        mtime_unix_ms: hit.mtime,
+        size: hit.size,
+        excerpt: hit.excerpt,
+    }
+}
+
 /// 把 MCP 的 sort 参数映射到核心库的 [`SortMode`]。
 ///
 /// 对外只暴露 relevance/mtime/size 三档（比核心库的 mtime_desc/mtime_asc/size_desc
@@ -202,12 +406,341 @@ fn parse_sort(raw: Option<&str>) -> Result<SortMode, McpError> {
     }
 }
 
-fn to_preview_output(hit: PreviewHit) -> PreviewOutput {
+fn parse_ext_tokens(ext: Option<&str>) -> Result<Vec<String>, McpError> {
+    match ext {
+        Some(raw) => {
+            let tokens = crate::clean_ext_tokens(raw.split(','));
+            if tokens.is_empty() {
+                return Err(McpError::invalid_params(
+                    "ext 传了就至少要有一个有效扩展名（逗号分隔，如 \"md,pdf\"），不需要过滤就整个字段别传",
+                    None,
+                ));
+            }
+            Ok(tokens)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+fn parse_clean_path_prefix(path_prefix: Option<&str>) -> Result<Option<&str>, McpError> {
+    match path_prefix {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(McpError::invalid_params(
+                    "path_prefix 传了就必须是非空目录路径（如 \"D:/projects/api\"），不需要限定目录就整个字段别传",
+                    None,
+                ));
+            }
+            Ok(Some(trimmed))
+        }
+        None => Ok(None),
+    }
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+/// Howard Hinnant `days_from_civil`：公历 `(year, month, day)` -> UTC 00:00:00.000 的 Unix 毫秒时间戳。
+fn civil_date_to_utc_ms(year: i64, month: u32, day: u32) -> i64 {
+    let m = month as i64;
+    let d = day as i64;
+    let y = if m <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * MS_PER_DAY
+}
+
+fn parse_relative_duration_ms(s: &str) -> Option<Result<i64, String>> {
+    if s.len() < 2 {
+        return None;
+    }
+    let last = *s.as_bytes().last()?;
+    let unit_ms = match last.to_ascii_lowercase() {
+        b's' => MS_PER_SEC,
+        b'm' => MS_PER_MIN,
+        b'h' => MS_PER_HOUR,
+        b'd' => MS_PER_DAY,
+        b'w' => MS_PER_WEEK,
+        _ => return None,
+    };
+    let num_part = &s[..s.len() - 1];
+    if num_part.is_empty()
+        || !num_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
+    {
+        return None;
+    }
+    let value: f64 = match num_part.parse() {
+        Ok(v) => v,
+        Err(_) => return Some(Err(format!("相对时长 \"{s}\" 的数字部分无法解析"))),
+    };
+    if !value.is_finite() || value <= 0.0 {
+        return Some(Err(format!(
+            "相对时长 \"{s}\" 必须是正数（如 \"15m\"、\"2h\"、\"7d\"、\"2w\"）"
+        )));
+    }
+    let scaled = (value * unit_ms as f64).round();
+    if scaled <= 0.0 || scaled >= i64::MAX as f64 {
+        return Some(Err(format!("相对时长 \"{s}\" 超出合理时间范围")));
+    }
+    Some(Ok(scaled as i64))
+}
+
+fn parse_calendar_date_bounds_ms(s: &str) -> Option<Result<(i64, i64), String>> {
+    let parts: Vec<&str> = s.split('-').collect();
+    if !matches!(parts.len(), 2 | 3) || parts[0].len() != 4 {
+        return None;
+    }
+    if !parts
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let year: i64 = match parts[0].parse() {
+        Ok(v) => v,
+        Err(_) => return Some(Err(format!("日期 \"{s}\" 的年份无法解析"))),
+    };
+    let month: u32 = match parts[1].parse() {
+        Ok(v) => v,
+        Err(_) => return Some(Err(format!("日期 \"{s}\" 的月份无法解析"))),
+    };
+    if !(1..=12).contains(&month) {
+        return Some(Err(format!("日期 \"{s}\" 的月份必须在 1..=12 之间")));
+    }
+    let dim = days_in_month(year, month);
+    let (day, has_day) = if parts.len() == 3 {
+        let d: u32 = match parts[2].parse() {
+            Ok(v) => v,
+            Err(_) => return Some(Err(format!("日期 \"{s}\" 的日无法解析"))),
+        };
+        if !(1..=dim).contains(&d) {
+            return Some(Err(format!("日期 \"{s}\" 的日必须在 1..={dim} 之间")));
+        }
+        (d, true)
+    } else {
+        (1, false)
+    };
+
+    let start_ms = civil_date_to_utc_ms(year, month, day);
+    let next_ms = if has_day {
+        start_ms + MS_PER_DAY
+    } else {
+        let (ny, nm) = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+        civil_date_to_utc_ms(ny, nm, 1)
+    };
+    Some(Ok((start_ms, next_ms)))
+}
+
+fn parse_rfc3339_ms(s: &str) -> Option<Result<i64, String>> {
+    let sep_idx = s.find(['T', 't', ' '])?;
+    let date_part = &s[..sep_idx];
+    let rest = &s[sep_idx + 1..];
+    if date_part.split('-').count() != 3 {
+        return None;
+    }
+    let (day_start_ms, _) = match parse_calendar_date_bounds_ms(date_part)? {
+        Ok(bounds) => bounds,
+        Err(e) => return Some(Err(e)),
+    };
+
+    let (time_part, tz_offset_ms): (&str, i64) =
+        if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+            (t, 0)
+        } else if let Some(tz_pos) = rest.rfind(['+', '-']) {
+            let sign: i64 = if rest.as_bytes()[tz_pos] == b'+' {
+                1
+            } else {
+                -1
+            };
+            let tz_raw = &rest[tz_pos + 1..];
+            let (tz_h_str, tz_m_str) = if let Some((h, m)) = tz_raw.split_once(':') {
+                (h, m)
+            } else if tz_raw.len() == 4 {
+                (&tz_raw[..2], &tz_raw[2..])
+            } else {
+                return Some(Err(format!(
+                    "RFC3339 时间戳 \"{s}\" 的时区偏移格式无效（示例：Z 或 +08:00）"
+                )));
+            };
+            let Ok(tz_h) = tz_h_str.parse::<u32>() else {
+                return Some(Err(format!("RFC3339 时间戳 \"{s}\" 的时区小时无效")));
+            };
+            let Ok(tz_m) = tz_m_str.parse::<u32>() else {
+                return Some(Err(format!("RFC3339 时间戳 \"{s}\" 的时区分钟无效")));
+            };
+            if tz_h > 23 || tz_m > 59 {
+                return Some(Err(format!("RFC3339 时间戳 \"{s}\" 的时区偏移超出范围")));
+            }
+            (
+                &rest[..tz_pos],
+                sign * ((tz_h as i64) * MS_PER_HOUR + (tz_m as i64) * MS_PER_MIN),
+            )
+        } else {
+            return Some(Err(format!(
+                "RFC3339 时间戳 \"{s}\" 缺少时区后缀（如 Z 或 +08:00）"
+            )));
+        };
+
+    let (hms_part, frac_ms) = if let Some((hms, frac)) = time_part.split_once('.') {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(Err(format!("RFC3339 时间戳 \"{s}\" 的毫秒小数部分无效")));
+        }
+        let mut ms_val = 0i64;
+        for i in 0..3 {
+            let digit = frac
+                .as_bytes()
+                .get(i)
+                .map(|b| (b - b'0') as i64)
+                .unwrap_or(0);
+            ms_val = ms_val * 10 + digit;
+        }
+        (hms, ms_val)
+    } else {
+        (time_part, 0)
+    };
+
+    let hms: Vec<&str> = hms_part.split(':').collect();
+    if hms.len() != 3
+        || !hms
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(Err(format!(
+            "RFC3339 时间戳 \"{s}\" 的时分秒部分必须是 HH:MM:SS"
+        )));
+    }
+    let hour: u32 = hms[0].parse().unwrap_or(99);
+    let minute: u32 = hms[1].parse().unwrap_or(99);
+    let second: u32 = hms[2].parse().unwrap_or(99);
+    if hour > 23 || minute > 59 || second > 60 {
+        return Some(Err(format!("RFC3339 时间戳 \"{s}\" 的时分秒超出有效范围")));
+    }
+
+    let local_ms = day_start_ms
+        + (hour as i64) * MS_PER_HOUR
+        + (minute as i64) * MS_PER_MIN
+        + (second.min(59) as i64) * MS_PER_SEC
+        + frac_ms;
+    Some(Ok(local_ms - tz_offset_ms))
+}
+
+/// 解析 `recent_files` 的 `since` / `until` 时间边界为 Unix 毫秒时间戳。
+///
+/// 支持：
+/// 1. 相对当前时间的时长：`"15m"`、`"30m"`、`"2h"`、`"24h"`、`"7d"`、`"30d"`、`"2w"`（`<正数><s|m|h|d|w>`）；
+/// 2. 日历日期：`"YYYY-MM-DD"` 或 `"YYYY-MM"`（`since` 取起点 `00:00:00.000Z`，`until` 取末刻 `23:59:59.999Z`）；
+/// 3. RFC3339 时间戳（如 `"2026-03-15T10:20:30Z"`、`"2026-03-15T18:20:30+08:00"`）；
+/// 4. 非负 Unix 毫秒整数（如 `"1700000000000"`）。
+fn parse_flexible_time_ms(
+    field_name: &str,
+    raw: &str,
+    is_until: bool,
+    now_ms: i64,
+) -> Result<i64, McpError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::invalid_params(
+            format!(
+                "{field_name} 不能为空；支持相对时长（如 \"15m\"/\"2h\"/\"7d\"/\"2w\"）、日期（\"YYYY-MM-DD\"/\"YYYY-MM\"）、RFC3339 或 Unix 毫秒整数"
+            ),
+            None,
+        ));
+    }
+
+    if let Some(rel_res) = parse_relative_duration_ms(trimmed) {
+        return match rel_res {
+            Ok(dur_ms) => Ok(now_ms.saturating_sub(dur_ms)),
+            Err(msg) => Err(McpError::invalid_params(
+                format!("{field_name} 参数无效：{msg}"),
+                None,
+            )),
+        };
+    }
+
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<i64>().map_err(|_| {
+            McpError::invalid_params(
+                format!("{field_name} 的 Unix 毫秒时间戳 \"{trimmed}\" 超出 i64 范围"),
+                None,
+            )
+        });
+    }
+
+    if let Some(rfc_res) = parse_rfc3339_ms(trimmed) {
+        return rfc_res.map_err(|msg| {
+            McpError::invalid_params(format!("{field_name} 参数无效：{msg}"), None)
+        });
+    }
+
+    if let Some(date_res) = parse_calendar_date_bounds_ms(trimmed) {
+        return match date_res {
+            Ok((start_ms, next_ms)) => Ok(if is_until { next_ms - 1 } else { start_ms }),
+            Err(msg) => Err(McpError::invalid_params(
+                format!("{field_name} 参数无效：{msg}"),
+                None,
+            )),
+        };
+    }
+
+    Err(McpError::invalid_params(
+        format!(
+            "无法解析 {field_name} 值 \"{trimmed}\"；支持相对时长（如 \"15m\"、\"2h\"、\"7d\"、\"2w\"）、日期（\"YYYY-MM-DD\" 或 \"YYYY-MM\"）、RFC3339（如 \"2026-03-15T10:00:00Z\"）或 Unix 毫秒整数"
+        ),
+        None,
+    ))
+}
+
+fn to_preview_output(detail: PreviewDetail) -> PreviewOutput {
+    let windows: Vec<PreviewWindowOut> = detail
+        .windows
+        .into_iter()
+        .map(|w| PreviewWindowOut {
+            snippet: mark_highlights(&w.snippet, &w.highlighted),
+            char_offset: w.char_offset,
+            line: w.line,
+            page: w.page,
+        })
+        .collect();
+    let snippet = windows
+        .first()
+        .map(|w| w.snippet.clone())
+        .unwrap_or_default();
     PreviewOutput {
-        snippet: mark_highlights(&hit.snippet, &hit.highlighted),
-        size: hit.size,
-        mtime_unix_ms: hit.mtime,
-        kind: hit.ext,
+        snippet,
+        size: detail.size,
+        mtime_unix_ms: detail.mtime,
+        kind: detail.ext,
+        match_count: detail.match_count,
+        total_chars: detail.total_chars,
+        windows,
     }
 }
 
@@ -293,19 +826,21 @@ enum IndexDirSource {
 #[derive(Clone)]
 pub struct DowseMcpServer {
     source: IndexDirSource,
+    prompt_router: PromptRouter<Self>,
 }
 
-#[tool_router]
 impl DowseMcpServer {
     pub fn new(index_dir: PathBuf) -> Self {
         Self {
             source: IndexDirSource::Pinned(index_dir),
+            prompt_router: Self::prompt_router(),
         }
     }
 
     pub fn from_data_dir(data_dir: PathBuf) -> Self {
         Self {
             source: IndexDirSource::ConfigDataDir(data_dir),
+            prompt_router: Self::prompt_router(),
         }
     }
 
@@ -315,9 +850,12 @@ impl DowseMcpServer {
             IndexDirSource::ConfigDataDir(data_dir) => dowse::resolve_index_dir(data_dir),
         }
     }
+}
 
+#[tool_router]
+impl DowseMcpServer {
     #[tool(
-        description = "在本地 Tantivy BM25 词法全文 + 离线截图/PDF OCR 索引里搜索（非向量语义检索），返回命中列表；命中词用 «» 标出。查询串宜用精炼的领域关键词、错误码或大写 OR 同义词组（如 `限流 OR rate limit`），避免冗长自然语言问句；支持中文文件名全拼/首字母检索、空格或逗号分隔多标签（AND）与 \"短语\"，并支持内联操作符：text:关键词 / content:关键词（仅匹配正文或图片 OCR 文字）、path:关键词（按路径分词）、mtime:>2026-01-01 / mtime:<=2026-07（按修改日期，比较符 > >= < <=，日期 YYYY-MM-DD 或 YYYY-MM）、size:>10mb / size:<500kb（按体积，单位 kb/mb/gb）、大写 OR 分组（组内为 AND）、-词 或 NOT 词 排除；带空格的操作数加引号如 text:\"dark mode\"。限定某个工作区/文件夹请优先传 path_prefix 参数（精确目录边界，无需转义反斜杠）；ext 可按扩展名过滤（逗号分隔多个）；sort 支持 relevance/mtime/size；limit/offset 翻页，total_hits 为精确匹配总数。先用 search 定位文件，再用 preview 或 read_file_chunk 阅读正文。",
+        description = "在本地 Tantivy BM25 词法全文 + 离线截图/PDF OCR 索引里搜索（非向量语义检索），返回命中列表；命中词用 «» 标出。当检索概念存在中英文同义词、多种术语或缩写时，推荐优先调用 `multi_search` 一次并发融合多路同义词；单路精确过滤或需按 mtime/size 排序翻页时用本工具。查询串宜用精炼关键词、错误码或大写 OR 组（如 `限流 OR rate limit`），支持中文文件名全拼/首字母检索、空格或逗号分隔多标签（AND）、\"短语\"，以及内联操作符 text:/content:、path:、mtime:>YYYY-MM-DD、size:<10mb、NOT/-词。限定文件夹请传 path_prefix 参数；ext 按扩展名过滤（逗号分隔）。",
         output_schema = schema_for_output::<SearchOutput>(),
         annotations(title = "全文搜索", read_only_hint = true)
     )]
@@ -350,40 +888,10 @@ impl DowseMcpServer {
             ));
         }
         let sort_mode = parse_sort(sort.as_deref())?;
-
-        // ext 是单个逗号分隔字符串（"md" 或 "md,pdf"），按逗号拆开后走和 CLI 同一套
-        // 清洗规则（crate::clean_ext_tokens 剔空串 + trim + 小写归一）。传了 ext 却拆
-        // 不出任何有效扩展名（""、","、",," 之类）算参数错误：调用方想过滤却没给值，
-        // 别静默放宽成"不过滤"。
-        let ext_tokens: Vec<String> = match &ext {
-            Some(raw) => {
-                let tokens = crate::clean_ext_tokens(raw.split(','));
-                if tokens.is_empty() {
-                    return Err(McpError::invalid_params(
-                        "ext 传了就至少要有一个有效扩展名（逗号分隔，如 \"md,pdf\"），不需要过滤就整个字段别传",
-                        None,
-                    ));
-                }
-                tokens
-            }
-            None => Vec::new(),
-        };
+        let ext_tokens = parse_ext_tokens(ext.as_deref())?;
         let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
         let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
-
-        let clean_path_prefix: Option<&str> = match path_prefix.as_deref() {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(McpError::invalid_params(
-                        "path_prefix 传了就必须是非空目录路径（如 \"D:/projects/api\"），不需要限定目录就整个字段别传",
-                        None,
-                    ));
-                }
-                Some(trimmed)
-            }
-            None => None,
-        };
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
 
         let index_dir = self.resolve_index_dir();
         let searcher = match open_and_reload(&index_dir) {
@@ -415,13 +923,188 @@ impl DowseMcpServer {
     }
 
     #[tool(
-        description = "取某个文件在索引里命中查询词的完整上下文（约 1500 字，比 search 返回的摘要长得多），附带文件大小/修改时间/类型。path 用 search 结果里的 path 字段。",
+        description = "多路同义词并行检索 + 倒数排名融合（Reciprocal Rank Fusion, RRF）：一次调用并发执行 1..=10 组中英文双语、近义词、缩写或文件名拼音首字母子查询（如 `[\"报销 差旅\", \"reimbursement\", \"住宿标准\", \"bxgf\"]`），无需向量模型即可把同时命中多路表述的高置信文档排到榜首，并返回每条结果命中的子查询列表（`matched_queries`）及各路总命中数（`per_query_totals`）。探索性检索或不确定用户文档措辞时请优先使用本工具。",
+        output_schema = schema_for_output::<MultiSearchOutput>(),
+        annotations(title = "多路同义词 RRF 融合搜索", read_only_hint = true)
+    )]
+    async fn multi_search(
+        &self,
+        Parameters(MultiSearchParams {
+            queries,
+            limit,
+            ext,
+            path_prefix,
+        }): Parameters<MultiSearchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if queries.is_empty() || queries.len() > MAX_MULTI_SEARCH_QUERIES {
+            return Err(McpError::invalid_params(
+                format!(
+                    "queries 数量必须在 1..={MAX_MULTI_SEARCH_QUERIES} 之间，当前为 {}",
+                    queries.len()
+                ),
+                None,
+            ));
+        }
+        if queries.iter().all(|q| q.trim().is_empty()) {
+            return Err(McpError::invalid_params(
+                "queries 至少要包含 1 个非空查询词",
+                None,
+            ));
+        }
+        let limit = limit.unwrap_or(DEFAULT_MULTI_SEARCH_LIMIT);
+        if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
+            return Err(McpError::invalid_params(
+                format!("limit 必须在 1..={MAX_SEARCH_LIMIT} 之间"),
+                None,
+            ));
+        }
+        let ext_tokens = parse_ext_tokens(ext.as_deref())?;
+        let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
+        let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+
+        let index_dir = self.resolve_index_dir();
+        let searcher = match open_and_reload(&index_dir) {
+            Ok(s) => s,
+            Err(tool_error) => return Ok(tool_error),
+        };
+        let fused = searcher
+            .multi_search_rrf(&queries, limit, ext_group, clean_path_prefix)
+            .map_err(|e| McpError::invalid_params(format!("多路查询失败：{e}"), None))?;
+
+        json_tool_result(MultiSearchOutput {
+            hits: fused
+                .hits
+                .into_iter()
+                .map(to_multi_search_hit_out)
+                .collect(),
+            per_query_totals: fused
+                .per_query_totals
+                .into_iter()
+                .map(to_query_hit_stat_out)
+                .collect(),
+            unique_candidates: fused.unique_candidates,
+            total_docs: searcher.num_docs(),
+        })
+    }
+
+    #[tool(
+        description = "零关键词按修改时间从新到旧浏览近期文件与最新截图（含离线 OCR 文字摘录）。无需猜测任何搜索词即可在毫秒级回答“看看我刚保存的报错截图”或“总结我本周修改过的文档/表格/PDF”：`since` / `until` 支持相对时长（`\"15m\"`、`\"2h\"`、`\"24h\"`、`\"7d\"`、`\"30d\"`、`\"2w\"`）、日期（`\"YYYY-MM-DD\"` / `\"YYYY-MM\"`）与 RFC3339；`kind=\"image\"` 专看截图/图片及其 OCR 文字，`kind=\"text\"` 专看文档/代码/PDF/Office；`include_excerpt`（默认 true）直接返回前 360 字正文或 OCR 摘录。",
+        output_schema = schema_for_output::<RecentFilesOutput>(),
+        annotations(title = "近期文件时间线与最新截图读取", read_only_hint = true)
+    )]
+    async fn recent_files(
+        &self,
+        Parameters(RecentFilesParams {
+            since,
+            until,
+            ext,
+            kind,
+            path_prefix,
+            limit,
+            offset,
+            include_excerpt,
+        }): Parameters<RecentFilesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let limit = limit.unwrap_or(DEFAULT_RECENT_LIMIT);
+        if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
+            return Err(McpError::invalid_params(
+                format!("limit 必须在 1..={MAX_SEARCH_LIMIT} 之间"),
+                None,
+            ));
+        }
+        let offset = offset.unwrap_or(0);
+        if offset > MAX_SEARCH_OFFSET {
+            return Err(McpError::invalid_params(
+                format!("offset 不能大于 {MAX_SEARCH_OFFSET}"),
+                None,
+            ));
+        }
+
+        let now_ms = current_unix_ms();
+        let since_unix_ms = match since.as_deref() {
+            Some(raw) => Some(parse_flexible_time_ms("since", raw, false, now_ms)?),
+            None => None,
+        };
+        let until_unix_ms = match until.as_deref() {
+            Some(raw) => Some(parse_flexible_time_ms("until", raw, true, now_ms)?),
+            None => None,
+        };
+        if let (Some(s), Some(u)) = (since_unix_ms, until_unix_ms)
+            && s > u
+        {
+            return Err(McpError::invalid_params(
+                format!("since ({s}) 不能晚于 until ({u})"),
+                None,
+            ));
+        }
+
+        let normalized_kind: Option<String> = match kind.as_deref() {
+            Some(raw) => {
+                let k = raw.trim().to_ascii_lowercase();
+                match k.as_str() {
+                    "image" | "text" => Some(k),
+                    "all" => None,
+                    _ => {
+                        return Err(McpError::invalid_params(
+                            format!(
+                                "未知的 kind 值 \"{raw}\"，只支持 \"image\" / \"text\" / \"all\"（或省略）"
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let ext_tokens = parse_ext_tokens(ext.as_deref())?;
+        let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
+        let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let excerpt_chars = if include_excerpt.unwrap_or(true) {
+            DEFAULT_RECENT_EXCERPT_CHARS
+        } else {
+            0
+        };
+
+        let index_dir = self.resolve_index_dir();
+        let searcher = match open_and_reload(&index_dir) {
+            Ok(s) => s,
+            Err(tool_error) => return Ok(tool_error),
+        };
+        let page = searcher
+            .recent_files(&RecentFilesOptions {
+                since_unix_ms,
+                until_unix_ms,
+                ext_group,
+                kind: normalized_kind.as_deref(),
+                path_prefix: clean_path_prefix,
+                limit,
+                offset,
+                excerpt_chars,
+            })
+            .map_err(|e| McpError::invalid_params(format!("时间线查询参数错误：{e}"), None))?;
+
+        json_tool_result(RecentFilesOutput {
+            hits: page.hits.into_iter().map(to_recent_file_hit_out).collect(),
+            total_hits: page.total,
+            total_docs: searcher.num_docs(),
+        })
+    }
+
+    #[tool(
+        description = "提取某个文件在索引里命中查询词的多窗口上下文（每窗约 1200 字，默认最多返回 8 个不重叠命中窗口，上限 24），每个窗口附带精确的 `char_offset`（可直接传给 `read_file_chunk` 的 `offset_chars` 参数零浪费直跳该段，免去从头翻大 PDF/长文档）、源码 `line` 行号或 PDF `page` 页码，同时返回全文 `match_count`、`total_chars` 及文件大小/修改时间/类型。",
         output_schema = schema_for_output::<PreviewOutput>(),
-        annotations(title = "文件预览", read_only_hint = true)
+        annotations(title = "多窗口文件预览与定位锚点", read_only_hint = true)
     )]
     async fn preview(
         &self,
-        Parameters(PreviewParams { path, query }): Parameters<PreviewParams>,
+        Parameters(PreviewParams {
+            path,
+            query,
+            max_windows,
+        }): Parameters<PreviewParams>,
     ) -> Result<CallToolResult, McpError> {
         if path.trim().is_empty() {
             return Err(McpError::invalid_params("path 不能为空", None));
@@ -429,18 +1112,25 @@ impl DowseMcpServer {
         if query.trim().is_empty() {
             return Err(McpError::invalid_params("query 不能为空", None));
         }
+        let max_windows = max_windows.unwrap_or(DEFAULT_PREVIEW_WINDOWS);
+        if !(1..=MAX_PREVIEW_WINDOWS).contains(&max_windows) {
+            return Err(McpError::invalid_params(
+                format!("max_windows 必须在 1..={MAX_PREVIEW_WINDOWS} 之间"),
+                None,
+            ));
+        }
 
         let index_dir = self.resolve_index_dir();
         let searcher = match open_and_reload(&index_dir) {
             Ok(s) => s,
             Err(tool_error) => return Ok(tool_error),
         };
-        let hit = searcher
-            .preview(&path, &query)
+        let detail = searcher
+            .preview_windows(&path, &query, max_windows)
             .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
 
-        match hit {
-            Some(hit) => json_tool_result(to_preview_output(hit)),
+        match detail {
+            Some(detail) => json_tool_result(to_preview_output(detail)),
             // 路径本身没问题（不是参数错误），是索引里当下就是找不到这篇——
             // 文件可能已被删除、或改名后索引还没重新收录。跟"索引不可用"一样，
             // 是运行时状态问题，agent 应该看得到，所以也是工具级错误。
@@ -453,7 +1143,7 @@ impl DowseMcpServer {
     }
 
     #[tool(
-        description = "按 Unicode 字符分页读取某个文件的已索引正文。path 必须取自 search 结果；内容来自只读索引快照，不会直接读取任意磁盘路径。默认从 offset_chars=0 开始返回最多 4000 字，单次上限 8000；若 next_offset_chars 非空，用它继续读取下一页。",
+        description = "按 Unicode 字符偏移读取某个文件的已索引正文或完整图片 OCR 文本。path 必须取自 search / multi_search / recent_files 结果；内容来自只读索引快照，不会读取索引外的磁盘路径。对于长 PDF / Office 文档 / 大源码文件，请先调 `preview` 获取目标窗口的 `char_offset`，直接传入 `offset_chars` 一步跳到命中段落（无需从 0 顺序翻页）；默认单次返回最多 4000 字，上限 8000，若 `next_offset_chars` 非空可继续向后读。",
         output_schema = schema_for_output::<ReadFileChunkOutput>(),
         annotations(title = "分块读取已索引正文", read_only_hint = true)
     )]
@@ -513,24 +1203,137 @@ impl DowseMcpServer {
     }
 }
 
+#[prompt_router]
+impl DowseMcpServer {
+    #[prompt(
+        name = "inspect-latest-screenshot",
+        description = "读取用户刚刚保存的最新截图及其离线 OCR 文字，提取报错信息或界面文本，并联动定位相关源码或文档"
+    )]
+    async fn inspect_latest_screenshot(
+        &self,
+        Parameters(args): Parameters<InspectLatestScreenshotArgs>,
+    ) -> Result<GetPromptResult, McpError> {
+        let since = args
+            .since
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("1h");
+        parse_flexible_time_ms("since", since, false, current_unix_ms())?;
+        let clean_prefix = parse_clean_path_prefix(args.path_prefix.as_deref())?;
+        let scope_clause = match clean_prefix {
+            Some(p) => format!("，并传入 `path_prefix: {p:?}`"),
+            None => String::new(),
+        };
+
+        let text = format!(
+            "请帮我查看并诊断我最近保存的截图（无需猜测文件名或关键词）：\n\
+             1. 首先调用 `dowse` 的 `recent_files` 工具，参数传 `since: {since:?}`、`kind: \"image\"`、`include_excerpt: true`、`limit: 5`{scope_clause}；若该时间窗内无图片，自动放宽到 `since: \"24h\"` 重试一次。\n\
+             2. 阅读最新截图的 `excerpt`（Windows 本地离线 OCR 文字）；若文本被 360 字截断，对该截图的 `path` 调用 `read_file_chunk` 读取完整 OCR 文本。\n\
+             3. 从 OCR 文本中提取关键错误码、异常堆栈、函数名或界面文案，拆成 2~5 组精确关键词调用 `multi_search`（RRF 多路融合）在本地索引中定位关联源码或文档。\n\
+             4. 对最相关的候选文件调用 `preview` 获取 `line` / `page` / `char_offset` 锚点，必要时用 `read_file_chunk(offset_chars=...)` 直跳对应上下文，给出具体根因与处理建议（注明截图路径与相关代码行号）。"
+        );
+
+        Ok(
+            GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+                .with_description("检视最新截图的离线 OCR 文本并联动定位关联代码或文档"),
+        )
+    }
+
+    #[prompt(
+        name = "weekly-work-digest",
+        description = "按时间线汇总近期（默认 7 天）修改过的文档、表格、演示稿、PDF、代码与截图，生成有真实路径引用的工作周报摘要"
+    )]
+    async fn weekly_work_digest(
+        &self,
+        Parameters(args): Parameters<WeeklyWorkDigestArgs>,
+    ) -> Result<GetPromptResult, McpError> {
+        let since = args
+            .since
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("7d");
+        parse_flexible_time_ms("since", since, false, current_unix_ms())?;
+        let clean_prefix = parse_clean_path_prefix(args.path_prefix.as_deref())?;
+        let scope_clause = match clean_prefix {
+            Some(p) => format!("，并传入 `path_prefix: {p:?}` 限定目录"),
+            None => String::new(),
+        };
+
+        let text = format!(
+            "请基于我本地 `dowse` 索引中的近期文件活动，整理一份简明事实型工作摘要（时间范围：`since = {since:?}`）：\n\
+             1. 调用 `recent_files`，参数传 `since: {since:?}`、`include_excerpt: true`、`limit: 50`{scope_clause}。\n\
+             2. 若返回中 `offset + hits.len() < total_hits`（且总量在合理范围内），继续用 `offset` 翻页补齐该时间窗口内的重要文档、表格（xlsx）、演示稿（pptx）、PDF、笔记（md/txt）及关键截图。\n\
+             3. 对标题或开头摘录（`excerpt`）信息不足的核心文档，按需调用 `read_file_chunk` 补充阅读关键段落，切勿凭文件名臆测内容。\n\
+             4. 按项目或主题聚类归纳产出与进展，每条结论都引用真实文件路径与修改时间，不编造未出现在索引中的事项。"
+        );
+
+        Ok(
+            GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+                .with_description("基于近期文件时间线与正文摘录生成事实型工作周报"),
+        )
+    }
+
+    #[prompt(
+        name = "deep-doc-research",
+        description = "对指定主题展开中英双语/同义词多路 RRF 检索，并用多窗口 preview + char_offset 直跳大文档命中页码/行号完成深度调研"
+    )]
+    async fn deep_doc_research(
+        &self,
+        Parameters(args): Parameters<DeepDocResearchArgs>,
+    ) -> Result<GetPromptResult, McpError> {
+        let topic = args.topic.trim();
+        if topic.is_empty() {
+            return Err(McpError::invalid_params("topic 不能为空", None));
+        }
+        let clean_prefix = parse_clean_path_prefix(args.path_prefix.as_deref())?;
+        let scope_clause = match clean_prefix {
+            Some(p) => format!("（统一附加 `path_prefix: {p:?}`）"),
+            None => String::new(),
+        };
+
+        let text = format!(
+            "请在本地 `dowse` 索引中围绕主题「{topic}」开展深度检索与交叉核实{scope_clause}：\n\
+             1. **多路同义词扇出**：将「{topic}」拆解扩展为 4~6 组简短的中英双语术语、近义词、缩写或中文文件名拼音首字母子查询，调用一次 `multi_search`（RRF 融合排序），优先关注同时命中多路查询（`matched_queries` 较多）的顶部候选，并查看 `per_query_totals` 判断哪类表述最有效。\n\
+             2. **多窗口精确定位**：对排名前列的候选文件（尤其是长 PDF、Office 文档或大源码文件）调用 `preview`，查看所有命中窗口及其精确的 `page`（PDF 页码）、`line`（代码行号）与 `char_offset`。\n\
+             3. **按锚点直跳阅读**：需要深入阅读某处窗口前后更完整的章节时，直接把该窗口的 `char_offset` 传给 `read_file_chunk` 的 `offset_chars` 参数直达目标位置，**严禁对长文档从 `offset_chars = 0` 盲目顺序翻全文浪费上下文**。\n\
+             4. **严谨引用作答**：综合多份本地资料回答问题，每处关键事实、数据或配置均注明精确文件路径及对应的 PDF 页码（`page`）或源码行号（`line`）；若某结论仅是推测或本地索引未收录，请明确指出边界。"
+        );
+
+        Ok(
+            GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(
+                format!("围绕「{topic}」执行多路 RRF 检索与 char_offset 精准直跳调研"),
+            ),
+        )
+    }
+}
+
 #[tool_handler]
+#[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for DowseMcpServer {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(
-                Implementation::new("dowse", env!("CARGO_PKG_VERSION"))
-                    .with_title("dowse — Local File Search")
-                    .with_description("Windows 本地文件全文搜索的只读 MCP server")
-                    .with_website_url("https://lter.space/dowse/"),
-            )
-            .with_instructions(
-                "dowse 是本地 Tantivy BM25 词法全文 + Windows 离线截图/PDF/Office OCR 索引的只读 MCP 接口（非向量 embedding 语义数据库）。\
-                 检索建议：\
-                 1) 查询词请使用精炼的领域关键词、标识符、错误码，或用大写 `OR` 组合同义词（如 `termA OR termB`、`报销 OR 差旅 OR reimbursement`），不要把冗长的自然语言问句整句塞进 query（默认词间为 AND 合取）；文件名同时支持中文全拼与拼音首字母前缀检索。\
-                 2) 若首次查询返回 0 条命中，请自动使用同义词、更短的词根、中英文双语等价词或减少 AND 词数重试，必要时调用 `index_status` 核对收录根目录与排除规则。\
-                 3) 收窄范围：限定某个工作区/子目录请传 `path_prefix`（如 `\"D:/projects/api\"`，精确目录边界且无需手工转义反斜杠）；按文件类型过滤传 `ext`（如 `\"md,pdf,docx\"`）；按时间与体积边界在 query 内写 `mtime:>2026-01-01`、`size:<10mb`；仅搜正文与图片 OCR 文字写 `text:关键词`。\
-                 4) 阅读流程：先用 `search` 定位候选，再用 `preview` 查看命中上下文（约 1500 字），需要完整已索引的 PDF/Office/OCR 文本时按 `next_offset_chars` 分页调用 `read_file_chunk`。本服务完全只读，建立/重建索引由用户在 dowse-app 或 `dowse index` CLI 触发。",
-            )
+        InitializeResult::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_server_info(
+            Implementation::new("dowse", env!("CARGO_PKG_VERSION"))
+                .with_title("dowse — Local File Search")
+                .with_description("Windows 本地文件全文搜索的只读 MCP server")
+                .with_website_url("https://lter.space/dowse/"),
+        )
+        .with_instructions(
+            "dowse 是本地 Tantivy BM25 词法全文 + Windows 离线截图/PDF/Office OCR 索引的只读 MCP 接口（非向量 embedding 数据库）。\
+             核心工具与高效工作流：\
+             1) `multi_search`（首选探索检索）：一次传入 2..=10 组中英双语、同义词、缩写或文件名拼音首字母子查询（如 `[\"报销 差旅\", \"reimbursement\", \"住宿标准\", \"bxgf\"]`），用 RRF 融合排序把多路共指文档推到榜首；勿把冗长自然语言整句塞进单条查询。\
+             2) `search`（单路精确语法与排序翻页）：支持空格/逗号 AND、大写 `OR`、`NOT`/`-词`、`text:`（仅正文/OCR）、`path:`、`mtime:>YYYY-MM-DD`、`size:<10mb`，以及 `sort`（`relevance`/`mtime`/`size`）与 `limit`/`offset`。\
+             3) `recent_files`（零关键词时间线 & 最新截图）：无需猜关键词即可按 `since`（如 `\"15m\"`/`\"2h\"`/`\"7d\"`/`\"YYYY-MM-DD\"`）和 `kind`（`\"image\"` 看刚截的图及离线 OCR 文字，`\"text\"` 看近期改过的文档/表格/PDF/代码）倒序浏览。\
+             4) `preview` + `read_file_chunk`（按锚点直跳阅读，节省 90% 上下文）：`preview` 返回同文件多处命中窗口及精确 `page`（PDF 页码）、`line`（行号）和 `char_offset`；读长文档指定章节时直接把 `char_offset` 传给 `read_file_chunk(offset_chars=...)` 直达目标段落，不必从 0 盲翻全文。\
+             5) 收窄目录统一传 `path_prefix`（精确目录边界，防同名兄弟目录串味），按后缀传 `ext`；若搜不到可调 `index_status` 核对已收录根目录与排除规则。本服务完全只读。",
+        )
     }
 }
 
@@ -540,8 +1343,6 @@ mod tests {
 
     #[test]
     fn mark_highlights_wraps_ranges_with_marks() {
-        // 特意只标一个区间：clippy 的 single_range_in_vec_init 是给 vec![a..b] 这种
-        // "大概率想要 0..b 里每个数"的误用场景提的，这里就是想要单个 Range，不是误用。
         #[allow(clippy::single_range_in_vec_init)]
         let ranges = [0..5];
         let out = mark_highlights("hello world", &ranges);
@@ -558,6 +1359,91 @@ mod tests {
     fn mark_highlights_no_ranges_returns_original() {
         let out = mark_highlights("nothing highlighted", &[]);
         assert_eq!(out, "nothing highlighted");
+    }
+
+    #[test]
+    fn parse_flexible_time_supports_relative_calendar_rfc3339_and_unix_ms() {
+        let fixed_now: i64 = 1_760_000_000_000;
+
+        assert_eq!(
+            parse_flexible_time_ms("since", "30s", false, fixed_now).unwrap(),
+            fixed_now - 30 * MS_PER_SEC
+        );
+        assert_eq!(
+            parse_flexible_time_ms("since", "15m", false, fixed_now).unwrap(),
+            fixed_now - 15 * MS_PER_MIN
+        );
+        assert_eq!(
+            parse_flexible_time_ms("since", "2H", false, fixed_now).unwrap(),
+            fixed_now - 2 * MS_PER_HOUR
+        );
+        assert_eq!(
+            parse_flexible_time_ms("since", "7d", false, fixed_now).unwrap(),
+            fixed_now - 7 * MS_PER_DAY
+        );
+        assert_eq!(
+            parse_flexible_time_ms("since", "2w", false, fixed_now).unwrap(),
+            fixed_now - 14 * MS_PER_DAY
+        );
+
+        // YYYY-MM-DD：since 取当天 00:00:00.000Z，until 取当天 23:59:59.999Z
+        let day_start = civil_date_to_utc_ms(2026, 3, 15);
+        assert_eq!(
+            parse_flexible_time_ms("since", "2026-03-15", false, fixed_now).unwrap(),
+            day_start
+        );
+        assert_eq!(
+            parse_flexible_time_ms("until", "2026-03-15", true, fixed_now).unwrap(),
+            day_start + MS_PER_DAY - 1
+        );
+
+        // YYYY-MM：until 覆盖整月直至月末最后一毫秒
+        let mar_start = civil_date_to_utc_ms(2026, 3, 1);
+        let apr_start = civil_date_to_utc_ms(2026, 4, 1);
+        assert_eq!(
+            parse_flexible_time_ms("since", "2026-03", false, fixed_now).unwrap(),
+            mar_start
+        );
+        assert_eq!(
+            parse_flexible_time_ms("until", "2026-03", true, fixed_now).unwrap(),
+            apr_start - 1
+        );
+
+        // RFC3339（Z 与 +08:00 等价同一绝对时刻）
+        let utc_ts =
+            parse_flexible_time_ms("since", "2026-03-15T02:30:45.250Z", false, fixed_now).unwrap();
+        let cst_ts =
+            parse_flexible_time_ms("since", "2026-03-15T10:30:45.25+08:00", false, fixed_now)
+                .unwrap();
+        assert_eq!(utc_ts, cst_ts);
+        assert_eq!(
+            utc_ts,
+            day_start + 2 * MS_PER_HOUR + 30 * MS_PER_MIN + 45 * MS_PER_SEC + 250
+        );
+
+        // 原始 Unix 毫秒整数
+        assert_eq!(
+            parse_flexible_time_ms("since", "1700000000123", false, fixed_now).unwrap(),
+            1_700_000_000_123
+        );
+
+        // 非法字符串一律返回 invalid_params
+        for bad in [
+            "",
+            "   ",
+            "0m",
+            "-5h",
+            "10y",
+            "2026-13-01",
+            "2026-02-29",
+            "2026-03-15T10:00:00",
+            "yesterday",
+        ] {
+            assert!(
+                parse_flexible_time_ms("since", bad, false, fixed_now).is_err(),
+                "应当拒绝非法时间输入: {bad:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -643,8 +1529,6 @@ mod tests {
         let missing_index = tmp.path().join("no-such-index");
         let server = DowseMcpServer::new(missing_index);
 
-        // 索引不存在是工具级错误（Ok(CallToolResult{is_error: true, ..})），
-        // 不是协议级 Err——这样 agent 才能读到具体错误文案，见 index_unavailable_result 的说明。
         let result = server
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
@@ -668,16 +1552,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preview_rejects_empty_path() {
+    async fn preview_rejects_empty_path_and_invalid_max_windows() {
         let server = DowseMcpServer::new(PathBuf::from("does-not-matter"));
         let err = server
             .preview(Parameters(PreviewParams {
                 path: "".to_owned(),
                 query: "笔记".to_owned(),
+                max_windows: None,
             }))
             .await
             .expect_err("空 path 应该报参数错误");
         assert!(err.message.contains("path"));
+
+        let err = server
+            .preview(Parameters(PreviewParams {
+                path: r"C:\note.md".to_owned(),
+                query: "笔记".to_owned(),
+                max_windows: Some(MAX_PREVIEW_WINDOWS + 1),
+            }))
+            .await
+            .expect_err("max_windows 越界应该报参数错误");
+        assert!(err.message.contains("max_windows"));
     }
 
     #[tokio::test]
@@ -690,6 +1585,7 @@ mod tests {
             .preview(Parameters(PreviewParams {
                 path: "C:\\somewhere\\note.md".to_owned(),
                 query: "笔记".to_owned(),
+                max_windows: None,
             }))
             .await
             .expect("索引不存在不应该让 tools/call 本身失败，而是回一个 isError:true 的结果");
@@ -728,11 +1624,8 @@ mod tests {
             .prefix("dowse-mcp-test-")
             .tempdir()
             .unwrap();
-        std::fs::write(
-            target_dir.path().join("note.md"),
-            "系统采用分布式限流器保护后端服务。",
-        )
-        .unwrap();
+        let doc_text = "系统采用分布式限流器保护后端服务。";
+        std::fs::write(target_dir.path().join("note.md"), doc_text).unwrap();
         dowse::rebuild_index(index_dir.path(), target_dir.path()).unwrap();
 
         let server = DowseMcpServer::new(index_dir.path().to_path_buf());
@@ -755,7 +1648,6 @@ mod tests {
         assert_eq!(search_out.hits.len(), 1);
         assert!(search_out.hits[0].snippet.contains(HL_OPEN));
         assert_eq!(search_out.hits[0].kind, "md");
-        // 默认按相关度排序，score 应当带出来。
         assert!(search_out.hits[0].score.is_some());
         assert_eq!(search_out.total_hits, 1);
         assert_eq!(search_out.total_docs, 1);
@@ -765,6 +1657,7 @@ mod tests {
             .preview(Parameters(PreviewParams {
                 path: path.clone(),
                 query: "限流器".to_owned(),
+                max_windows: None,
             }))
             .await
             .expect("文件存在，preview 不应该报错");
@@ -775,6 +1668,11 @@ mod tests {
         assert!(preview_out.snippet.contains(HL_OPEN));
         assert_eq!(preview_out.kind, "md");
         assert!(preview_out.size > 0);
+        assert_eq!(preview_out.match_count, 1);
+        assert_eq!(preview_out.total_chars, doc_text.chars().count());
+        assert_eq!(preview_out.windows.len(), 1);
+        assert_eq!(preview_out.windows[0].char_offset, 0);
+        assert_eq!(preview_out.windows[0].line, Some(1));
 
         let first_chunk: ReadFileChunkOutput = server
             .read_file_chunk(Parameters(ReadFileChunkParams {
@@ -815,9 +1713,107 @@ mod tests {
         assert_eq!(status_out.roots.len(), 1);
         assert!(status_out.disk_size_bytes > 0);
         assert!(status_out.last_updated_unix_ms.is_some());
-        // 没建 rules.json 时应回落到默认规则：单文件上限 20MB、排除列表非空。
         assert_eq!(status_out.rules.max_file_mb, 20);
         assert!(!status_out.rules.exclude_dirs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_search_and_recent_files_and_prompts_work_end_to_end() {
+        let index_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::Builder::new()
+            .prefix("dowse-mcp-w2-")
+            .tempdir()
+            .unwrap();
+
+        let older = target_dir.path().join("draft_cn.md");
+        let newer = target_dir.path().join("travel_policy.md");
+        std::fs::write(&older, "报销 报销 报销 临时记录。").unwrap();
+        std::fs::write(
+            &newer,
+            "2026 差旅报销总则（Travel Reimbursement Standard）：住宿上限 650 元。",
+        )
+        .unwrap();
+        // 显式拉开两个文件的 mtime，确保 recent_files 顺序 100% 确定
+        let now = SystemTime::now();
+        std::fs::File::options()
+            .write(true)
+            .open(&older)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(3600))
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&newer)
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+
+        dowse::rebuild_index(index_dir.path(), target_dir.path()).unwrap();
+        let server = DowseMcpServer::new(index_dir.path().to_path_buf());
+
+        // 1) multi_search：双语同义词 RRF 融合将 travel_policy.md 推上第 1
+        let rrf_out: MultiSearchOutput = server
+            .multi_search(Parameters(MultiSearchParams {
+                queries: vec!["报销".to_owned(), "reimbursement".to_owned()],
+                limit: Some(10),
+                ext: Some("md".to_owned()),
+                path_prefix: None,
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(rrf_out.unique_candidates, 2);
+        assert_eq!(rrf_out.total_docs, 2);
+        assert!(rrf_out.hits[0].path.ends_with("travel_policy.md"));
+        assert_eq!(
+            rrf_out.hits[0].matched_queries,
+            vec!["报销", "reimbursement"]
+        );
+        assert!(rrf_out.hits[0].snippet.contains(HL_OPEN));
+
+        // 2) recent_files：无需查询词按 mtime 降序返回并附带开头摘录
+        let recent_out: RecentFilesOutput = server
+            .recent_files(Parameters(RecentFilesParams {
+                since: Some("2h".to_owned()),
+                until: None,
+                ext: Some("md".to_owned()),
+                kind: Some("text".to_owned()),
+                path_prefix: None,
+                limit: Some(10),
+                offset: None,
+                include_excerpt: Some(true),
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(recent_out.total_hits, 2);
+        assert!(recent_out.hits[0].path.ends_with("travel_policy.md"));
+        assert!(recent_out.hits[1].path.ends_with("draft_cn.md"));
+        assert!(
+            recent_out.hits[0]
+                .excerpt
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Travel Reimbursement")
+        );
+
+        // 3) prompt_router 暴露全部 3 个内置工作流 Prompt
+        let prompt_names: Vec<String> = server
+            .prompt_router
+            .list_all()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(
+            prompt_names,
+            vec![
+                "deep-doc-research",
+                "inspect-latest-screenshot",
+                "weekly-work-digest"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -836,29 +1832,23 @@ mod tests {
 
     #[test]
     fn parse_sort_maps_known_values_and_rejects_unknown() {
-        // 三个对外档位映射到核心库的 SortMode；None/relevance 都是相关性排序。
         assert_eq!(parse_sort(None).unwrap(), SortMode::Relevance);
         assert_eq!(parse_sort(Some("relevance")).unwrap(), SortMode::Relevance);
         assert_eq!(parse_sort(Some("mtime")).unwrap(), SortMode::MtimeDesc);
         assert_eq!(parse_sort(Some("size")).unwrap(), SortMode::SizeDesc);
-        // 未知值报参数错误，不静默回退（跟 CLI/核心库的静默回退刻意不同）。
         assert!(parse_sort(Some("bogus")).is_err());
         assert!(parse_sort(Some("mtime_desc")).is_err());
     }
 
     #[test]
     fn clean_ext_tokens_drops_empty_segments() {
-        // 逗号分隔多个扩展名；`md,,txt` 拆出的空串被剔除。
         assert_eq!(
             crate::clean_ext_tokens("md,,txt".split(',')),
             vec!["md", "txt"]
         );
-        // 单个扩展名仍然可用（向后兼容）。
         assert_eq!(crate::clean_ext_tokens("md".split(',')), vec!["md"]);
-        // 空串 / 纯逗号拆完为空，代表"没给有效扩展名"。
         assert!(crate::clean_ext_tokens("".split(',')).is_empty());
         assert!(crate::clean_ext_tokens(",,".split(',')).is_empty());
-        // 带空格 / 大写归一到索引里的小写无空格形态；纯空白段视同空串剔除。
         assert_eq!(
             crate::clean_ext_tokens("md, PDF".split(',')),
             vec!["md", "pdf"]
@@ -890,14 +1880,12 @@ mod tests {
             .prefix("dowse-mcp-adv-")
             .tempdir()
             .unwrap();
-        // 三篇都含"限流"，两种扩展名、体积不同，方便验证多扩展名过滤、按 size 排序、翻页。
         std::fs::write(target_dir.path().join("a.md"), "限流 限流 限流 aaaaaaaaaa").unwrap();
         std::fs::write(target_dir.path().join("b.md"), "限流 bb").unwrap();
         std::fs::write(target_dir.path().join("c.txt"), "限流 ccccc").unwrap();
         dowse::rebuild_index(index_dir.path(), target_dir.path()).unwrap();
         let server = DowseMcpServer::new(index_dir.path().to_path_buf());
 
-        // 多扩展名：md,txt 三篇全中，total_hits=3，相关性排序下每条都带 score。
         let all: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
@@ -915,7 +1903,6 @@ mod tests {
         assert_eq!(all.hits.len(), 3);
         assert!(all.hits.iter().all(|h| h.score.is_some()));
 
-        // 单扩展名仍然可用（向后兼容）：只 md 两篇。
         let md: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
@@ -932,7 +1919,6 @@ mod tests {
         assert_eq!(md.total_hits, 2);
         assert!(md.hits.iter().all(|h| h.kind == "md"));
 
-        // 按 size 排序：不返回 score（跟 CLI 隐藏无意义分数一致）。
         let by_size: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
@@ -951,7 +1937,6 @@ mod tests {
             "size 排序不应带 score"
         );
 
-        // 翻页：limit=1 分两次取，total_hits 恒为 3，两页拿到不同文档。
         let page1: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
@@ -1018,7 +2003,6 @@ mod tests {
             .unwrap();
         assert_eq!(first.total_hits, 1);
 
-        // 模拟桌面端把存储目录迁到 custom_storage 并写入 config.json，MCP 不重启即生效。
         let cfg = serde_json::json!({
             "storage_dir": custom_storage.path().to_string_lossy(),
         });
@@ -1066,7 +2050,6 @@ mod tests {
 
         let server = DowseMcpServer::new(index_dir.path().to_path_buf());
 
-        // 空/空白 path_prefix 应明确拒绝，不能静默退化为全库搜索。
         let err = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
