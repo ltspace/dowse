@@ -121,7 +121,8 @@ pub use roots::{
 };
 pub use rules::{IndexRules, load_rules, reload_active_rules, save_rules};
 pub use searcher::{
-    IndexedContentChunk, PreviewHit, SearchHit, SearchPage, Searcher, SortMode, normalize_ranges,
+    IndexedContentChunk, PreviewDetail, PreviewHit, PreviewWindow, SearchHit, SearchPage, Searcher,
+    SortMode, normalize_ranges,
 };
 pub use status::{IndexStatus, index_status};
 pub use storage::{

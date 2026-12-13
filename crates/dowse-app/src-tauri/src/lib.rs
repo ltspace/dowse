@@ -2,6 +2,7 @@ mod autohide;
 mod commands;
 mod config;
 mod context_menu;
+mod editor;
 mod file_icons;
 mod highlight;
 mod i18n;
@@ -125,6 +126,8 @@ pub fn run() {
             commands::indexing_status,
             commands::search,
             commands::preview,
+            commands::detect_line_editor,
+            commands::open_file_at_line,
             commands::open_file,
             commands::reveal_in_folder,
             commands::rebuild_index,

@@ -353,7 +353,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 
 	function previewTextFor(path) {
 		const lower = String(path ?? '').toLowerCase();
-		if (lower.endsWith('.png') || mode === 'ocr') {
+		if (lower.endsWith('.png')) {
 			return zh
 				? 'opencode · session/compaction.ts · 溢出检测 184.2k/200k → 工具输出裁剪 -42.8k tokens → 上下文压缩完成。[session.compaction] 已裁剪 42,840 工具输出 token · mcp.dowse 12ms 命中 86 条。'
 				: 'opencode · session/compaction.ts · isOverflow() 184.2k/200k → prune() -42.8k tokens → session.compacted 61.4k (-67%). [session.compaction] pruned 42,840 tool tokens · mcp.dowse 142 matches in 14ms.';
@@ -477,6 +477,10 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					};
 				case 'file_icon':
 					return null;
+				case 'detect_line_editor':
+					return 'VS Code';
+				case 'open_file_at_line':
+					return null;
 				case 'search': {
 					await new Promise((resolvePromise) => setTimeout(resolvePromise, 14));
 					const offset = Number(args.offset ?? 0);
@@ -493,10 +497,35 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					);
 					return { hits, total };
 				}
-				case 'preview':
-					return {
-						segments: highlight(previewTextFor(args.path), lastQueryTokens)
+				case 'preview': {
+					const segs = highlight(previewTextFor(args.path), lastQueryTokens);
+					const lowerPath = String(args.path ?? '').toLowerCase();
+					const isImg = lowerPath.endsWith('.png');
+					const isPdf = lowerPath.endsWith('.pdf');
+					const win0 = {
+						segments: segs,
+						line: isImg || isPdf ? null : lowerPath.endsWith('.ts') ? 14 : 1,
+						page: isPdf ? 4 : null
 					};
+					const windows = lowerPath.endsWith('compaction.ts')
+						? [
+								win0,
+								{
+									segments: highlight(
+										'export async function runCompaction(sessionID: SessionID) {\n  const budget = PRUNE_PROTECT\n  return SessionCompaction.summarize(sessionID, budget)\n}',
+										lastQueryTokens
+									),
+									line: 86,
+									page: null
+								}
+							]
+						: [win0];
+					return {
+						segments: segs,
+						windows,
+						match_count: windows.length
+					};
+				}
 				default:
 					return null;
 			}

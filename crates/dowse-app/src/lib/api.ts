@@ -40,6 +40,14 @@ export function preview(path: string, query: string): Promise<PreviewResult | nu
 	return invoke('preview', { path, query });
 }
 
+export function detectLineEditor(): Promise<string | null> {
+	return invoke('detect_line_editor');
+}
+
+export function openFileAtLine(path: string, line: number | null): Promise<void> {
+	return invoke('open_file_at_line', { path, line });
+}
+
 export function openFile(path: string): Promise<void> {
 	return invoke('open_file', { path });
 }
