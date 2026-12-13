@@ -541,7 +541,7 @@ fn generate_scanned_image_only_pdf(pdf_path: &Path, sentinel: &str) -> Result<()
     let _ = stream.Close();
 
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[px[0], px[1], px[2]]);
     }
 
