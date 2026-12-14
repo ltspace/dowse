@@ -6,6 +6,65 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- **Scanned image-only PDF offline OCR**: Textless scanned PDFs (up to 25 pages per
+  file) automatically render through built-in `Windows.Data.Pdf` into the background
+  `Windows.Media.Ocr` queue with `0 B` of bundled model bloat, preserving 1-based
+  `\x0C` page numbers alongside embedded-text PDFs (#99).
+- **Broader developer & notebook format coverage**: Expanded built-in text/code
+  extraction from 37 to 78+ extensions (`.svelte`, `.astro`, `.kt`, `.swift`,
+  `.dart`, `.zig`, `.proto`, `.graphql`, `.tf`, `.wgsl`, etc.), added well-known
+  extensionless developer files (`Dockerfile`, `Makefile`, `Justfile`, etc.), safe
+  `.env.example` templates, and clean Jupyter `.ipynb` `cells[].source` extraction
+  that skips `outputs` base64 images (#99).
+- **Filename pinyin search & highlighting**: Added filename-only full-pinyin,
+  initial-letter, and common heteronym prefix indexing (`name_autocomplete_prefix`,
+  backward-compatible with schema `v6` and zero body-index bloat) plus CJK filename
+  match highlighting (#99).
+- **In-file multi-match stepper, page/line badges, code coloring & direct editor
+  line-jump**: Added `Searcher::preview_windows`, `[ ‹ 1 / N › ]` (`Alt+↑` / `Alt+↓`)
+  in-file match navigation, 1-based PDF page and code line badges, zero-dependency
+  lexical code syntax highlighting preserving `<mark>`, and zero-console-flash
+  `Cursor` / `VS Code` `--goto file:line` opening via `Ctrl+Shift+Enter` or the
+  interactive line pill (#99).
+- **Dual desktop themes & hardware micro-craft**: Added `Framed Sheet` (light),
+  `Smoked Mica` (dark), and `System` (`auto`) themes with flicker-free opaque
+  rendering, GPU spring selection gliders, and 3x Retina media (#98).
+- **Multi-root Settings manager, cold-start quick-pick & window persistence**:
+  Added full multi-folder management (per-root document counts, add, remove,
+  per-root rebuild, and sequential `rebuild_all_roots`), cold-start 1-click
+  `Desktop / Documents / Downloads` chips with bare drive-root confirmation guard,
+  and persistent user-dragged `window_position` (with multi-monitor clamping and
+  unplugged-monitor fallback) plus `pinned` resident-window state (#99).
+- **AI Agent MCP expansion (`multi_search`, `recent_files`, anchor `preview`,
+  prompts & 1-click client setup)**: Added `multi_search` (parallel synonym fan-out
+  fused via Reciprocal Rank Fusion, `k = 60`), `recent_files` (zero-keyword fast-field
+  `mtime` timeline with relative/ISO `since` and inline OCR excerpts), sibling-safe
+  `path_prefix` directory scoping, multi-window `preview` returning `page`, `line`,
+  and Unicode `char_offset` anchors for direct `read_file_chunk` jumping, 3 built-in
+  MCP prompts (`inspect-latest-screenshot`, `weekly-work-digest`, `deep-doc-research`),
+  and a dedicated `AI / MCP` Settings tab with 1-click setup for Claude Code, Cursor,
+  Claude Desktop, and Codex CLI (#99).
+- **Hardened Secret Firewall**: Added non-overridable credential path isolation
+  (`dowse::is_sensitive_path`) blocking `.env*` (while allowing `.env.example`
+  templates), `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.npmrc`,
+  `terraform.tfstate*`, and private keys (`*.pem`, `*.key`, `id_rsa`, etc.) across
+  indexing, startup reconciliation (purging legacy entries), and MCP reads (#99).
+
+### Changed
+
+- Enforced `32 MiB` per-entry and `96 MiB` per-archive decompressed XML ceilings
+  across `.docx`, `.xlsx`, and `.pptx` extraction to guard against high-ratio zip
+  bombs (#99).
+- Upgraded `tantivy` (`0.27`), `tantivy-jieba` (`0.21`), `pinyin` (`0.11`), `clap`,
+  and frontend `motion` (`14.14`), and added automated CI verification of Tauri
+  Rust/npm package minor-version alignment (#106).
+- Redesigned the bilingual product website (`https://lter.space/dowse/`) and
+  refreshed all 6 multilingual READMEs (#94–#99).
+
 ## [1.3.0] - 2026-12-09
 
 ### Added
@@ -513,7 +572,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/ltspace/dowse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/ltspace/dowse/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ltspace/dowse/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ltspace/dowse/compare/v1.1.0...v1.2.0
