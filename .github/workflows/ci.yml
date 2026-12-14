@@ -40,6 +40,9 @@ jobs:
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
 
+      - name: Check Tauri Rust and npm version alignment
+        run: npm run check:tauri
+
       - name: Test frontend state
         run: npm run test:unit
 

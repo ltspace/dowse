@@ -111,8 +111,15 @@ class CdpClient {
 	}
 }
 
-async function waitForDebugger(port) {
-	for (let attempt = 0; attempt < 150; attempt += 1) {
+async function waitForDebugger(port, child, getStderr = () => '', timeoutMs = 30_000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (child && (child.exitCode !== null || child.signalCode !== null)) {
+			const detail = getStderr().trim();
+			throw new Error(
+				`Browser exited before opening debugger (code=${child.exitCode}, signal=${child.signalCode})${detail ? `: ${detail}` : '.'}`
+			);
+		}
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/json/list`);
 			const pages = await response.json();
@@ -123,7 +130,10 @@ async function waitForDebugger(port) {
 		}
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
 	}
-	throw new Error('Timed out waiting for the browser debugger.');
+	const detail = getStderr().trim();
+	throw new Error(
+		`Timed out waiting for the browser debugger after ${timeoutMs}ms${detail ? `: ${detail}` : '.'}`
+	);
 }
 
 export function installMockRuntime(lang, mode, theme = 'light') {
@@ -639,17 +649,15 @@ async function removeTemporaryProfile(profileDir) {
 	throw new Error(`Could not remove temporary browser profile: ${profileDir}`);
 }
 
-export async function withBrowser(run) {
-	await stat(join(buildDir, 'index.html')).catch(() => {
-		throw new Error('Run `npm run build` before capturing README screenshots.');
-	});
-	const browser = await firstExisting(chromeCandidates);
+async function launchBrowserSession(browser) {
 	const profileDir = await mkdtemp(join(tmpdir(), 'dowse-screenshots-'));
-	const { server, port: appPort } = await serveBuild();
 	const debugServer = createServer();
 	await new Promise((resolvePromise) => debugServer.listen(0, '127.0.0.1', resolvePromise));
 	const debugAddress = debugServer.address();
-	if (!debugAddress || typeof debugAddress === 'string') throw new Error('Could not reserve debugger port.');
+	if (!debugAddress || typeof debugAddress === 'string') {
+		await removeTemporaryProfile(profileDir);
+		throw new Error('Could not reserve debugger port.');
+	}
 	const debugPort = debugAddress.port;
 	await new Promise((resolvePromise) => debugServer.close(resolvePromise));
 	const chromeArgs = [
@@ -666,11 +674,15 @@ export async function withBrowser(run) {
 		chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu');
 	}
 	chromeArgs.push('about:blank');
-	const child = spawn(browser, chromeArgs, { stdio: 'ignore', windowsHide: true });
+	const child = spawn(browser, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+	let stderrBuf = '';
+	child.stderr?.on('data', (chunk) => {
+		if (stderrBuf.length < 4096) stderrBuf += String(chunk);
+	});
 
 	let client;
 	try {
-		const debuggerUrl = await waitForDebugger(debugPort);
+		const debuggerUrl = await waitForDebugger(debugPort, child, () => stderrBuf);
 		client = new CdpClient(debuggerUrl);
 		await client.call('Page.enable');
 		await client.call('Runtime.enable');
@@ -685,15 +697,46 @@ export async function withBrowser(run) {
 		await client.call('Emulation.setDefaultBackgroundColorOverride', {
 			color: { r: 0, g: 0, b: 0, a: 0 }
 		});
-		const baseUrl = `http://127.0.0.1:${appPort}/`;
-		await run(client, baseUrl);
-	} finally {
+		return { child, client, profileDir };
+	} catch (error) {
 		client?.close();
 		child.kill();
 		await Promise.race([once(child, 'exit'), new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))]);
-		await new Promise((resolvePromise) => server.close(resolvePromise));
 		if (profileDir.startsWith(join(tmpdir(), 'dowse-screenshots-'))) {
 			await removeTemporaryProfile(profileDir);
+		}
+		throw error;
+	}
+}
+
+export async function withBrowser(run) {
+	await stat(join(buildDir, 'index.html')).catch(() => {
+		throw new Error('Run `npm run build` before capturing README screenshots.');
+	});
+	const browser = await firstExisting(chromeCandidates);
+	const { server, port: appPort } = await serveBuild();
+	let session;
+	try {
+		try {
+			session = await launchBrowserSession(browser);
+		} catch (firstError) {
+			console.warn('Retrying headless browser launch after startup failure:', firstError?.message ?? firstError);
+			session = await launchBrowserSession(browser);
+		}
+		const baseUrl = `http://127.0.0.1:${appPort}/`;
+		await run(session.client, baseUrl);
+	} finally {
+		session?.client?.close();
+		session?.child?.kill();
+		if (session?.child) {
+			await Promise.race([
+				once(session.child, 'exit'),
+				new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
+			]);
+		}
+		await new Promise((resolvePromise) => server.close(resolvePromise));
+		if (session?.profileDir?.startsWith(join(tmpdir(), 'dowse-screenshots-'))) {
+			await removeTemporaryProfile(session.profileDir);
 		}
 	}
 }
