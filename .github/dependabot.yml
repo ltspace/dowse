@@ -7,7 +7,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Singapore"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
       semver-major-days: 30
@@ -19,9 +19,16 @@ updates:
         versions:
           - ">= 0.42.0, < 0.43.0"
     groups:
+      tauri-patch:
+        patterns:
+          - "tauri*"
+        update-types:
+          - "patch"
       cargo-minor-and-patch:
         patterns:
           - "*"
+        exclude-patterns:
+          - "tauri*"
         update-types:
           - "minor"
           - "patch"
@@ -33,16 +40,39 @@ updates:
       day: "monday"
       time: "09:15"
       timezone: "Asia/Singapore"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
       semver-major-days: 30
       semver-minor-days: 14
       semver-patch-days: 7
+    ignore:
+      # Rust tauri 2.13 / tauri-plugin-dialog 2.9 require Rust 1.94 (via tauri-plugin-fs 2.8),
+      # which exceeds Cargo.toml workspace rust-version = "1.89". Keep npm @tauri-apps/* minor
+      # versions aligned with Cargo.lock until workspace MSRV is raised.
+      - dependency-name: "@tauri-apps/api"
+        versions:
+          - ">= 2.13.0, < 3.0.0"
+      - dependency-name: "@tauri-apps/cli"
+        versions:
+          - ">= 2.13.0, < 3.0.0"
+      - dependency-name: "@tauri-apps/plugin-dialog"
+        versions:
+          - ">= 2.9.0, < 3.0.0"
+      - dependency-name: "@tauri-apps/plugin-opener"
+        versions:
+          - ">= 2.8.0, < 3.0.0"
     groups:
+      tauri-patch:
+        patterns:
+          - "@tauri-apps/*"
+        update-types:
+          - "patch"
       npm-minor-and-patch:
         patterns:
           - "*"
+        exclude-patterns:
+          - "@tauri-apps/*"
         update-types:
           - "minor"
           - "patch"

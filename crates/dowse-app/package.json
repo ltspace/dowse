@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check:tauri": "node scripts/check-tauri-versions.mjs",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "screenshots:readme": "node scripts/capture-readme-screenshots.mjs",
     "screenshots:gif": "node scripts/capture-readme-gif.mjs",
@@ -17,16 +18,16 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-dialog": "^2.8.4",
-    "@tauri-apps/plugin-opener": "2.7.3",
+    "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/plugin-dialog": "~2.8.4",
+    "@tauri-apps/plugin-opener": "~2.7.3",
     "motion": "^14.14.0"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "~2.12.6",
     "svelte": "^5.59.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",

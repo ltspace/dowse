@@ -12,6 +12,7 @@ jobs:
   enable-auto-merge:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
       github.repository == 'ltspace/dowse' &&
       github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -22,10 +23,29 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable rebase auto-merge for patch and minor updates
+      # 1. dependabot.yml 已做过分组过滤的受控组（*-minor-and-patch / tauri-patch）直接开启自动合并；
+      # 2. 未归组的单包 PR（如安全更新）仅放行非 Cargo 0.0.x 的 patch，以及非 Cargo 0.x、非 Tauri 的 minor：
+      #    - Cargo 生态里 0.x -> 0.(x+1)（如 tantivy 0.26 -> 0.27）属于破坏性升级，但 fetch-metadata
+      #      仍标为 semver-minor，需人工核对磁盘索引兼容性与 SCHEMA_VERSION；
+      #    - Tauri 次版本需 Rust crate 与前端 @tauri-apps/* 同步对齐，不能单边自动合并。
+      - name: Enable rebase auto-merge for safe updates
         if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+          steps.metadata.outputs.dependency-group != '' ||
+          (
+            steps.metadata.outputs.update-type == 'version-update:semver-patch' &&
+            !(
+              steps.metadata.outputs.package-ecosystem == 'cargo' &&
+              startsWith(steps.metadata.outputs.previous-version, '0.0.')
+            )
+          ) ||
+          (
+            steps.metadata.outputs.update-type == 'version-update:semver-minor' &&
+            !(
+              steps.metadata.outputs.package-ecosystem == 'cargo' &&
+              startsWith(steps.metadata.outputs.previous-version, '0.')
+            ) &&
+            !contains(steps.metadata.outputs.dependency-names, 'tauri')
+          )
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
