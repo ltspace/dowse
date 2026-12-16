@@ -148,7 +148,7 @@
     </ul>
 
     <h3>AI / MCP（接入编码 Agent）</h3>
-    <p>切换到 <code>AI / MCP</code> 页签，可一键复制面向 <strong>Claude Code</strong>、<strong>Cursor</strong>、<strong>Claude Desktop</strong> 与 <strong>Codex</strong> 的只读 <code>stdio</code> 配置。相比动辄占用 1 GB 内存/显存的本地向量 RAG 或扫全盘的裸 <code>filesystem</code> MCP，<code>dowse mcp</code> 直接复用本机 Tantivy 快照：</p>
+    <p>切换到 <code>AI / MCP</code> 页签，可一键复制面向 <strong>Claude Code</strong>、<strong>Antigravity</strong>、<strong>Claude Desktop</strong> 与 <strong>Codex</strong> 的只读 <code>stdio</code> 配置。相比动辄占用 1 GB 内存/显存的本地向量 RAG 或扫全盘的裸 <code>filesystem</code> MCP，<code>dowse mcp</code> 直接复用本机 Tantivy 快照：</p>
     <ul>
       <li><code>multi_search</code> &amp; <code>search</code>：<code>multi_search</code> 在 <code>&lt;10 ms</code> 内融合 1–10 组词义查询；两者均支持 <code>ext</code>、<code>exclude_ext</code>、<code>path_prefix</code>、<code>exclude_path</code> 过滤，并在结果中返回首处正文命中的 <code>first_line</code> / <code>first_page</code> 锚点。</li>
       <li><code>recent_files</code>：按 <code>"30m"</code>、<code>"24h"</code>、<code>"7d"</code> 拉取近期改动文件（支持 <code>kind="image"</code>、<code>ext</code>、<code>path_prefix</code>）与内联 OCR/正文摘录，无需关键词即可查刚截的报错图或汇总周报。</li>

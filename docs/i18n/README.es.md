@@ -52,9 +52,9 @@ codex mcp add dowse -- dowse mcp
 ```
 
 <details>
-<summary><b>JSON para Cursor / Claude Desktop · Instalación con Cargo · Compilar desde el código fuente</b></summary>
+<summary><b>JSON para Antigravity / Claude Desktop · Instalación con Cargo · Compilar desde el código fuente</b></summary>
 
-**Cursor / Claude Desktop (`mcpServers` JSON):**
+**Antigravity / Claude Desktop (`mcpServers` JSON):**
 
 ```json
 {

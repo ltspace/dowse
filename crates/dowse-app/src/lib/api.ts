@@ -263,7 +263,7 @@ export function getRecommendedDirs(): Promise<RecommendedDir[]> {
 	return invoke('get_recommended_dirs');
 }
 
-/// 获取当前版本号、`dowse` CLI 路径及 Claude Code / Cursor / Claude Desktop MCP 配置。
+/// 获取当前版本号、`dowse` CLI 路径及 Claude Code / Antigravity / Claude Desktop MCP 配置。
 export function getMcpInfo(): Promise<McpInfo> {
 	return invoke('get_mcp_info');
 }

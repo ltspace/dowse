@@ -921,7 +921,7 @@ fn build_mcp_info_for_binary(version: &str, binary_path: String) -> McpInfoDto {
 }
 
 /// 返回当前应用版本号、`dowse` CLI 可执行文件路径，以及可直接复制的 Claude Code /
-/// Cursor / Claude Desktop / Codex CLI MCP 接入配置。
+/// Antigravity / Claude Desktop / Codex CLI MCP 接入配置。
 #[tauri::command]
 pub fn get_mcp_info() -> McpInfoDto {
     let exe = std::env::current_exe().ok();

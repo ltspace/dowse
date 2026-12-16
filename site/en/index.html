@@ -116,7 +116,7 @@
       <div class="hero-head">
         <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.4.0 · Native Rust + Tantivy</span></div>
         <h1>Forgot the filename? Search inside.</h1>
-        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs (including image-only scans), Office docs, notebooks, 75+ code formats, and screenshots. Jump straight to matched lines in your preferred editor, and give Claude Code or Codex local multimodal memory via <code>dowse mcp</code>.</p>
+        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs (including image-only scans), Office docs, notebooks, 75+ code formats, and screenshots. Jump straight to matched lines in your preferred editor, and give Claude Code, Antigravity, or Codex local multimodal memory via <code>dowse mcp</code>.</p>
         <div class="cta">
           <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.4.0 (~15 MB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">User guide</a>
@@ -305,7 +305,7 @@
         <div class="split-chapter">
           <div class="split-copy">
             <h2>Local multimodal memory for coding agents</h2>
-            <p>Skip 1 GB local embedding models and raw <code>filesystem</code> MCPs that grep blindly across your disk. <code>dowse mcp</code> serves a read-only Tantivy snapshot over <code>stdio</code> (<code>&lt;15 ms</code> typical query latency) backed by the Secret Firewall—giving Claude Code, Cursor, Claude Desktop, and Codex instant recall across Office docs, scanned PDFs, screenshots, and code, plus 3 built-in prompts (<code>inspect-latest-screenshot</code>, <code>weekly-work-digest</code>, <code>deep-doc-research</code>) and 1-click setup in Settings (<code>AI / MCP</code>).</p>
+            <p>Skip 1 GB local embedding models and raw <code>filesystem</code> MCPs that grep blindly across your disk. <code>dowse mcp</code> serves a read-only Tantivy snapshot over <code>stdio</code> (<code>&lt;15 ms</code> typical query latency) backed by the Secret Firewall—giving Claude Code, Antigravity, Claude Desktop, and Codex instant recall across Office docs, scanned PDFs, screenshots, and code, plus 3 built-in prompts (<code>inspect-latest-screenshot</code>, <code>weekly-work-digest</code>, <code>deep-doc-research</code>) and 1-click setup in Settings (<code>AI / MCP</code>).</p>
             <div class="mcp-manifest">
               <div class="mcp-tool-row">
                 <code>multi_search</code>
@@ -338,7 +338,7 @@
             <div class="mcp-terminal-bar">
               <div class="mcp-tabs" role="tablist" aria-label="MCP client setup">
                 <button type="button" class="mcp-tab is-active" role="tab" aria-selected="true" aria-controls="pane-claude" id="tab-mcp-claude" data-mcp-tab="claude">Claude Code</button>
-                <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-json" id="tab-mcp-json" data-mcp-tab="json">Cursor / Desktop</button>
+                <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-json" id="tab-mcp-json" data-mcp-tab="json">Antigravity / Desktop</button>
                 <button type="button" class="mcp-tab" role="tab" aria-selected="false" aria-controls="pane-codex" id="tab-mcp-codex" data-mcp-tab="codex">Codex</button>
               </div>
               <button type="button" class="copy-btn" data-copy-active>Copy</button>

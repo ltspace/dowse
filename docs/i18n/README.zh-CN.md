@@ -53,9 +53,9 @@ codex mcp add dowse -- dowse mcp
 ```
 
 <details>
-<summary><b>Cursor / Claude Desktop JSON 配置 · Cargo 安装 · 从源码构建</b></summary>
+<summary><b>Antigravity / Claude Desktop JSON 配置 · Cargo 安装 · 从源码构建</b></summary>
 
-**Cursor / Claude Desktop（`mcpServers` JSON）：**
+**Antigravity / Claude Desktop（`mcpServers` JSON）：**
 
 ```json
 {
@@ -123,7 +123,7 @@ cd crates\dowse-app && npm install && npx tauri build
   <img src="../screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果、语法高亮预览、文内命中步进与行号跳转胶囊">
 </p>
 
-### 3. 一行命令，给 Claude Code / Codex / Cursor 装上本机多模态记忆
+### 3. 一行命令，给 Claude Code / Codex / Antigravity 装上本机多模态记忆
 
 不必折腾动辄上 GB 的本地向量模型，也不用让 Agent 拿裸 `filesystem` 在硬盘上盲 `grep`。接入只读 `dowse mcp` 后，你的编码助手可以直接响应：
 
