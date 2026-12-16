@@ -1370,6 +1370,302 @@ pre code {
   overflow-x: auto;
 }
 
+/* ---------------- AI / MCP Measured Telemetry Block ---------------- */
+.mcp-bench {
+  margin-top: clamp(52px, 6vw, 76px);
+  padding-top: clamp(44px, 5vw, 60px);
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+.mcp-bench-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 24px;
+  margin-bottom: 24px;
+}
+.bench-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: var(--accent-bright);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.bench-eyebrow::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.mcp-bench-head h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(22px, 2.1vw, 28px);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+}
+.bench-corpus-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 200, 232, 0.22);
+  background: rgba(120, 200, 232, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--accent-bright);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mcp-bench-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.bench-kpi {
+  position: relative;
+  padding: 20px 22px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(22, 27, 39, 0.78) 0%, rgba(12, 15, 22, 0.85) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.bench-kpi.is-hero {
+  border-color: rgba(120, 200, 232, 0.24);
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(120, 200, 232, 0.13) 0%, transparent 62%),
+    linear-gradient(180deg, rgba(22, 27, 39, 0.85) 0%, rgba(12, 15, 22, 0.92) 100%);
+}
+.bench-kpi-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: clamp(26px, 2.5vw, 34px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(180deg, #ffffff 10%, #a5e1fa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.bench-kpi-unit {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+  -webkit-text-fill-color: var(--ink-muted);
+}
+.bench-kpi-label {
+  margin-top: 8px;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.bench-kpi-sub {
+  margin-top: 3px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mcp-bench-ledger {
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #0b0e14;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 28px 68px -18px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+}
+.mcp-bench-ledger-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 11px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: linear-gradient(180deg, #161b27 0%, #11151f 100%);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.bench-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.bench-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.bench-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.bench-dot.is-without {
+  background: rgba(248, 113, 113, 0.65);
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.25);
+}
+.bench-dot.is-dowse {
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.mcp-bench-row {
+  display: grid;
+  grid-template-columns: minmax(210px, 0.95fr) minmax(0, 1.75fr) 156px;
+  align-items: center;
+  gap: 14px 20px;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  transition: background 0.16s ease;
+}
+.mcp-bench-row:last-child { border-bottom: 0; }
+.mcp-bench-row:hover { background: rgba(120, 200, 232, 0.03); }
+
+.bench-task strong {
+  display: block;
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.bench-task span {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.bench-bars {
+  display: grid;
+  gap: 8px;
+}
+.bench-bar-line {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.bench-side {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.bench-bar-line.is-dowse .bench-side {
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+.bench-bar-wrap {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 216px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.bench-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 64px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  overflow: hidden;
+}
+.bench-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+.bench-fill.is-slow {
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.34) 0%, rgba(248, 113, 113, 0.62) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.bench-fill.is-blind {
+  width: 100% !important;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(248, 113, 113, 0.14),
+    rgba(248, 113, 113, 0.14) 5px,
+    rgba(255, 255, 255, 0.02) 5px,
+    rgba(255, 255, 255, 0.02) 10px
+  );
+}
+.bench-fill.is-fast {
+  min-width: 10px;
+  background: linear-gradient(90deg, var(--accent-deep) 0%, var(--accent) 70%, var(--accent-bright) 100%);
+  box-shadow: 0 0 12px rgba(120, 200, 232, 0.45);
+}
+.bench-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bench-bar-line.is-without .bench-metric {
+  color: var(--ink-muted);
+}
+.bench-bar-line.is-dowse .bench-metric {
+  color: var(--ink);
+  font-weight: 600;
+}
+.bench-tok {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--ink-body);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.bench-delta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 200, 232, 0.25);
+  background: rgba(120, 200, 232, 0.1);
+  color: var(--accent-bright);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mcp-bench-foot {
+  margin: 14px 0 0;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.mcp-bench-foot code { font-size: 12px; }
+
 /* ---------------- Precision Comparison Ledger ---------------- */
 .table-wrap {
   overflow-x: auto;
@@ -1749,6 +2045,9 @@ footer a:hover { color: var(--accent); }
   .split-chapter { grid-template-columns: 1fr; }
   .keyboard-deck { grid-template-columns: 1fr; }
   .unboxed-columns, .steps-row { grid-template-columns: 1fr; }
+  .mcp-bench-kpis { grid-template-columns: 1fr; }
+  .mcp-bench-row { grid-template-columns: 1fr; gap: 10px; }
+  .bench-delta { justify-self: start; }
 }
 
 @media (max-width: 640px) {
@@ -1764,6 +2063,8 @@ footer a:hover { color: var(--accent); }
   .tab-glider { display: none; }
   .stage-tabs .stage-tab.is-active { background: var(--surface-2); }
   .spec-list li, .mcp-tool-row { grid-template-columns: 1fr; gap: 4px; }
+  .bench-bar-line { grid-template-columns: 1fr; gap: 4px; }
+  .bench-bar-wrap { display: flex; flex-wrap: wrap; }
   .cta { flex-direction: column; align-items: stretch; }
   .button, .cta-link { width: 100%; }
   .studio-stage { padding: 12px; border-radius: 15px; }

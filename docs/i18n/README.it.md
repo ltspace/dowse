@@ -126,9 +126,21 @@ Rispetta **`.gitignore` / `.dowseignore`**, limita i file di testo/log enormi ai
 
 Smetti di sprecare token con `grep` alla cieca o pesanti stack vettoriali. Con `dowse mcp`, il tuo assistente risponde subito a richieste come:
 
-- *"Correggi l'errore nello screenshot che ho appena salvato."* (cronologia `recent_files` + OCR inline)
+- *"Correggi l'errore nello screenshot che ho appena salvato."* (`recent_files` in `3,25 ms` + OCR inline)
 - *"Trova la specifica PDF sul rate limiter e il codice corrispondente."* (`multi_search` RRF in `<10 ms` + ancore `first_line`/`first_page` e lettura `char_offset`)
 - *"Prepara il riepilogo settimanale dai documenti modificati questa settimana."* (prompt integrato `weekly-work-digest`)
+
+**Benchmark reale con agenti IA** *(26 repo · 9.911 documenti indicizzati · indice da 96,2 MB · mediana a caldo `dowse mcp` stdio)*:
+
+| Attività dell'agente | Senza Dowse (PowerShell / `grep`) | Con `dowse mcp` | Impatto |
+|---|---|---|---|
+| **Ricerca in 1 repo** *(Rust+Node)* | `25.932 ms` (`Get-ChildItem -Recurse` filtrato; senza filtro si blocca `23,2 s` prima del 1° file) | **`5,76 ms`** *(cerca in tutti i 26 repo · `1.740 B` / ~394 tok; CLI a freddo `88,6 ms`)* | **~4.500× più veloce** |
+| **Ricerca su 25–26 repo Git** | `4.789 ms` (ciclo `git grep` · `3.857 B` grezzi non ordinati · salta doc/non tracciati) | **`5,76 ms`** *(1 chiamata MCP · Top 5 BM25 + `first_line` · `1.740 B`)* | **~830× più veloce · <½ contesto** |
+| **Richiamo bilingue / sinonimi** *(3x)* | `3+` turni sequenziali + deduplica manuale | **`76,13 ms`** *(1 chiamata `multi_search` RRF · `2.178 B` / ~502 tok)* | **1 chiamata vs 3+ turni** |
+| **Testo in PDF compresso** | `28,1 ms` · **0 risultati** *(grep è cieco ai flussi PDF)* | **`3,48 ms`** *(`first_page: 1` + estratto · `565 B` / ~105 tok)* | **0 risultati → ancora di pagina** |
+| **230 screenshot** *(261 MB)* | `14.713 ms` · **0 risultati** *(o ~200k+ token vision nel cloud)* | **`4,63 ms`** *(estratto OCR offline · `810 B` / ~138 tok · 0 upload)* | **~3.170× più veloce · -99,9% token** |
+
+> Elimina i blocchi ricorsivi di PowerShell, taglia i token sprecati con le ancore `first_line` / `first_page` e sblocca PDF e screenshot al 100% offline.
 
 **Rigorosamente di sola lettura e sicuro:** `read_file_chunk` legge solo gli snapshot indicizzati e il **firewall dei segreti** blocca `.env*` (eccetto `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate` e chiavi private (`*.pem`, `*.key`, `id_rsa`) durante l'indicizzazione.
 
