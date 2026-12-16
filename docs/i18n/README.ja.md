@@ -1,7 +1,7 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | 日本語 | [한국어](README.ko.md) | [Español](README.es.md) | [Italiano](README.it.md)
+[English](../../README.md) | [简体中文](README.zh-CN.md) | 日本語 | [한국어](README.ko.md) | [Español](README.es.md) | [Italiano](README.it.md)
 
 <p align="center">
-  <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse ロゴ">
+  <img src="../../crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse ロゴ">
 </p>
 
 <h1 align="center">dowse</h1>
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.gif" alt="Dowse ライブデモ：入力即検索、コード構文色分けプレビュー、画像 OCR 拡大ビューアー、設定画面">
+  <img src="../screenshots/demo.gif" alt="Dowse ライブデモ：入力即検索、コード構文色分けプレビュー、画像 OCR 拡大ビューアー、設定画面">
 </p>
 
 ---
@@ -96,17 +96,17 @@ cd crates\dowse-app && npm install && npx tauri build
 日付名だけのエラー画面スクショや、テキスト層のない押印済み PDF 契約書も検索可能。Windows 標準の `Windows.Data.Pdf` と `Windows.Media.Ocr` をバックグラウンドで連携し（1 ファイル最大 25 ページ）、**1 GB のモデルダウンロードも Copilot+ NPU もクラウド送信も不要**です。
 
 <p align="center">
-  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="スクリーンショット内エラーコード ERR_TAX_403 を OCR 検索し該当 PDF 規定へ移動するデモ">
+  <img src="../screenshots/demo-ocr-pdf.gif" alt="スクリーンショット内エラーコード ERR_TAX_403 を OCR 検索し該当 PDF 規定へ移動するデモ">
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/ocr-preview.png" alt="画像 OCR プレビュー、1%-800% 拡大ビューアー、ハイライト付き OCR ドロワー">
+      <img src="../screenshots/ocr-preview.png" alt="画像 OCR プレビュー、1%-800% 拡大ビューアー、ハイライト付き OCR ドロワー">
       <br><sub><b>1%–800% ズームビューアー &amp; OCR ドロワー</b> — 細かい文字も拡大確認してそのままコピー</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="3 タブ構成の Dowse 設定パネル">
+      <img src="../screenshots/settings.png" alt="3 タブ構成の Dowse 設定パネル">
       <br><sub><b>3 タブ設定（<code>Ctrl+,</code>）</b> — テーマ即時切替・エディター選択・マルチフォルダー &amp; MCP</sub>
     </td>
   </tr>
@@ -119,7 +119,7 @@ cd crates\dowse-app && npm install && npx tauri build
 `.gitignore` / `.dowseignore` の尊重、肥大化した CSV・ログの **先頭 32 KB のみインデックス化**、クラウドプレースホルダー除外、4 種の内蔵 JSON プリセット、`dowse inspect` 事前見積もりで開発ワークスペースも肥大化させません。
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="ライブ検索結果、構文ハイライト付きプレビュー、一致ステッパー、行ジャンプバッジを示す Dowse オーバーレイ">
+  <img src="../screenshots/hero.png" alt="ライブ検索結果、構文ハイライト付きプレビュー、一致ステッパー、行ジャンプバッジを示す Dowse オーバーレイ">
 </p>
 
 ### 3. AI エージェントのためのローカルマルチモーダル記憶 — 1 GB モデルも秘密情報漏洩もなし
@@ -225,9 +225,9 @@ dowse mcp                                           # 読み取り専用 stdio M
 
 ## プライバシーとライセンス
 
-インデックスと設定は端末内（既定 `%LOCALAPPDATA%\dowse\data`、設定から別ドライブへ安全移行可）のみに保存され、通信やテレメトリは一切ありません。詳細は [PRIVACY.md](PRIVACY.md) をご覧ください。
+インデックスと設定は端末内（既定 `%LOCALAPPDATA%\dowse\data`、設定から別ドライブへ安全移行可）のみに保存され、通信やテレメトリは一切ありません。詳細は [PRIVACY.md](../PRIVACY.md) をご覧ください。
 
-コントリビュート歓迎（[CONTRIBUTING.md](CONTRIBUTING.md)）。[MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) のデュアルライセンスです。
+コントリビュート歓迎（[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)）。[MIT](../../LICENSE-MIT) または [Apache-2.0](../../LICENSE-APACHE) のデュアルライセンスです。
 
 ---
 

@@ -50,4 +50,4 @@ smoke test before merge.
 
 ## License
 
-By contributing, you agree your contributions are dual-licensed under [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE), same as the rest of the project.
+By contributing, you agree your contributions are dual-licensed under [MIT](../LICENSE-MIT) and [Apache-2.0](../LICENSE-APACHE), same as the rest of the project.

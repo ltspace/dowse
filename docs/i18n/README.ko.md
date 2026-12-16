@@ -1,7 +1,7 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | 한국어 | [Español](README.es.md) | [Italiano](README.it.md)
+[English](../../README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | 한국어 | [Español](README.es.md) | [Italiano](README.it.md)
 
 <p align="center">
-  <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse 로고">
+  <img src="../../crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse 로고">
 </p>
 
 <h1 align="center">dowse</h1>
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.gif" alt="Dowse 라이브 데모: 타이핑 즉시 검색, 구문 강조 코드 미리보기, 이미지 OCR 확대 뷰어, 설정 패널">
+  <img src="../screenshots/demo.gif" alt="Dowse 라이브 데모: 타이핑 즉시 검색, 구문 강조 코드 미리보기, 이미지 OCR 확대 뷰어, 설정 패널">
 </p>
 
 ---
@@ -96,17 +96,17 @@ cd crates\dowse-app && npm install && npx tauri build
 날짜로만 저장된 오류 스크린샷이나 텍스트 층이 없는 도장 찍힌 스캔 계약서도 바로 검색됩니다. Windows 내장 `Windows.Data.Pdf` + `Windows.Media.Ocr`를 백그라운드에서 실행하며(파일당 최대 25페이지), **GB급 AI 모델도 Copilot+ NPU도 네트워크 업로드도 필요 없습니다.**
 
 <p align="center">
-  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="오프라인 OCR로 Slack 스크린샷의 ERR_TAX_403을 찾고 관련 PDF로 바로 이동하는 데모">
+  <img src="../screenshots/demo-ocr-pdf.gif" alt="오프라인 OCR로 Slack 스크린샷의 ERR_TAX_403을 찾고 관련 PDF로 바로 이동하는 데모">
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/ocr-preview.png" alt="1%-800% 이미지 확대 뷰어와 일치어 강조 OCR 서랍">
+      <img src="../screenshots/ocr-preview.png" alt="1%-800% 이미지 확대 뷰어와 일치어 강조 OCR 서랍">
       <br><sub><b>1%–800% 줌 뷰어 &amp; OCR 서랍</b> — 작은 글씨도 확대 확인 후 바로 복사</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="3탭 Dowse 설정 패널">
+      <img src="../screenshots/settings.png" alt="3탭 Dowse 설정 패널">
       <br><sub><b>3탭 설정 (<code>Ctrl+,</code>)</b> — 실시간 테마·에디터 선택·다중 루트 &amp; 1클릭 MCP</sub>
     </td>
   </tr>
@@ -119,7 +119,7 @@ cd crates\dowse-app && npm install && npx tauri build
 `.gitignore` / `.dowseignore` 준수, 대용량 CSV·로그의 **앞부분 32 KB만 인덱싱**, 클라우드 자리 표시자 건너뛰기, 4종 내장 JSON 프리셋 및 `dowse inspect` 사전 점검으로 코드 워크스페이스도 깔끔하게 유지합니다.
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="실시간 검색 결과, 구문 강조 미리보기, 일치 이동기, 에디터 줄 점프 배지를 보여주는 Dowse 오버레이">
+  <img src="../screenshots/hero.png" alt="실시간 검색 결과, 구문 강조 미리보기, 일치 이동기, 에디터 줄 점프 배지를 보여주는 Dowse 오버레이">
 </p>
 
 ### 3. 1 GB 임베딩도 시크릿 유출도 없는 AI 에이전트용 로컬 멀티모달 메모리
@@ -225,9 +225,9 @@ dowse mcp                                           # 읽기 전용 stdio MCP �
 
 ## 개인정보 보호 및 라이선스
 
-인덱스와 설정은 사용자 PC(`%LOCALAPPDATA%\dowse\data`, 설정에서 이전 가능)에만 저장되며 네트워크 요청이나 텔레메트리가 전혀 없습니다. 자세한 내용은 [PRIVACY.md](PRIVACY.md)를 확인하세요.
+인덱스와 설정은 사용자 PC(`%LOCALAPPDATA%\dowse\data`, 설정에서 이전 가능)에만 저장되며 네트워크 요청이나 텔레메트리가 전혀 없습니다. 자세한 내용은 [PRIVACY.md](../PRIVACY.md)를 확인하세요.
 
-기여는 언제든 환영합니다([CONTRIBUTING.md](CONTRIBUTING.md)). [MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 이중 라이선스로 배포됩니다.
+기여는 언제든 환영합니다([CONTRIBUTING.md](../../.github/CONTRIBUTING.md)). [MIT](../../LICENSE-MIT) 또는 [Apache-2.0](../../LICENSE-APACHE) 이중 라이선스로 배포됩니다.
 
 ---
 

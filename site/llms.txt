@@ -12,7 +12,7 @@
 - [Source repository](https://github.com/ltspace/dowse): Rust / Tauri 2 / Svelte 5 source, issues, releases, and design documents.
 - [Latest Windows release](https://github.com/ltspace/dowse/releases/latest): ~`15 MB` NSIS installer (with bundled `dowse` CLI sidecar) and SHA-256 `checksums.txt`.
 - [Rust API documentation](https://docs.rs/dowse): Library and CLI documentation.
-- [Privacy statement](https://github.com/ltspace/dowse/blob/main/PRIVACY.md): Local storage, Secret Firewall, zero telemetry, and MCP boundaries.
+- [Privacy statement](https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md): Local storage, Secret Firewall, zero telemetry, and MCP boundaries.
 
 ## Verified capabilities (`v1.4.0`)
 

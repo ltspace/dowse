@@ -1,7 +1,7 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | Italiano
+[English](../../README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | Italiano
 
 <p align="center">
-  <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="Logo di dowse">
+  <img src="../../crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="Logo di dowse">
 </p>
 
 <h1 align="center">dowse</h1>
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.gif" alt="Demo live di Dowse: ricerca istantanea durante la digitazione, anteprima codice con sintassi colorata, visualizzatore zoom OCR e impostazioni">
+  <img src="../screenshots/demo.gif" alt="Demo live di Dowse: ricerca istantanea durante la digitazione, anteprima codice con sintassi colorata, visualizzatore zoom OCR e impostazioni">
 </p>
 
 ---
@@ -96,17 +96,17 @@ cd crates\dowse-app && npm install && npx tauri build
 Gli screenshot salvati come `Screenshot (42).png` e i contratti PDF scansionati senza livello testo sono invisibili ai launcher di nomi file. Dowse integra localmente `Windows.Data.Pdf` e `Windows.Media.Ocr` in background (fino a 25 pagine/file) — **zero download di modelli da gigabyte, nessuna NPU Copilot+ richiesta, zero caricamenti cloud**.
 
 <p align="center">
-  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Demo dowse che individua un codice di errore in uno screenshot Slack tramite OCR offline e apre il PDF corrispondente">
+  <img src="../screenshots/demo-ocr-pdf.gif" alt="Demo dowse che individua un codice di errore in uno screenshot Slack tramite OCR offline e apre il PDF corrispondente">
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/ocr-preview.png" alt="Anteprima immagine OCR con zoom 1%-800% e pannello testo OCR evidenziato">
+      <img src="../screenshots/ocr-preview.png" alt="Anteprima immagine OCR con zoom 1%-800% e pannello testo OCR evidenziato">
       <br><sub><b>Visualizzatore Zoom 1%–800% &amp; Pannello OCR</b> — controlla caratteri minuscoli e copia il testo</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="Pannello Impostazioni a 3 schede di Dowse">
+      <img src="../screenshots/settings.png" alt="Pannello Impostazioni a 3 schede di Dowse">
       <br><sub><b>Impostazioni a 3 schede (<code>Ctrl+,</code>)</b> — temi live, scelta editor, multi-cartella e MCP</sub>
     </td>
   </tr>
@@ -119,7 +119,7 @@ Cerca nomi file in pinyin cinese (`baoxiao`, `bxgf`), testo CJK, codifica GBK o 
 Rispetta **`.gitignore` / `.dowseignore`**, limita i file di testo/log enormi ai **primi 32 KB**, salta i segnaposto cloud (OneDrive / iCloud / Synology) e offre **4 preset JSON condivisibili** oltre alla simulazione `dowse inspect`.
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="Overlay desktop di dowse con risultati in tempo reale, anteprima evidenziata e badge di salto alla riga">
+  <img src="../screenshots/hero.png" alt="Overlay desktop di dowse con risultati in tempo reale, anteprima evidenziata e badge di salto alla riga">
 </p>
 
 ### 3. Memoria multimodale locale per agenti IA — zero modelli da 1 GB, zero fughe di segreti
@@ -225,9 +225,9 @@ Prompt integrati (`Ctrl+,` → `AI / MCP`): `inspect-latest-screenshot`, `weekly
 
 ## Privacy e licenza
 
-L'indice e le impostazioni restano esclusivamente sul tuo computer (`%LOCALAPPDATA%\dowse\data`, spostabile dalle Impostazioni), con zero rete e zero telemetria. Vedi [PRIVACY.md](PRIVACY.md).
+L'indice e le impostazioni restano esclusivamente sul tuo computer (`%LOCALAPPDATA%\dowse\data`, spostabile dalle Impostazioni), con zero rete e zero telemetria. Vedi [PRIVACY.md](../PRIVACY.md).
 
-Contributi benvenuti in [CONTRIBUTING.md](CONTRIBUTING.md). Doppia licenza [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
+Contributi benvenuti in [CONTRIBUTING.md](../../.github/CONTRIBUTING.md). Doppia licenza [MIT](../../LICENSE-MIT) o [Apache-2.0](../../LICENSE-APACHE).
 
 ---
 

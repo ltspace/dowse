@@ -1,4 +1,4 @@
-English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Italiano](README.it.md)
+English | [简体中文](docs/i18n/README.zh-CN.md) | [日本語](docs/i18n/README.ja.md) | [한국어](docs/i18n/README.ko.md) | [Español](docs/i18n/README.es.md) | [Italiano](docs/i18n/README.it.md)
 
 <p align="center">
   <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse logo">
@@ -235,9 +235,9 @@ Built-in MCP prompts (`AI / MCP` tab in `Ctrl+,` Settings): `inspect-latest-scre
 
 ## Privacy, Contributing & License
 
-Your index and config stay strictly on your machine (`%LOCALAPPDATA%\dowse\data` by default, movable in Settings). Zero network requests, zero telemetry, verifiable SHA-256 `checksums.txt` on every release. See [PRIVACY.md](PRIVACY.md).
+Your index and config stay strictly on your machine (`%LOCALAPPDATA%\dowse\data` by default, movable in Settings). Zero network requests, zero telemetry, verifiable SHA-256 `checksums.txt` on every release. See [PRIVACY.md](docs/PRIVACY.md).
 
-Contributions and feedback are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Contributions and feedback are welcome — see [CONTRIBUTING.md](.github/CONTRIBUTING.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## A note
 

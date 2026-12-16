@@ -54,7 +54,7 @@
   ],
   "keywords": ["search", "full-text", "windows", "local", "chinese", "ocr", "files"],
   "license": "MIT OR Apache-2.0",
-  "privacy_policies": ["https://github.com/ltspace/dowse/blob/main/PRIVACY.md"],
+  "privacy_policies": ["https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md"],
   "compatibility": {
     "platforms": ["win32"]
   }

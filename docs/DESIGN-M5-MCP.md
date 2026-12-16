@@ -39,7 +39,7 @@ agent 直接可读。所有工具都声明 outputSchema。read_file_chunk 只查
 
 ## 四、随附一份 SKILL.md
 
-面向 Claude Code 的技能说明放仓库 `skill/SKILL.md`：一段话说明 dowse 是什么、
+面向 Claude Code 的技能说明放仓库 `integrations/skill/SKILL.md`：一段话说明 dowse 是什么、
 四个工具怎么组合用（先 search，再按需 preview/read_file_chunk）、结果里 path 可直接喂给
 Read/资源管理器。参照 wx-cli 用 skills CLI 分发的做法，公开后支持
 `npx skills add ltspace/dowse`。

@@ -1,7 +1,7 @@
-[English](README.md) | 简体中文 | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Italiano](README.it.md)
+[English](../../README.md) | 简体中文 | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Italiano](README.it.md)
 
 <p align="center">
-  <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse logo">
+  <img src="../../crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="dowse logo">
 </p>
 
 <h1 align="center">dowse</h1>
@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.zh-CN.gif" alt="dowse 实时演示：在 opencode 代码库中输入即搜、代码高亮预览、图片 OCR 与放大查看以及设置面板">
+  <img src="../screenshots/demo.zh-CN.gif" alt="dowse 实时演示：在 opencode 代码库中输入即搜、代码高亮预览、图片 OCR 与放大查看以及设置面板">
 </p>
 
 ---
@@ -97,17 +97,17 @@ cd crates\dowse-app && npm install && npx tauri build
 聊天报错截图只有时间戳文件名、盖章合同/发票扫描件连一层文字都没有？Dowse 直接串联 Windows 原生 `Windows.Data.Pdf` 与 `Windows.Media.Ocr` 在后台离线识字（扫描 PDF 自动识别前 25 页）——**0 字节模型膨胀、无需 Copilot+ NPU、零联网上传**。
 
 <p align="center">
-  <img src="docs/screenshots/demo-ocr-pdf.zh-CN.gif" alt="dowse 实景演示：输入「报销 发票」秒搜微信报销驳回截图中的 OCR 文字，放大核对细节并下切至中文 PDF 财务制度">
+  <img src="../screenshots/demo-ocr-pdf.zh-CN.gif" alt="dowse 实景演示：输入「报销 发票」秒搜微信报销驳回截图中的 OCR 文字，放大核对细节并下切至中文 PDF 财务制度">
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/ocr-preview.zh-CN.png" alt="dowse 图片 OCR 预览：1%–800% 缩放查看器与高亮 OCR 文本抽屉">
+      <img src="../screenshots/ocr-preview.zh-CN.png" alt="dowse 图片 OCR 预览：1%–800% 缩放查看器与高亮 OCR 文本抽屉">
       <br><sub><b>1%–800% 看图与高亮 OCR 抽屉</b> — 密排小字无级放大核对，一键复制识别文本</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.zh-CN.png" alt="dowse 三栏设置面板（通用、索引与规则、AI / MCP）">
+      <img src="../screenshots/settings.zh-CN.png" alt="dowse 三栏设置面板（通用、索引与规则、AI / MCP）">
       <br><sub><b>三栏设置（<code>Ctrl+,</code>）</b> — 实时切换主题与跳行编辑器、筛选管理多目录与一键 MCP</sub>
     </td>
   </tr>
@@ -120,7 +120,7 @@ cd crates\dowse-app && npm install && npx tauri build
 担心把代码仓接进全文索引会体积爆炸？Dowse 默认尊重 **`.gitignore` / `.dowseignore`**，对超限大 CSV/日志仅截取**前 32 KB 头部**，自动跳过云盘未下载占位符，并提供 **4 套内置与可导出 JSON 规则预设**及 `dowse inspect` 干跑体检。
 
 <p align="center">
-  <img src="docs/screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果、语法高亮预览、文内命中步进与行号跳转胶囊">
+  <img src="../screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果、语法高亮预览、文内命中步进与行号跳转胶囊">
 </p>
 
 ### 3. 一行命令，给 Claude Code / Codex / Cursor 装上本机多模态记忆
@@ -227,7 +227,7 @@ dowse mcp                                           # 启动基于 stdio 的只�
 
 - **双 crate 架构**：`dowse`（Tantivy BM25 + RRF 核心、`jieba`/拼音、`chardetng`、抽取器、密钥防火墙、WinRT OCR、CLI 与 MCP）+ `dowse-app`（Tauri 2 + Svelte 5 桌面浮窗，严格通过库 API 调用核心层）。
 - **两级索引更新**：运行期文件监听（`500 ms` 防抖合批）+ 启动对账，具备管理员权限的 NTFS 卷透明升级 MFT / USN Journal；全量重建采用分代原子切换（`active_generation`），换盘支持 `复制 → 校验 → 切换`。
-- **设计文档（中文）**：[M2 — 浮窗](docs/DESIGN-M2-浮窗.md) · [M3 — 增量索引](docs/DESIGN-M3-增量索引.md) · [M4 — OCR 管线](docs/DESIGN-M4-OCR管线.md) · [M5 — MCP 服务器](docs/DESIGN-M5-MCP.md) · [M6 — NTFS 快速层](docs/DESIGN-M6-NTFS快速层.md) · [M7 — 多根索引](docs/DESIGN-M7-多根索引.md)
+- **设计文档（中文）**：[M2 — 浮窗](../DESIGN-M2-浮窗.md) · [M3 — 增量索引](../DESIGN-M3-增量索引.md) · [M4 — OCR 管线](../DESIGN-M4-OCR管线.md) · [M5 — MCP 服务器](../DESIGN-M5-MCP.md) · [M6 — NTFS 快速层](../DESIGN-M6-NTFS快速层.md) · [M7 — 多根索引](../DESIGN-M7-多根索引.md)
 - **路线图**：M1–M8 已于 `v1.4.0` 发布 · 工作区防污染、规则预设、`inspect`、单根策略、自选编辑器跳行与多目录体验打磨（`feat-v1-5-workspace-ready`）· 语义向量混合检索（探索中）。
 
 </details>
@@ -236,9 +236,9 @@ dowse mcp                                           # 启动基于 stdio 的只�
 
 ## 隐私与开源协议
 
-所有索引与配置均严格保存在本机（默认为 `%LOCALAPPDATA%\dowse\data`，可在设置中换盘迁移），零网络请求、零遥测，每次发布均附带 SHA-256 `checksums.txt`。完整条款见 [PRIVACY.md](PRIVACY.md)。
+所有索引与配置均严格保存在本机（默认为 `%LOCALAPPDATA%\dowse\data`，可在设置中换盘迁移），零网络请求、零遥测，每次发布均附带 SHA-256 `checksums.txt`。完整条款见 [PRIVACY.md](../PRIVACY.md)。
 
-欢迎提 Issue 与 PR（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。本项目采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双重开源协议。
+欢迎提 Issue 与 PR（详见 [CONTRIBUTING.md](../../.github/CONTRIBUTING.md)）。本项目采用 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICENSE-APACHE) 双重开源协议。
 
 ## 一点想法
 

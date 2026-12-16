@@ -97,6 +97,7 @@ jobs:
       - name: Dependency advisory audit
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          arguments: --all-features --config .github/deny.toml
           command-arguments: advisories
 
   check-non-windows:

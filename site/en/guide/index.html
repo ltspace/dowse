@@ -169,7 +169,7 @@
     <h2 id="ocr-privacy">Scanned PDFs, OCR, and privacy</h2>
     <p>Dowse uses Windows’ built-in <code>Windows.Media.Ocr</code> engine locally for PNG, JPG, WebP, and BMP images, and automatically renders textless <strong>image-only scanned PDFs</strong> (stamped contracts, scanned invoices, notices, up to 25 pages per file) through native <code>Windows.Data.Pdf</code> into <code>Windows.Media.Ocr</code> in the background—adding zero bytes of bundled model bloat to the ~15 MB installer. With the <code>zh-Hans</code> Windows language pack installed, mixed Chinese and English text is recognized offline.</p>
     <div class="callout"><p><strong>Scanned PDF page budget &amp; boundaries.</strong> PDFs with embedded text layers are indexed in full with per-page numbers; textless scanned PDFs automatically OCR up to the first 25 pages per file to keep background CPU bounded; encrypted/password-protected files and legacy binary <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> formats are skipped.</p></div>
-    <p>File parsing, indexing, queries, and recent-search history stay on your device under <code>%LOCALAPPDATA%\dowse\data</code> by default (or your migrated folder). Because the index stores extracted text (with <code>.env*</code> and private keys excluded by the Secret Firewall), protect it as you would your source files. Dowse has zero telemetry and never uploads queries. See the full <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">privacy policy</a>.</p>
+    <p>File parsing, indexing, queries, and recent-search history stay on your device under <code>%LOCALAPPDATA%\dowse\data</code> by default (or your migrated folder). Because the index stores extracted text (with <code>.env*</code> and private keys excluded by the Secret Firewall), protect it as you would your source files. Dowse has zero telemetry and never uploads queries. See the full <a href="https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md">privacy policy</a>.</p>
 
     <h2 id="troubleshooting">Troubleshooting</h2>
     <div class="faq">
@@ -197,7 +197,7 @@
       <a href="../../guide/" hreflang="zh-CN">中文</a>
       <a href="../../en/">Product home</a>
       <a href="https://github.com/ltspace/dowse">GitHub</a>
-      <a href="https://github.com/ltspace/dowse/blob/main/PRIVACY.md">Privacy</a>
+      <a href="https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md">Privacy</a>
     </div>
   </div></footer>
   <script src="../../assets/site.js"></script>

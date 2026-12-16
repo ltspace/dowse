@@ -1,7 +1,7 @@
-[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | Español | [Italiano](README.it.md)
+[English](../../README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | Español | [Italiano](README.it.md)
 
 <p align="center">
-  <img src="crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="Logotipo de dowse">
+  <img src="../../crates/dowse-app/src-tauri/icons/128x128@2x.png" width="96" height="96" alt="Logotipo de dowse">
 </p>
 
 <h1 align="center">dowse</h1>
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.gif" alt="Demo en vivo de Dowse: búsqueda instantánea al escribir, vista previa de código resaltada, visor OCR con zoom y ajustes">
+  <img src="../screenshots/demo.gif" alt="Demo en vivo de Dowse: búsqueda instantánea al escribir, vista previa de código resaltada, visor OCR con zoom y ajustes">
 </p>
 
 ---
@@ -96,17 +96,17 @@ cd crates\dowse-app && npm install && npx tauri build
 Las capturas guardadas como `Screenshot (42).png` y los contratos PDF escaneados sin capa de texto son invisibles para un lanzador de nombres. Dowse encadena `Windows.Data.Pdf` y `Windows.Media.Ocr` en segundo plano (hasta 25 páginas por archivo) — **sin descargar modelos de varios GB, sin requerir Copilot+ NPU y sin subir nada a la nube**.
 
 <p align="center">
-  <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Demo de dowse localizando un código de error en una captura de Slack mediante OCR y saltando al PDF correspondiente">
+  <img src="../screenshots/demo-ocr-pdf.gif" alt="Demo de dowse localizando un código de error en una captura de Slack mediante OCR y saltando al PDF correspondiente">
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/ocr-preview.png" alt="Vista previa OCR de imagen con visor zoom 1%-800% y panel OCR resaltado">
+      <img src="../screenshots/ocr-preview.png" alt="Vista previa OCR de imagen con visor zoom 1%-800% y panel OCR resaltado">
       <br><sub><b>Visor Zoom 1 %–800 % y Panel OCR</b> — amplia letra pequeña y copia coincidencias</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="Panel de Ajustes de 3 pestañas de Dowse">
+      <img src="../screenshots/settings.png" alt="Panel de Ajustes de 3 pestañas de Dowse">
       <br><sub><b>Ajustes de 3 pestañas (<code>Ctrl+,</code>)</b> — temas, editor configurable, multirraíz y MCP</sub>
     </td>
   </tr>
@@ -119,7 +119,7 @@ Busca nombres en pinyin chino (`baoxiao`, `bxgf`), CJK, GBK o símbolos de códi
 Respeta **`.gitignore` / `.dowseignore`**, limita archivos de texto/log gigantes a los **primeros 32 KB**, omite archivos solo en la nube (OneDrive / iCloud / Synology) e incluye **4 presets JSON compartibles** más verificación en seco con `dowse inspect`.
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="Superposición de dowse con resultados instantáneos, código resaltado y salto directo al editor">
+  <img src="../screenshots/hero.png" alt="Superposición de dowse con resultados instantáneos, código resaltado y salto directo al editor">
 </p>
 
 ### 3. Memoria multimodal local para agentes de IA — sin modelos de 1 GB ni fugas de secretos
@@ -225,9 +225,9 @@ Prompts integrados (`Ctrl+,` → `AI / MCP`): `inspect-latest-screenshot`, `week
 
 ## Privacidad y licencia
 
-Tu índice y ajustes permanecen estrictamente en tu equipo (`%LOCALAPPDATA%\dowse\data`, reubicable en Ajustes), sin red ni telemetría. Consulta [PRIVACY.md](PRIVACY.md).
+Tu índice y ajustes permanecen estrictamente en tu equipo (`%LOCALAPPDATA%\dowse\data`, reubicable en Ajustes), sin red ni telemetría. Consulta [PRIVACY.md](../PRIVACY.md).
 
-Contribuciones bienvenidas en [CONTRIBUTING.md](CONTRIBUTING.md). Doble licencia bajo [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
+Contribuciones bienvenidas en [CONTRIBUTING.md](../../.github/CONTRIBUTING.md). Doble licencia bajo [MIT](../../LICENSE-MIT) o [Apache-2.0](../../LICENSE-APACHE).
 
 ---
 
