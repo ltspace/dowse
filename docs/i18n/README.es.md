@@ -130,17 +130,16 @@ Deja de malgastar tokens con `grep` a ciegas o pilas vectoriales pesadas. Con `d
 - *"Busca la especificación PDF y el código sobre rate limiting."* (`multi_search` RRF en `<10 ms` + anclas `first_line`/`first_page` y lectura por `char_offset`)
 - *"Redacta mi resumen semanal con los documentos que edité esta semana."* (prompt integrado `weekly-work-digest`)
 
-**Benchmark real con agentes de IA** *(26 repos · 9.911 documentos indexados · índice de 96,2 MB · mediana en caliente `dowse mcp` stdio)*:
+**Medido en 26 proyectos reales (9.911 archivos) en Windows:**
 
-| Tarea del agente | Sin Dowse (PowerShell / `grep`) | Con `dowse mcp` | Mejora |
+| Tarea | Sin Dowse | Con Dowse | Mejora |
 |---|---|---|---|
-| **Búsqueda en 1 repo** *(Rust+Node)* | `25.932 ms` (`Get-ChildItem -Recurse` filtrado; sin filtro se bloquea `23,2 s` antes del 1.er archivo) | **`5,76 ms`** *(busca en los 26 repos a la vez · `1.740 B` / ~394 tok; CLI frío `88,6 ms`)* | **~4.500× más rápido** |
-| **Búsqueda en 25–26 repos Git** | `4.789 ms` (bucle `git grep` · `3.857 B` sin ordenar · omite docs y no rastreados) | **`5,76 ms`** *(1 llamada MCP · Top 5 BM25 + `first_line` · `1.740 B`)* | **~830× más rápido · <½ contexto** |
-| **Consultas bilingües / sinónimos** *(3x)* | `3+` turnos + deduplicación manual | **`76,13 ms`** *(1 llamada `multi_search` RRF · `2.178 B` / ~502 tok)* | **1 llamada vs 3+ turnos** |
-| **Texto dentro de PDF comprimido** | `28,1 ms` · **0 resultados** *(grep no lee flujos PDF)* | **`3,48 ms`** *(`first_page: 1` + extracto · `565 B` / ~105 tok)* | **0 resultados → ancla de página** |
-| **230 capturas de pantalla** *(261 MB)* | `14.713 ms` · **0 resultados** *(o ~200k+ tokens de visión en la nube)* | **`4,63 ms`** *(fragmento OCR offline · `810 B` / ~138 tok · 0 subidas)* | **~3.170× más rápido · 99,9%+ ahorro** |
+| **Buscar en un proyecto** | `25.932 ms` | **`5,8 ms`** *(los 26 proyectos)* | **4.500×** |
+| **Buscar en 25 proyectos** | `4.789 ms` | **`5,8 ms`** | **830×** |
+| **Buscar en 230 capturas** | `14.713 ms` *(0 resultados)* | **`4,6 ms`** | **3.170×** |
+| **Buscar dentro de PDFs** | `0 resultados` | **`3,5 ms`** | **Acierto directo** |
 
-> Acaba con los bloqueos recursivos de PowerShell, reduce tokens inútiles mediante anclas `first_line` / `first_page` y abre el punto ciego de PDFs y capturas 100 % offline.
+[Ver metodología completa, ahorro de tokens y datos sin procesar →](../BENCHMARKS.md)
 
 **Estrictamente de solo lectura y seguro:** `read_file_chunk` solo lee instantáneas indexadas y el **cortafuegos de secretos** bloquea `.env*` (salvo `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate` y claves privadas (`*.pem`, `*.key`, `id_rsa`) durante la indexación.
 

@@ -130,17 +130,16 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 - *"Find the rate-limiter PDF spec and matching implementation in this workspace."* (`<10 ms` RRF `multi_search` + `first_line`/`first_page` & `char_offset` jump reading)
 - *"Draft my weekly update from docs I edited this week."* (built-in `weekly-work-digest` prompt)
 
-**Real-world AI Agent benchmark** *(26 repos · 9,911 indexed docs · 96.2 MB index · warm `dowse mcp` stdio median)*:
+**Measured on 26 real projects (9,911 files) on Windows:**
 
-| Agent Task | Without Dowse (PowerShell / `grep`) | With `dowse mcp` | Impact |
+| Task | Without Dowse | With Dowse | Speedup |
 |---|---|---|---|
-| **Single-repo search** *(1 Rust+Node repo)* | `25,932 ms` (filtered `Get-ChildItem -Recurse \| Select-String`; naive recurse stalls `23.2 s` before file #1) | **`5.76 ms`** *(scans all 26 repos at once · `1,740 B` / ~394 tok; cold CLI `88.6 ms`)* | **~4,500× faster** |
-| **Cross-repo search** *(25–26 Git repos)* | `4,789 ms` (`git grep` loop · `3,857 B` unsorted raw lines · skips untracked/docs) | **`5.76 ms`** *(1 MCP call · BM25 Top 5 + `first_line` · `1,740 B`)* | **~830× faster · <½ context** |
-| **Bilingual / synonym recall** *(3 queries)* | `3+` sequential tool turns + manual dedupe | **`76.13 ms`** *(1 `multi_search` RRF call · `2,178 B` / ~502 tok)* | **1 call vs 3+ turns** |
-| **Compressed PDF text** | `28.1 ms` · **0 hits** *(grep blind to PDF streams)* | **`3.48 ms`** *(`first_page: 1` + excerpt · `565 B` / ~105 tok)* | **0 hits → instant page anchor** |
-| **230 screenshots** *(261 MB)* | `14,713 ms` · **0 hits** *(or ~200k+ cloud vision tokens)* | **`4.63 ms`** *(offline OCR snippet · `810 B` / ~138 tok · 0 uploads)* | **~3,170× faster · 99.9%+ tokens saved** |
+| **Search one code project** | `25,932 ms` | **`5.8 ms`** *(all 26 projects)* | **4,500×** |
+| **Search across 25 projects** | `4,789 ms` | **`5.8 ms`** | **830×** |
+| **Search 230 screenshots** | `14,713 ms` *(0 hits)* | **`4.6 ms`** | **3,170×** |
+| **Search inside PDFs** | `0 hits` | **`3.5 ms`** | **Direct hit** |
 
-> Ends PowerShell recursive stalls, slashes wasted context tokens with `first_line` / `first_page` jump anchors, and opens PDF & screenshot blind spots 100% offline.
+[Full benchmark methodology, token breakdown & raw numbers →](docs/BENCHMARKS.md)
 
 **Strictly read-only & safe by design:** `read_file_chunk` only reads indexed snapshots, and an unbypassable **Secret Firewall** blocks `.env*` (allowing `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, and private keys (`*.pem`, `*.key`, `id_rsa`) at index time.
 

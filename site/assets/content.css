@@ -1529,10 +1529,10 @@ pre code {
 }
 .mcp-bench-row {
   display: grid;
-  grid-template-columns: minmax(210px, 0.95fr) minmax(0, 1.75fr) 156px;
+  grid-template-columns: minmax(190px, 0.9fr) minmax(0, 1.85fr) 116px;
   align-items: center;
-  gap: 14px 20px;
-  padding: 16px 20px;
+  gap: 14px 22px;
+  padding: 18px 22px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.055);
   transition: background 0.16s ease;
 }
@@ -1560,7 +1560,7 @@ pre code {
 }
 .bench-bar-line {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
+  grid-template-columns: 78px minmax(0, 1fr);
   align-items: center;
   gap: 12px;
 }
@@ -1577,9 +1577,9 @@ pre code {
 }
 .bench-bar-wrap {
   display: grid;
-  grid-template-columns: minmax(90px, 1fr) 216px;
+  grid-template-columns: minmax(120px, 1fr) 146px;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 .bench-track {
@@ -1661,10 +1661,21 @@ pre code {
 .mcp-bench-foot {
   margin: 14px 0 0;
   color: var(--ink-muted);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.65;
 }
-.mcp-bench-foot code { font-size: 12px; }
+.mcp-bench-foot a {
+  color: var(--accent-bright);
+  font-weight: 500;
+}
+.mcp-bench-foot a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.bench-note-dim {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
 
 /* ---------------- Precision Comparison Ledger ---------------- */
 .table-wrap {

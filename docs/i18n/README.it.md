@@ -130,17 +130,16 @@ Smetti di sprecare token con `grep` alla cieca o pesanti stack vettoriali. Con `
 - *"Trova la specifica PDF sul rate limiter e il codice corrispondente."* (`multi_search` RRF in `<10 ms` + ancore `first_line`/`first_page` e lettura `char_offset`)
 - *"Prepara il riepilogo settimanale dai documenti modificati questa settimana."* (prompt integrato `weekly-work-digest`)
 
-**Benchmark reale con agenti IA** *(26 repo · 9.911 documenti indicizzati · indice da 96,2 MB · mediana a caldo `dowse mcp` stdio)*:
+**Misurato su 26 progetti reali (9.911 file) su Windows:**
 
-| Attività dell'agente | Senza Dowse (PowerShell / `grep`) | Con `dowse mcp` | Impatto |
+| Attività | Senza Dowse | Con Dowse | Velocità |
 |---|---|---|---|
-| **Ricerca in 1 repo** *(Rust+Node)* | `25.932 ms` (`Get-ChildItem -Recurse` filtrato; senza filtro si blocca `23,2 s` prima del 1° file) | **`5,76 ms`** *(cerca in tutti i 26 repo · `1.740 B` / ~394 tok; CLI a freddo `88,6 ms`)* | **~4.500× più veloce** |
-| **Ricerca su 25–26 repo Git** | `4.789 ms` (ciclo `git grep` · `3.857 B` grezzi non ordinati · salta doc/non tracciati) | **`5,76 ms`** *(1 chiamata MCP · Top 5 BM25 + `first_line` · `1.740 B`)* | **~830× più veloce · <½ contesto** |
-| **Richiamo bilingue / sinonimi** *(3x)* | `3+` turni sequenziali + deduplica manuale | **`76,13 ms`** *(1 chiamata `multi_search` RRF · `2.178 B` / ~502 tok)* | **1 chiamata vs 3+ turni** |
-| **Testo in PDF compresso** | `28,1 ms` · **0 risultati** *(grep è cieco ai flussi PDF)* | **`3,48 ms`** *(`first_page: 1` + estratto · `565 B` / ~105 tok)* | **0 risultati → ancora di pagina** |
-| **230 screenshot** *(261 MB)* | `14.713 ms` · **0 risultati** *(o ~200k+ token vision nel cloud)* | **`4,63 ms`** *(estratto OCR offline · `810 B` / ~138 tok · 0 upload)* | **~3.170× più veloce · -99,9% token** |
+| **Cerca in un progetto** | `25.932 ms` | **`5,8 ms`** *(tutti i 26 progetti)* | **4.500×** |
+| **Cerca in 25 progetti** | `4.789 ms` | **`5,8 ms`** | **830×** |
+| **Cerca in 230 screenshot** | `14.713 ms` *(0 risultati)* | **`4,6 ms`** | **3.170×** |
+| **Cerca nei PDF** | `0 risultati` | **`3,5 ms`** | **Risposta diretta** |
 
-> Elimina i blocchi ricorsivi di PowerShell, taglia i token sprecati con le ancore `first_line` / `first_page` e sblocca PDF e screenshot al 100% offline.
+[Vedi metodologia completa, risparmio token e dati grezzi →](../BENCHMARKS.md)
 
 **Rigorosamente di sola lettura e sicuro:** `read_file_chunk` legge solo gli snapshot indicizzati e il **firewall dei segreti** blocca `.env*` (eccetto `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate` e chiavi private (`*.pem`, `*.key`, `id_rsa`) durante l'indicizzazione.
 

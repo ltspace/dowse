@@ -365,161 +365,136 @@
         <div class="mcp-bench" aria-label="Measured AI agent search benchmark">
           <div class="mcp-bench-head">
             <div>
-              <p class="bench-eyebrow">MEASURED WORKSPACE BENCHMARK · STDIO MCP</p>
-              <h3>Stop letting agents burn 25 seconds on blind PowerShell greps</h3>
+              <h3>AI search shouldn't take 25 seconds</h3>
             </div>
-            <span class="bench-corpus-pill">26 repos · 9,911 docs · 96.2 MB index</span>
+            <span class="bench-corpus-pill">Measured on 26 projects · 9,911 files</span>
           </div>
 
           <div class="mcp-bench-kpis">
             <div class="bench-kpi is-hero">
-              <div class="bench-kpi-value">~4,500×</div>
-              <div class="bench-kpi-label">1-repo PowerShell vs. 26-repo warm MCP</div>
-              <div class="bench-kpi-sub"><code>25,932 ms</code> recursive scan drops to <code>5.76 ms</code> across every workspace</div>
+              <div class="bench-kpi-value">5.8 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">Across 26 projects</div>
+              <div class="bench-kpi-sub">Without Dowse, scanning 1 project takes 25,932 ms</div>
             </div>
             <div class="bench-kpi">
-              <div class="bench-kpi-value">~394 <span class="bench-kpi-unit">tokens</span></div>
-              <div class="bench-kpi-label">Ranked Top-5 + exact line/page anchors</div>
-              <div class="bench-kpi-sub">Less than half the payload of a 25-repo <code>git grep</code> (3,857 B), without reading whole files</div>
+              <div class="bench-kpi-value">4.6 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">Across 230 screenshots</div>
+              <div class="bench-kpi-sub">PowerShell scans 14,713 ms with 0 hits</div>
             </div>
             <div class="bench-kpi">
-              <div class="bench-kpi-value">0 → 4.63 <span class="bench-kpi-unit">ms</span></div>
-              <div class="bench-kpi-label">230 screenshots (261 MB) searched offline</div>
-              <div class="bench-kpi-sub">Raw grep hits zero; skips ~200k+ cloud vision tokens and sends zero images</div>
+              <div class="bench-kpi-value">3.5 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">Inside compressed PDFs</div>
+              <div class="bench-kpi-sub">Plain text grep returns 0 hits</div>
             </div>
           </div>
 
           <div class="mcp-bench-ledger">
             <div class="mcp-bench-ledger-bar">
-              <span>End-to-end Windows workstation runs (5-run median)</span>
+              <span>End-to-end search time on the same Windows workstation</span>
               <div class="bench-legend">
-                <span class="bench-legend-item"><i class="bench-dot is-without"></i>Without Dowse (PowerShell / git grep)</span>
-                <span class="bench-legend-item"><i class="bench-dot is-dowse"></i>With dowse mcp</span>
+                <span class="bench-legend-item"><i class="bench-dot is-without"></i>Without Dowse</span>
+                <span class="bench-legend-item"><i class="bench-dot is-dowse"></i>With Dowse</span>
               </div>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>Single-repo search</strong>
-                <span>1 Rust+Node repo · "Reciprocal Rank Fusion"</span>
+                <strong>Search one code project</strong>
+                <span>Finding a technical phrase in a repo</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">PowerShell</span>
+                  <span class="bench-side">Without</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 100%"></span></span>
                     <span class="bench-metric">25,932 ms</span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">5.76 ms <span class="bench-tok">26 repos · ~394 tok</span></span>
+                    <span class="bench-metric">5.8 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">~4,500× faster</span>
+              <span class="bench-delta">4,500×</span>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>Cross-repo search (25–26 Git repos)</strong>
-                <span>Looping git grep (3,857 B unsorted) vs. 1 MCP call</span>
+                <strong>Search across 25 projects</strong>
+                <span>One query across active repositories</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">git grep ×25</span>
+                  <span class="bench-side">Without</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 44%"></span></span>
                     <span class="bench-metric">4,789 ms</span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">5.76 ms <span class="bench-tok">1,740 B · ~394 tok</span></span>
+                    <span class="bench-metric">5.8 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">~830× faster</span>
+              <span class="bench-delta">830×</span>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>Bilingual / synonym recall (3 queries)</strong>
-                <span>Secret Firewall + localized &amp; .env terms fused by RRF</span>
+                <strong>Search 230 screenshots</strong>
+                <span>Text trapped inside 261 MB of saved PNG/JPGs</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">Sequential</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-slow" style="width: 62%"></span></span>
-                    <span class="bench-metric">3+ turns + manual dedupe</span>
-                  </div>
-                </div>
-                <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">multi_search</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 9%"></span></span>
-                    <span class="bench-metric">76.13 ms <span class="bench-tok">RRF · ~502 tok</span></span>
-                  </div>
-                </div>
-              </div>
-              <span class="bench-delta">1 call vs 3+ turns</span>
-            </div>
-
-            <div class="mcp-bench-row">
-              <div class="bench-task">
-                <strong>Compressed PDF body text</strong>
-                <span>Finding "Dashboard" inside a binary PDF spec</span>
-              </div>
-              <div class="bench-bars">
-                <div class="bench-bar-line is-without">
-                  <span class="bench-side">Select-String</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-blind"></span></span>
-                    <span class="bench-metric">28.1 ms · 0 hits (blind)</span>
-                  </div>
-                </div>
-                <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">3.48 ms <span class="bench-tok">first_page: 1 · ~105 tok</span></span>
-                  </div>
-                </div>
-              </div>
-              <span class="bench-delta">0 hits → page anchor</span>
-            </div>
-
-            <div class="mcp-bench-row">
-              <div class="bench-task">
-                <strong>230 screenshots (261 MB)</strong>
-                <span>Searching text trapped inside saved PNG/JPG captures</span>
-              </div>
-              <div class="bench-bars">
-                <div class="bench-bar-line is-without">
-                  <span class="bench-side">PowerShell</span>
+                  <span class="bench-side">Without</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 72%"></span></span>
-                    <span class="bench-metric">14,713 ms · 0 hits</span>
+                    <span class="bench-metric">14,713 ms <span class="bench-note-dim">· 0 hits</span></span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">4.63 ms <span class="bench-tok">offline OCR · ~138 tok</span></span>
+                    <span class="bench-metric">4.6 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">99.9%+ tokens saved</span>
+              <span class="bench-delta">3,170×</span>
+            </div>
+
+            <div class="mcp-bench-row">
+              <div class="bench-task">
+                <strong>Search inside PDFs</strong>
+                <span>Finding copy inside compressed specs or contracts</span>
+              </div>
+              <div class="bench-bars">
+                <div class="bench-bar-line is-without">
+                  <span class="bench-side">Without</span>
+                  <div class="bench-bar-wrap">
+                    <span class="bench-track"><span class="bench-fill is-blind"></span></span>
+                    <span class="bench-metric">0 hits</span>
+                  </div>
+                </div>
+                <div class="bench-bar-line is-dowse">
+                  <span class="bench-side">Dowse</span>
+                  <div class="bench-bar-wrap">
+                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
+                    <span class="bench-metric">3.5 ms</span>
+                  </div>
+                </div>
+              </div>
+              <span class="bench-delta">Direct hit</span>
             </div>
           </div>
 
-          <p class="mcp-bench-foot">Additional measurements: cold one-shot <code>dowse search</code> CLI takes <code>88.6 ms</code>; zero-keyword <code>recent_files</code> timeline returns in <code>3.25 ms</code> with inline screenshot OCR. When an agent runs an unfiltered <code>Get-ChildItem -Recurse</code> across <code>target/</code> and <code>node_modules/</code>, it stalls <code>23.2 s</code> just walking directories before reading a single line.</p>
+          <p class="mcp-bench-foot">Measured on 26 real projects (9,911 files) on Windows. <a href="https://github.com/ltspace/dowse/blob/main/docs/BENCHMARKS.md">Read full methodology, token breakdown &amp; raw data →</a></p>
         </div>
       </div>
     </section>

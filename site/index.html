@@ -374,161 +374,136 @@
         <div class="mcp-bench" aria-label="AI 检索实测数据对比">
           <div class="mcp-bench-head">
             <div>
-              <p class="bench-eyebrow">真实开发机实测 · STDIO MCP</p>
-              <h3>别再让 Agent 拿 PowerShell 和 grep 盲扫硬盘</h3>
+              <h3>搜文件不该让 AI 等 25 秒</h3>
             </div>
-            <span class="bench-corpus-pill">26 个仓库 · 9,911 篇文档 · 96.2 MB 索引</span>
+            <span class="bench-corpus-pill">26 个真实项目 · 9,911 份文件实测</span>
           </div>
 
           <div class="mcp-bench-kpis">
             <div class="bench-kpi is-hero">
-              <div class="bench-kpi-value">~4,500×</div>
-              <div class="bench-kpi-label">单仓递归 vs 全工作区热索引</div>
-              <div class="bench-kpi-sub"><code>25,932 ms</code> PowerShell 降到 <code>5.76 ms</code>（一次搜全 26 仓）</div>
+              <div class="bench-kpi-value">5.8 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">一次搜完 26 个项目</div>
+              <div class="bench-kpi-sub">不用索引时，单搜 1 个项目就要 25,932 ms</div>
             </div>
             <div class="bench-kpi">
-              <div class="bench-kpi-value">~394 <span class="bench-kpi-unit">tokens</span></div>
-              <div class="bench-kpi-label">只返回排序片段 + 行号/页码锚点</div>
-              <div class="bench-kpi-sub">比跨仓 <code>git grep</code> 负载（3,857 B）砍半，少读整文件废话</div>
+              <div class="bench-kpi-value">4.6 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">230 张截图里找一句话</div>
+              <div class="bench-kpi-sub">传统工具空扫 14,713 ms，命中为 0</div>
             </div>
             <div class="bench-kpi">
-              <div class="bench-kpi-value">0 → 4.63 <span class="bench-kpi-unit">ms</span></div>
-              <div class="bench-kpi-label">230 张截图（261 MB）离线秒搜</div>
-              <div class="bench-kpi-sub">纯文本 grep 全部失明；省去 20 万+ 视觉模型云端 tokens</div>
+              <div class="bench-kpi-value">3.5 <span class="bench-kpi-unit">ms</span></div>
+              <div class="bench-kpi-label">直接命中 PDF 正文页</div>
+              <div class="bench-kpi-sub">普通文本搜索对压缩 PDF 命中为 0</div>
             </div>
           </div>
 
           <div class="mcp-bench-ledger">
             <div class="mcp-bench-ledger-bar">
-              <span>Windows 工作区端到端对比（5 次中位数）</span>
+              <span>同一台 Windows 电脑上的真实搜索耗时</span>
               <div class="bench-legend">
-                <span class="bench-legend-item"><i class="bench-dot is-without"></i>不用 Dowse（PowerShell / git grep）</span>
-                <span class="bench-legend-item"><i class="bench-dot is-dowse"></i>使用 dowse mcp</span>
+                <span class="bench-legend-item"><i class="bench-dot is-without"></i>不用 Dowse</span>
+                <span class="bench-legend-item"><i class="bench-dot is-dowse"></i>使用 Dowse</span>
               </div>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>单仓搜技术词</strong>
-                <span>仅 1 个 Rust+Node 仓 · Reciprocal Rank Fusion</span>
+                <strong>搜单个代码项目</strong>
+                <span>在普通开发目录中查找关键段落</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">PowerShell</span>
+                  <span class="bench-side">不用 Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 100%"></span></span>
                     <span class="bench-metric">25,932 ms</span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">5.76 ms <span class="bench-tok">26 仓 · ~394 tok</span></span>
+                    <span class="bench-metric">5.8 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">快 ~4,500×</span>
+              <span class="bench-delta">快 4,500×</span>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>跨 25–26 仓搜同一个词</strong>
-                <span>git grep 循环（3,857 B 未排序）vs 单次 MCP</span>
+                <strong>跨 25 个项目搜同一词</strong>
+                <span>一次查遍手头所有活跃仓库</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">git grep×25</span>
+                  <span class="bench-side">不用 Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 44%"></span></span>
                     <span class="bench-metric">4,789 ms</span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">5.76 ms <span class="bench-tok">1,740 B · ~394 tok</span></span>
+                    <span class="bench-metric">5.8 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">快 ~830×</span>
+              <span class="bench-delta">快 830×</span>
             </div>
 
             <div class="mcp-bench-row">
               <div class="bench-task">
-                <strong>中英双语 / 同义词联想</strong>
-                <span>Secret Firewall + 密钥防火墙 + .env 3 路融合</span>
+                <strong>搜 230 张截图里的字</strong>
+                <span>在 261 MB 历史截图中查报错或关键词</span>
               </div>
               <div class="bench-bars">
                 <div class="bench-bar-line is-without">
-                  <span class="bench-side">多轮串行</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-slow" style="width: 62%"></span></span>
-                    <span class="bench-metric">3+ 轮调用 + 手动去重</span>
-                  </div>
-                </div>
-                <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">multi_search</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 9%"></span></span>
-                    <span class="bench-metric">76.13 ms <span class="bench-tok">RRF · ~502 tok</span></span>
-                  </div>
-                </div>
-              </div>
-              <span class="bench-delta">1 轮替代 3+ 轮</span>
-            </div>
-
-            <div class="mcp-bench-row">
-              <div class="bench-task">
-                <strong>搜压缩 PDF 正文</strong>
-                <span>查规格 PDF 里的 Dashboard 字段</span>
-              </div>
-              <div class="bench-bars">
-                <div class="bench-bar-line is-without">
-                  <span class="bench-side">Select-String</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-blind"></span></span>
-                    <span class="bench-metric">28.1 ms · 0 命中（流失明）</span>
-                  </div>
-                </div>
-                <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
-                  <div class="bench-bar-wrap">
-                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">3.48 ms <span class="bench-tok">first_page: 1 · ~105 tok</span></span>
-                  </div>
-                </div>
-              </div>
-              <span class="bench-delta">0 命中 → 直达第 1 页</span>
-            </div>
-
-            <div class="mcp-bench-row">
-              <div class="bench-task">
-                <strong>搜 230 张截图文字（261 MB）</strong>
-                <span>中文关键词检索微信 / 终端历史截图</span>
-              </div>
-              <div class="bench-bars">
-                <div class="bench-bar-line is-without">
-                  <span class="bench-side">PowerShell</span>
+                  <span class="bench-side">不用 Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-slow" style="width: 72%"></span></span>
-                    <span class="bench-metric">14,713 ms · 0 命中</span>
+                    <span class="bench-metric">14,713 ms <span class="bench-note-dim">· 0 命中</span></span>
                   </div>
                 </div>
                 <div class="bench-bar-line is-dowse">
-                  <span class="bench-side">dowse mcp</span>
+                  <span class="bench-side">Dowse</span>
                   <div class="bench-bar-wrap">
                     <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
-                    <span class="bench-metric">4.63 ms <span class="bench-tok">离线 OCR · ~138 tok</span></span>
+                    <span class="bench-metric">4.6 ms</span>
                   </div>
                 </div>
               </div>
-              <span class="bench-delta">省 99.9%+ tokens</span>
+              <span class="bench-delta">快 3,170×</span>
+            </div>
+
+            <div class="mcp-bench-row">
+              <div class="bench-task">
+                <strong>搜 PDF 里的正文</strong>
+                <span>查找规格说明书或合同里的内容</span>
+              </div>
+              <div class="bench-bars">
+                <div class="bench-bar-line is-without">
+                  <span class="bench-side">不用 Dowse</span>
+                  <div class="bench-bar-wrap">
+                    <span class="bench-track"><span class="bench-fill is-blind"></span></span>
+                    <span class="bench-metric">0 命中</span>
+                  </div>
+                </div>
+                <div class="bench-bar-line is-dowse">
+                  <span class="bench-side">Dowse</span>
+                  <div class="bench-bar-wrap">
+                    <span class="bench-track"><span class="bench-fill is-fast" style="width: 3%"></span></span>
+                    <span class="bench-metric">3.5 ms</span>
+                  </div>
+                </div>
+              </div>
+              <span class="bench-delta">直接命中</span>
             </div>
           </div>
 
-          <p class="mcp-bench-foot">补充实测：单次冷启动 <code>dowse search</code> CLI 仅 <code>88.6 ms</code>；零关键词 <code>recent_files</code> 时间线 <code>3.25 ms</code>（含最新截图内联 OCR）；若 AI 未排除 <code>target/</code> 与 <code>node_modules/</code> 裸跑 <code>Get-ChildItem -Recurse</code>，光列目录就卡死 <code>23.2 s</code> 且尚未读到第 1 个文件正文。</p>
+          <p class="mcp-bench-foot">基于 26 个真实项目（9,911 份文件）在 Windows 上实测。<a href="https://github.com/ltspace/dowse/blob/main/docs/BENCHMARKS.md">查看完整测试方法、Token 对比与原始数据 →</a></p>
         </div>
       </div>
     </section>
