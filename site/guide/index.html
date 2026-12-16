@@ -59,14 +59,14 @@
     <div class="callout"><p><strong>建议从资料目录起步。</strong>先加入真正存放工作文档、代码或截图的文件夹，而不是整个系统盘。结果更干净，首次建索引也更快。后续随时可在 <code>Ctrl+,</code>「设置 → 索引与规则」或托盘菜单中添加更多目录。</p></div>
 
     <h3>管理多个文件夹</h3>
-    <p>按 <code>Ctrl+,</code> 切换到“索引与规则”页签（或右键托盘图标 → “索引文件夹”），即可看到每个已注册目录及其当前收录的文档篇数，支持添加新文件夹、单独重建或移除某个目录。新增目录会并入同一份索引，不会覆盖既有目录。</p>
+    <p>空态首页提供可展开（<code>+N</code>）的目录快捷筛选胶囊；按 <code>Ctrl+,</code> 切换到“索引与规则”页签（或右键托盘图标 → “索引文件夹”），即可按关键词筛选查看每个已注册目录及其当前收录的文档篇数，支持添加新文件夹、单独重建或移除某个目录。命令行还可通过 <code>dowse inspect &lt;目录&gt;</code> 先干跑体检，并用 <code>dowse roots set</code> 为每个根目录单独开关 <code>.gitignore</code> 与离线 OCR。</p>
 
     <h2 id="search">日常搜索、页码步进与跳行</h2>
     <p>按 <code>Alt+`</code> 呼出 Dowse 后即可键入查询。既能搜文件名（支持中文全拼如 <code>baoxiao</code>、首字母缩写如 <code>bxgf</code>，以及 <code>yinhang</code> / <code>xingdong</code> 等常见多音字），也能搜 PDF（含纯图片扫描件）、DOCX/XLSX/PPTX、<code>.ipynb</code> 笔记本、75+ 种代码配置及无后缀 <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code> 里的正文。多个词默认按交集（AND）匹配；记得连续原句时用双引号包起来更精准。</p>
     <p>左侧列出文件名、路径和命中摘录，右侧同步展示预览；拖动中间分隔线可调节双栏比例。结果超过 50 条时自动分页，在列表首尾按 <code>↑</code> / <code>↓</code> 会自动跨页。</p>
 
     <h3>文内多处命中步进与编辑器跳行</h3>
-    <p>当一篇长文档或源文件内部有多处命中时，右侧预览栏顶部会出现 <code>1 / N</code> 步进器：点击左右箭头或直接按 <code>Alt+↑</code> / <code>Alt+↓</code> 即可在各处命中窗口间切换。PDF 预览会精确显示<strong>第 N 页</strong>徽标；代码与配置文件会附带语法着色与<strong>第 N 行</strong>胶囊——若本机安装了 <strong>Cursor</strong> 或 <strong>VS Code</strong>，点击该行号胶囊或按 <code>Ctrl+Shift+Enter</code> 即可直接打开编辑器并把光标定位到对应的 <code>file:line</code>。</p>
+    <p>当一篇长文档或源文件内部有多处命中时，右侧预览栏顶部会出现 <code>1 / N</code> 步进器：点击左右箭头或直接按 <code>Alt+↑</code> / <code>Alt+↓</code> 即可在各处命中窗口间切换。PDF 预览会精确显示<strong>第 N 页</strong>徽标；代码与配置文件会附带语法着色与<strong>第 N 行</strong>胶囊——点击行号胶囊或按 <code>Ctrl+Shift+Enter</code> 即可在「设置 → 通用 → 直达行号编辑器」所选的软件中打开并直接定位到对应的 <code>file:line</code>（支持 <strong>VS Code</strong>、<strong>Antigravity IDE</strong>、<strong>Cursor</strong>、<strong>Windsurf</strong>、<strong>Trae</strong>、<strong>Zed</strong>、<strong>Sublime Text</strong>、<strong>Notepad++</strong>、<strong>JetBrains IDE</strong> 及自定义程序，也可设为仅用系统默认程序）。</p>
 
     <h3>筛选和排序</h3>
     <p>搜索框右侧设有“全部类型”和“相关性”两个轻量菜单（快捷键 <code>Ctrl+P</code> 与 <code>Ctrl+S</code>）。类型可过滤为文档、代码或图片；排序可选相关性、最新优先、最旧优先或最大优先。</p>
@@ -74,7 +74,7 @@
     <h3>打开、定位、置顶和窗口记忆</h3>
     <ul>
       <li>双击结果或选中后按 <code>Enter</code>：用系统默认程序打开文件。</li>
-      <li>按 <code>Ctrl+Shift+Enter</code>（或点击预览栏行号胶囊）：在 Cursor / VS Code 中直达命中行。</li>
+      <li>按 <code>Ctrl+Shift+Enter</code>（或点击预览栏行号胶囊）：在设置中选定的默认编辑器中直达命中行。</li>
       <li>按 <code>Ctrl+Enter</code>：在文件资源管理器中定位文件。</li>
       <li>按 <code>Ctrl+C</code>：复制完整路径；右键任意结果行可打开资源管理器风格菜单。</li>
     </ul>
@@ -84,7 +84,7 @@
     <p>选中图片结果时，右侧会直接展示图片预览以及可折叠的 OCR 文本抽屉，并高亮显示命中的识别词。点击放大后可进入 <strong>1%–800% 图片缩放与平移查看器</strong>，支持适应窗口、适应宽度、100% 原始尺寸和拖拽平移；按 <code>Esc</code> 可退出放大查看器并返回预览，不会直接关闭主窗口。</p>
 
     <h3>最近搜索</h3>
-    <p>清空搜索框后，Dowse 会列出最近 10 条搜索记录。用方向键选择，按 <code>Enter</code> 再次搜索；按 <code>Delete</code> 删除当前一条。记录只保存在本机。</p>
+    <p>清空搜索框后，Dowse 会列出最近 10 条搜索记录。用方向键选择，按 <code>Enter</code> 再次搜索；按 <code>Delete</code> 删除当前一条，或点右上角“清空”。记录以原子写入方式保存在本机 <code>config.json</code> 中，异常退出或重启也不会回滚。</p>
 
     <h2 id="syntax">搜索语法与拼音检索</h2>
     <p>大多数时候输入关键词或中文文件名的全拼 / 拼音首字母就够了（拼音展开仅作用于文件名辅助字段，不会拖慢或撑大正文索引）。需要进一步收窄范围时，可在同一条查询里组合以下操作符：</p>
@@ -113,7 +113,7 @@
         <tr><td><code>↑</code> / <code>↓</code></td><td>选择结果；到达列表边缘时跨页</td></tr>
         <tr><td><code>Alt+↑</code> / <code>Alt+↓</code></td><td>在当前文件的多处命中片段（<code>1 / N</code>）之间跳转</td></tr>
         <tr><td><code>Enter</code></td><td>打开选中的文件</td></tr>
-        <tr><td><code>Ctrl+Shift+Enter</code></td><td>在 Cursor 或 VS Code 中直达当前命中的代码行（<code>file:line</code>）</td></tr>
+        <tr><td><code>Ctrl+Shift+Enter</code></td><td>在设置的默认编辑器中直达当前命中的代码行（<code>file:line</code>）</td></tr>
         <tr><td><code>Ctrl+Enter</code></td><td>在文件资源管理器中定位</td></tr>
         <tr><td><code>Ctrl+C</code></td><td>复制所选文件的完整路径</td></tr>
         <tr><td><code>Delete</code></td><td>从最近搜索记录中删除所选条目</td></tr>
@@ -133,6 +133,7 @@
     <ul>
       <li><strong>外观主题：</strong>支持在<strong>白昼画纸</strong>（浅色）、<strong>烟熏云母</strong>（深色）与<strong>跟随系统</strong>之间实时无闪烁切换；窗口始终保持不透明渲染以保证文字锐利。</li>
       <li><strong>呼出快捷键与开机自启：</strong>点“改键”按下含 Ctrl / Alt / Shift / Win 的新组合即可更新；可开关登录 Windows 时自动驻留托盘。</li>
+      <li><strong>直达行号编辑器：</strong>可选择<code>自动检测</code>、本机已探测到的 IDE（如 VS Code、Antigravity IDE、Cursor、PyCharm 等）、自定义程序 <code>.exe</code>，或<code>仅用系统默认程序</code>；切换后预览区即刻生效。</li>
       <li><strong>界面语言与窗口位置：</strong>可跟随系统或固定中文 / English（重启生效）；拖拽过窗口后支持一键重置回默认居中偏上位置。</li>
       <li><strong>索引存储位置：</strong>查看当前索引占用与目标盘剩余空间，通过安全的 <code>复制 → 校验 → 切换</code> 迁移到其他本地盘；桌面端、<code>dowse</code> CLI 与 <code>dowse mcp</code> 自动同步，也可用环境变量 <code>DOWSE_INDEX_DIR</code> 覆盖。</li>
     </ul>
@@ -141,6 +142,7 @@
     <ul>
       <li><strong>索引目录管理：</strong>集中查看所有已加入目录及各自文档数，一键添加新文件夹、单独重建或移除指定目录，修改规则后也可点“保存并立即重建”刷新全部已注册目录。</li>
       <li><strong>跳过云盘占位文件：</strong>默认开启。自动跳过 OneDrive、iCloud、Synology Drive 等未下载到本地的脱机占位文件，避免建库触发静默下载（也可执行 <code>dowse rules set --skip-cloud true|false</code>）。</li>
+      <li><strong>工作区防污染与 JSON 规则预设：</strong>默认启用 <code>respect_gitignore</code> 跳过 <code>.gitignore</code> / <code>.dowseignore</code> 匹配产物，支持填写<code>排除扩展名</code>（如 <code>csv, tsv, log</code>）及独立的<code>纯文本体积上限</code>（超限文本/日志默认仅索引前 <code>32 KB</code> 头部）。命令行还可通过 <code>dowse rules preset apply</code> 一键套用 <code>code-workspace</code> / <code>docs-archive</code> / <code>hybrid</code> / <code>minimal-clean</code> 预设，或使用 <code>dowse rules export/import</code> 导入导出。</li>
       <li><strong>排除目录与内置密钥防火墙：</strong>默认排除 <code>node_modules</code>、<code>target</code>、<code>.git</code>、<code>.venv</code>、<code>__pycache__</code> 及所有点开头目录；同时内置硬性密钥防火墙，默认阻止 <code>.env*</code>（保留 <code>.env.example</code> 等模板）、<code>.ssh</code>、<code>.aws</code>、<code>.kube</code>、<code>.npmrc</code>、<code>terraform.tfstate</code> 与 <code>*.pem</code> / <code>*.key</code> / <code>id_rsa</code> 私钥进入索引。</li>
       <li><strong>格式范围与单文件上限：</strong>内建覆盖 PDF、DOCX/XLSX/PPTX（带单条目 32 MB / 整包 96 MB 防压缩炸弹保护）、<code>.ipynb</code>（仅抽取代码与 Markdown 单元格，跳过 base64 输出图片）、75+ 种代码/着色器配置格式及 <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code>，并可在“追加文本扩展名”中补充自定义纯文本后缀；单文件体积上限默认 20 MB。</li>
     </ul>
@@ -148,7 +150,7 @@
     <h3>AI / MCP（接入编码 Agent）</h3>
     <p>切换到 <code>AI / MCP</code> 页签，可一键复制面向 <strong>Claude Code</strong>、<strong>Cursor</strong>、<strong>Claude Desktop</strong> 与 <strong>Codex</strong> 的只读 <code>stdio</code> 配置。相比动辄占用 1 GB 内存/显存的本地向量 RAG 或扫全盘的裸 <code>filesystem</code> MCP，<code>dowse mcp</code> 直接复用本机 Tantivy 快照：</p>
     <ul>
-      <li><code>multi_search</code>：Agent 一次展开 3–8 组双语/同义查询，Dowse 在 <code>&lt;10 ms</code> 内并行执行并通过 <code>RRF (k=60)</code> 融合排序。</li>
+      <li><code>multi_search</code> &amp; <code>search</code>：<code>multi_search</code> 在 <code>&lt;10 ms</code> 内融合 1–10 组词义查询；两者均支持 <code>ext</code>、<code>exclude_ext</code>、<code>path_prefix</code>、<code>exclude_path</code> 过滤，并在结果中返回首处正文命中的 <code>first_line</code> / <code>first_page</code> 锚点。</li>
       <li><code>recent_files</code>：按 <code>"30m"</code>、<code>"24h"</code>、<code>"7d"</code> 拉取近期改动文件（支持 <code>kind="image"</code>、<code>ext</code>、<code>path_prefix</code>）与内联 OCR/正文摘录，无需关键词即可查刚截的报错图或汇总周报。</li>
       <li><code>preview</code> + <code>read_file_chunk</code>：<code>preview</code> 返回所有命中窗口的精确 <code>page</code>、<code>line</code> 与 <code>char_offset</code>，让 Agent 通过 <code>offset_chars</code> 直跳长 PDF 目标页，节省约 90% 无关上下文 Token。</li>
       <li>内置 3 个开箱即用 MCP Prompts：<code>inspect-latest-screenshot</code>、<code>weekly-work-digest</code>、<code>deep-doc-research</code>。</li>

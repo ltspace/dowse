@@ -708,12 +708,12 @@ pub fn perform_migrate_storage(
     crate::tray::refresh_menu(app);
     crate::tray::refresh_tooltip(app);
 
-    crate::logging::log_line(
+    crate::logging::log_info(
         "storage",
         &format!(
             "存储位置已迁移: {} -> {} (copied={} bytes, had_index={}, warning={})",
-            old_storage_dir.display(),
-            new_storage_dir.display(),
+            dowse::display_path(&old_storage_dir.to_string_lossy()),
+            dowse::display_path(&new_storage_dir.to_string_lossy()),
             outcome.copied_bytes,
             outcome.had_existing_index,
             cleanup_warning.as_deref().unwrap_or("none")

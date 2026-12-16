@@ -50,6 +50,36 @@ pub struct AppConfig {
     /// 图钉常驻（失焦不自动隐藏）开关持久化状态（Issue #41）。
     #[serde(default)]
     pub pinned: bool,
+    /// 最近搜索历史（最新在前，上限 10 条），随 config.json 原子落盘，
+    /// 避免强杀/异常退出时 WebView2 localStorage LevelDB 回滚旧记录。
+    #[serde(default)]
+    pub search_history: Vec<String>,
+    /// 预览区点击行号 / Ctrl+Shift+Enter 时使用的编辑器选择：
+    /// `"auto"`（默认自动检测）、`"system"`（仅用系统默认程序）、`"custom"`（自定义可执行文件）
+    /// 或内建预设 ID（`"vscode"` / `"antigravity-ide"` / `"cursor"` 等）。
+    #[serde(default = "default_line_editor")]
+    pub line_editor: String,
+    /// 选择 `"custom"` 时使用的自定义编辑器可执行文件路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_line_editor_path: Option<PathBuf>,
+}
+
+pub const MAX_SEARCH_HISTORY: usize = 10;
+
+/// 规范化搜索历史：去首尾空白、剔除空项、保留最先出现（最新）的唯一词、截断到上限 10 条。
+pub fn normalize_search_history(entries: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(entries.len().min(MAX_SEARCH_HISTORY));
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || out.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        out.push(trimmed.to_string());
+        if out.len() >= MAX_SEARCH_HISTORY {
+            break;
+        }
+    }
+    out
 }
 
 fn default_hotkey() -> String {
@@ -61,6 +91,10 @@ fn default_lang() -> String {
 }
 
 fn default_theme() -> String {
+    "auto".to_string()
+}
+
+fn default_line_editor() -> String {
     "auto".to_string()
 }
 
@@ -76,6 +110,9 @@ impl Default for AppConfig {
             window_size: None,
             window_position: None,
             pinned: false,
+            search_history: Vec::new(),
+            line_editor: default_line_editor(),
+            custom_line_editor_path: None,
         }
     }
 }
@@ -228,6 +265,29 @@ impl ConfigState {
         guard.pinned = pinned;
         save(&guard)
     }
+
+    /// 持久化规范化后的最近搜索历史（最新在前，相同列表不重复落盘）。
+    pub fn set_search_history(&self, entries: Vec<String>) -> Result<Vec<String>> {
+        let normalized = normalize_search_history(entries);
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        if guard.search_history == normalized {
+            return Ok(normalized);
+        }
+        guard.search_history = normalized.clone();
+        save(&guard)?;
+        Ok(normalized)
+    }
+
+    /// 持久化行号跳转编辑器选择；当显式传入 `custom_path` 时一并更新自定义程序路径，
+    /// 切换回其它选项时不清空已记忆的 `custom_line_editor_path`。
+    pub fn set_line_editor(&self, line_editor: String, custom_path: Option<PathBuf>) -> Result<()> {
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        guard.line_editor = line_editor;
+        if let Some(path) = custom_path {
+            guard.custom_line_editor_path = (!path.as_os_str().is_empty()).then_some(path);
+        }
+        save(&guard)
+    }
 }
 
 #[cfg(test)]
@@ -294,5 +354,67 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.window_position, Some((-1680, 140)));
         assert!(parsed.pinned);
+    }
+
+    #[test]
+    fn search_history_defaults_on_legacy_json_round_trips_and_normalizes() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"hotkey":"Alt+Backquote"}"#).unwrap();
+        assert!(legacy.search_history.is_empty());
+
+        let normalized = normalize_search_history(vec![
+            "  dowse ".into(),
+            "".into(),
+            "   ".into(),
+            "anygate".into(),
+            "dowse".into(),
+            "3".into(),
+            "4".into(),
+            "5".into(),
+            "6".into(),
+            "7".into(),
+            "8".into(),
+            "9".into(),
+            "10".into(),
+            "11".into(),
+        ]);
+        assert_eq!(
+            normalized,
+            vec!["dowse", "anygate", "3", "4", "5", "6", "7", "8", "9", "10"]
+        );
+
+        let populated = AppConfig {
+            search_history: normalized.clone(),
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&populated).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.search_history, normalized);
+    }
+
+    #[test]
+    fn line_editor_defaults_on_legacy_json_and_round_trips() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"hotkey":"Alt+Backquote"}"#).unwrap();
+        assert_eq!(legacy.line_editor, "auto");
+        assert_eq!(legacy.custom_line_editor_path, None);
+        let legacy_serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(
+            !legacy_serialized.contains("custom_line_editor_path"),
+            "None 时不应写出 custom_line_editor_path 字段"
+        );
+
+        let custom = AppConfig {
+            line_editor: "custom".to_string(),
+            custom_line_editor_path: Some(PathBuf::from(
+                r"C:\Program Files\Notepad++\notepad++.exe",
+            )),
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.line_editor, "custom");
+        assert_eq!(
+            parsed.custom_line_editor_path,
+            Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"))
+        );
     }
 }

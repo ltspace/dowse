@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dowse::{
     IndexStatus, MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, PreviewDetail, QueryHitStat,
-    RecentFileHit, RecentFilesOptions, SearchHit, Searcher, SortMode,
+    RecentFileHit, RecentFilesOptions, SearchFilters, SearchHit, Searcher, SortMode,
     index_status as core_index_status,
 };
 use rmcp::handler::server::router::prompt::PromptRouter;
@@ -61,7 +61,7 @@ const MS_PER_WEEK: i64 = 7 * MS_PER_DAY;
 
 // ---------- 工具参数 ----------
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchParams {
     /// 查询词，支持空格/逗号分隔多标签（AND 语义，如 `"dog", "cat"`）和 "短语查询"。
     /// 也支持内联操作符：`text:关键词` / `content:关键词`（仅匹配正文或图片 OCR 文字，不匹配文件名）、
@@ -80,18 +80,22 @@ pub struct SearchParams {
     /// 只保留这些扩展名的结果（不含点）。逗号分隔可给多个，如 "md" 或 "md,pdf,txt"；
     /// 不需要按扩展名过滤就整个字段别传（传空串或纯逗号会报参数错误）
     pub ext: Option<String>,
+    /// 排除这些扩展名的结果（不含点，逗号分隔，如 `"csv,log,json"`）；不需要排除请省略
+    pub exclude_ext: Option<String>,
     /// 将搜索结果严格限定在该目录路径（含子目录）内部的文件，如 `"D:\\projects\\api"` 或 `"D:/projects/api"`。
     /// 自动兼容正反斜杠、大小写与 Windows `\\?\` 前缀，并强制要求精确目录分隔符边界（例如 `"D:\\docs"`
     /// 不会误命中兄弟目录 `"D:\\docs2"` 或 `"D:\\docs中文"`），免去在 `query` 中手写 `path:` 与转义反斜杠。
     /// 不需要限定目录时请省略该字段（传空串会报参数错误）
     pub path_prefix: Option<String>,
+    /// 排除位于这些目录路径（含子目录）内部的文件（精确目录分隔符边界），如 `["D:/projects/api/tests"]`；不需要排除请省略
+    pub exclude_path: Option<Vec<String>>,
     /// 排序方式：relevance（默认，按相关度）/ mtime（按修改时间，新的在前）/
     /// size（按体积，大的在前）。非 relevance 排序下 BM25 分数没有意义，结果里
     /// 不返回 score 字段。传其它值会报参数错误
     pub sort: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct MultiSearchParams {
     /// 1..=10 组并行的同义词、中英双语等价词、领域术语或拼音首字母子查询，例如
     /// `["报销 差旅", "reimbursement", "住宿标准", "bxgf"]`。每路独立检索后按倒数排名融合（RRF）
@@ -103,8 +107,12 @@ pub struct MultiSearchParams {
     pub limit: Option<usize>,
     /// 只保留这些扩展名的结果（不含点，逗号分隔，如 `"md,pdf,docx"`）；不需要过滤请省略
     pub ext: Option<String>,
+    /// 排除这些扩展名的结果（不含点，逗号分隔，如 `"csv,log,json"`）；不需要排除请省略
+    pub exclude_ext: Option<String>,
     /// 将所有子查询严格限定在该目录（含子目录）内部，如 `"D:/projects/api"`；不需要限定请省略
     pub path_prefix: Option<String>,
+    /// 排除位于这些目录（含子目录）内部的文件（精确目录分隔符边界）；不需要排除请省略
+    pub exclude_path: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -197,6 +205,12 @@ pub struct SearchHitOut {
     pub snippet: String,
     /// 文件扩展名（不含点，小写），无扩展名是空串
     pub kind: String,
+    /// 文本/代码文件的 1-based 首处正文命中行号（仅文件名命中或分页文档时省略）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<usize>,
+    /// 分页文档（如带分页符的 PDF）的 1-based 首处正文命中页码
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_page: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -229,6 +243,12 @@ pub struct MultiSearchHitOut {
     pub snippet: String,
     /// 文件扩展名（不含点，小写），无扩展名是空串
     pub kind: String,
+    /// 文本/代码文件的 1-based 首处正文命中行号（仅文件名命中或分页文档时省略）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<usize>,
+    /// 分页文档（如带分页符的 PDF）的 1-based 首处正文命中页码
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_page: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -314,12 +334,26 @@ pub struct ReadFileChunkOutput {
     pub next_offset_chars: Option<usize>,
 }
 
+/// 单个已注册根目录的生效策略投影，给 `index_status` 返回给 agent 查看。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RootConfigOut {
+    /// 根目录路径
+    pub path: String,
+    /// 该根目录实际是否尊重 `.gitignore`
+    pub respect_gitignore: bool,
+    /// 该根目录是否启用离线 OCR
+    pub ocr_enabled: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct IndexStatusOutput {
     /// 索引里的文档总数
     pub num_docs: u64,
     /// 已注册的索引根目录
     pub roots: Vec<String>,
+    /// 各根目录各自生效的 `.gitignore` / 离线 OCR 开关
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_configs: Vec<RootConfigOut>,
     /// 索引落盘体积（字节）
     pub disk_size_bytes: u64,
     /// 最近一次更新时间，Unix 毫秒时间戳；索引目录异常读不到文件 mtime 时是 null
@@ -335,10 +369,28 @@ pub struct IndexStatusOutput {
 pub struct IndexRulesOut {
     /// 索引时排除的目录名列表（这些目录整棵子树都不收录）
     pub exclude_dirs: Vec<String>,
+    /// 明确排除的文件扩展名列表（不含点，优先级高于内置/追加白名单）
+    #[serde(default)]
+    pub exclude_exts: Vec<String>,
+    /// 全局路径/文件名忽略模式（兼容 `.gitignore` 语法）
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
     /// 在内置文本类型之外、额外当作文本索引的扩展名（不含点）
     pub extra_text_exts: Vec<String>,
     /// 单文件体积上限（MB），超过的文件不进索引
     pub max_file_mb: u64,
+    /// 纯文本/代码/数据文件的独立体积上限（MB）；未设置时跟随 `max_file_mb`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_text_file_mb: Option<u64>,
+    /// 超限纯文本/代码/数据文件只索引开头多少 KB（0 表示直接跳过）
+    #[serde(default)]
+    pub head_only_text_kb: u64,
+    /// 是否跳过未下载到本地的云盘占位文件
+    #[serde(default)]
+    pub skip_cloud_placeholders: bool,
+    /// 是否尊重 `.gitignore` 规则（`.dowseignore` 始终生效）
+    #[serde(default)]
+    pub respect_gitignore: bool,
 }
 
 /// 把命中区间标成 «...»，供 agent 直接阅读。区间切片逻辑跟终端染色共用
@@ -356,6 +408,8 @@ fn to_search_hit_out(hit: SearchHit, include_score: bool) -> SearchHitOut {
         score: include_score.then_some(hit.score),
         snippet: mark_highlights(&hit.snippet, &hit.highlighted),
         kind: hit.ext,
+        first_line: hit.first_line,
+        first_page: hit.first_page,
     }
 }
 
@@ -366,6 +420,8 @@ fn to_multi_search_hit_out(hit: MultiSearchHit) -> MultiSearchHitOut {
         matched_queries: hit.matched_queries,
         snippet: mark_highlights(&hit.snippet, &hit.highlighted),
         kind: hit.ext,
+        first_line: hit.first_line,
+        first_page: hit.first_page,
     }
 }
 
@@ -406,13 +462,15 @@ fn parse_sort(raw: Option<&str>) -> Result<SortMode, McpError> {
     }
 }
 
-fn parse_ext_tokens(ext: Option<&str>) -> Result<Vec<String>, McpError> {
-    match ext {
+fn parse_ext_tokens_named(raw: Option<&str>, field: &str) -> Result<Vec<String>, McpError> {
+    match raw {
         Some(raw) => {
             let tokens = crate::clean_ext_tokens(raw.split(','));
             if tokens.is_empty() {
                 return Err(McpError::invalid_params(
-                    "ext 传了就至少要有一个有效扩展名（逗号分隔，如 \"md,pdf\"），不需要过滤就整个字段别传",
+                    format!(
+                        "{field} 传了就至少要有一个有效扩展名（逗号分隔，如 \"md,pdf\"），不需要过滤就整个字段别传"
+                    ),
                     None,
                 ));
             }
@@ -420,6 +478,28 @@ fn parse_ext_tokens(ext: Option<&str>) -> Result<Vec<String>, McpError> {
         }
         None => Ok(Vec::new()),
     }
+}
+
+fn parse_ext_tokens(ext: Option<&str>) -> Result<Vec<String>, McpError> {
+    parse_ext_tokens_named(ext, "ext")
+}
+
+fn parse_exclude_paths(raw: Option<&[String]>) -> Result<Vec<String>, McpError> {
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            return Err(McpError::invalid_params(
+                "exclude_path 里的目录路径不能为空串",
+                None,
+            ));
+        }
+        out.push(trimmed.to_owned());
+    }
+    Ok(out)
 }
 
 fn parse_clean_path_prefix(path_prefix: Option<&str>) -> Result<Option<&str>, McpError> {
@@ -750,6 +830,18 @@ fn to_index_status_output(status: IndexStatus) -> IndexStatusOutput {
             .ok()
             .map(|d| d.as_millis() as i64)
     });
+    let root_configs = status
+        .roots
+        .iter()
+        .map(|p| {
+            let opts = status.root_options.get(p).copied().unwrap_or_default();
+            RootConfigOut {
+                path: p.display().to_string(),
+                respect_gitignore: opts.effective_respect_gitignore(&status.rules),
+                ocr_enabled: opts.effective_ocr_enabled(),
+            }
+        })
+        .collect();
     IndexStatusOutput {
         num_docs: status.num_docs,
         roots: status
@@ -757,12 +849,19 @@ fn to_index_status_output(status: IndexStatus) -> IndexStatusOutput {
             .into_iter()
             .map(|p| p.display().to_string())
             .collect(),
+        root_configs,
         disk_size_bytes: status.disk_size_bytes,
         last_updated_unix_ms,
         rules: IndexRulesOut {
             exclude_dirs: status.rules.exclude_dirs,
+            exclude_exts: status.rules.exclude_exts,
+            ignore_patterns: status.rules.ignore_patterns,
             extra_text_exts: status.rules.extra_text_exts,
             max_file_mb: status.rules.max_file_mb,
+            max_text_file_mb: status.rules.max_text_file_mb,
+            head_only_text_kb: status.rules.head_only_text_kb,
+            skip_cloud_placeholders: status.rules.skip_cloud_placeholders,
+            respect_gitignore: status.rules.respect_gitignore,
         },
     }
 }
@@ -866,7 +965,9 @@ impl DowseMcpServer {
             limit,
             offset,
             ext,
+            exclude_ext,
             path_prefix,
+            exclude_path,
             sort,
         }): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -891,7 +992,13 @@ impl DowseMcpServer {
         let ext_tokens = parse_ext_tokens(ext.as_deref())?;
         let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
         let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+        let exclude_ext_tokens = parse_ext_tokens_named(exclude_ext.as_deref(), "exclude_ext")?;
+        let exclude_ext_refs: Vec<&str> = exclude_ext_tokens.iter().map(String::as_str).collect();
+        let exclude_exts = (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
         let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let exclude_path_tokens = parse_exclude_paths(exclude_path.as_deref())?;
+        let exclude_path_refs: Vec<&str> = exclude_path_tokens.iter().map(String::as_str).collect();
+        let exclude_paths = (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
         let index_dir = self.resolve_index_dir();
         let searcher = match open_and_reload(&index_dir) {
@@ -899,13 +1006,17 @@ impl DowseMcpServer {
             Err(tool_error) => return Ok(tool_error),
         };
         let page = searcher
-            .search_paged_with_prefix(
+            .search_paged_with_filters(
                 &query,
                 limit,
                 offset,
-                ext_group,
                 sort_mode,
-                clean_path_prefix,
+                SearchFilters {
+                    ext_group,
+                    exclude_exts,
+                    path_prefix: clean_path_prefix,
+                    exclude_paths,
+                },
             )
             .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
 
@@ -934,7 +1045,9 @@ impl DowseMcpServer {
             queries,
             limit,
             ext,
+            exclude_ext,
             path_prefix,
+            exclude_path,
         }): Parameters<MultiSearchParams>,
     ) -> Result<CallToolResult, McpError> {
         if queries.is_empty() || queries.len() > MAX_MULTI_SEARCH_QUERIES {
@@ -962,7 +1075,13 @@ impl DowseMcpServer {
         let ext_tokens = parse_ext_tokens(ext.as_deref())?;
         let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
         let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+        let exclude_ext_tokens = parse_ext_tokens_named(exclude_ext.as_deref(), "exclude_ext")?;
+        let exclude_ext_refs: Vec<&str> = exclude_ext_tokens.iter().map(String::as_str).collect();
+        let exclude_exts = (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
         let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let exclude_path_tokens = parse_exclude_paths(exclude_path.as_deref())?;
+        let exclude_path_refs: Vec<&str> = exclude_path_tokens.iter().map(String::as_str).collect();
+        let exclude_paths = (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
         let index_dir = self.resolve_index_dir();
         let searcher = match open_and_reload(&index_dir) {
@@ -970,7 +1089,16 @@ impl DowseMcpServer {
             Err(tool_error) => return Ok(tool_error),
         };
         let fused = searcher
-            .multi_search_rrf(&queries, limit, ext_group, clean_path_prefix)
+            .multi_search_rrf_with_filters(
+                &queries,
+                limit,
+                SearchFilters {
+                    ext_group,
+                    exclude_exts,
+                    path_prefix: clean_path_prefix,
+                    exclude_paths,
+                },
+            )
             .map_err(|e| McpError::invalid_params(format!("多路查询失败：{e}"), None))?;
 
         json_tool_result(MultiSearchOutput {
@@ -1473,11 +1601,7 @@ mod tests {
         let err = server
             .search(Parameters(SearchParams {
                 query: "   ".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("空查询词应该报参数错误");
@@ -1491,10 +1615,7 @@ mod tests {
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
                 limit: Some(0),
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("limit=0 应该报参数错误");
@@ -1504,10 +1625,7 @@ mod tests {
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
                 limit: Some(MAX_SEARCH_LIMIT + 1),
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("过大的 limit 应该报参数错误");
@@ -1516,11 +1634,8 @@ mod tests {
         let err = server
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
-                limit: None,
                 offset: Some(MAX_SEARCH_OFFSET + 1),
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("过大的 offset 应该报参数错误");
@@ -1533,11 +1648,8 @@ mod tests {
         let err = server
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
-                limit: None,
-                offset: None,
                 ext: Some(String::new()),
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("空字符串的 ext 应该报参数错误");
@@ -1553,11 +1665,7 @@ mod tests {
         let result = server
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect("索引不存在不应该让 tools/call 本身失败，而是回一个 isError:true 的结果");
@@ -1654,11 +1762,7 @@ mod tests {
         let search_result = server
             .search(Parameters(SearchParams {
                 query: "限流器".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect("索引存在，search 不应该报错");
@@ -1735,6 +1839,12 @@ mod tests {
         assert!(status_out.disk_size_bytes > 0);
         assert!(status_out.last_updated_unix_ms.is_some());
         assert_eq!(status_out.rules.max_file_mb, 20);
+        assert_eq!(status_out.rules.max_text_file_mb, None);
+        assert_eq!(status_out.rules.head_only_text_kb, 32);
+        assert!(status_out.rules.exclude_exts.is_empty());
+        assert!(status_out.rules.ignore_patterns.is_empty());
+        assert!(status_out.rules.skip_cloud_placeholders);
+        assert!(status_out.rules.respect_gitignore);
         assert!(!status_out.rules.exclude_dirs.is_empty());
     }
 
@@ -1778,7 +1888,7 @@ mod tests {
                 queries: vec!["报销".to_owned(), "reimbursement".to_owned()],
                 limit: Some(10),
                 ext: Some("md".to_owned()),
-                path_prefix: None,
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -1883,11 +1993,8 @@ mod tests {
         let err = server
             .search(Parameters(SearchParams {
                 query: "笔记".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
                 sort: Some("bogus".to_owned()),
+                ..Default::default()
             }))
             .await
             .expect_err("未知 sort 应该报参数错误");
@@ -1910,11 +2017,8 @@ mod tests {
         let all: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
-                limit: None,
-                offset: None,
                 ext: Some("md,txt".to_owned()),
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -1927,11 +2031,8 @@ mod tests {
         let md: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
-                limit: None,
-                offset: None,
                 ext: Some("md".to_owned()),
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -1943,11 +2044,8 @@ mod tests {
         let by_size: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
                 sort: Some("size".to_owned()),
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -1963,9 +2061,8 @@ mod tests {
                 query: "限流".to_owned(),
                 limit: Some(1),
                 offset: Some(0),
-                ext: None,
-                path_prefix: None,
                 sort: Some("size".to_owned()),
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -1978,9 +2075,8 @@ mod tests {
                 query: "限流".to_owned(),
                 limit: Some(1),
                 offset: Some(1),
-                ext: None,
-                path_prefix: None,
                 sort: Some("size".to_owned()),
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -2012,11 +2108,7 @@ mod tests {
         let first: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "default_storage_marker_one".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -2036,11 +2128,7 @@ mod tests {
         let second: SearchOutput = server
             .search(Parameters(SearchParams {
                 query: "custom_storage_marker_two".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
-                path_prefix: None,
-                sort: None,
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -2074,11 +2162,8 @@ mod tests {
         let err = server
             .search(Parameters(SearchParams {
                 query: "限流".to_owned(),
-                limit: None,
-                offset: None,
-                ext: None,
                 path_prefix: Some("   ".to_owned()),
-                sort: None,
+                ..Default::default()
             }))
             .await
             .expect_err("空白 path_prefix 应报参数错误");
@@ -2090,9 +2175,9 @@ mod tests {
                 query: "限流".to_owned(),
                 limit: Some(1),
                 offset: Some(0),
-                ext: None,
                 path_prefix: Some(slash_prefix.clone()),
                 sort: Some("size".to_owned()),
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -2108,9 +2193,9 @@ mod tests {
                 query: "限流".to_owned(),
                 limit: Some(1),
                 offset: Some(1),
-                ext: None,
                 path_prefix: Some(slash_prefix),
                 sort: Some("size".to_owned()),
+                ..Default::default()
             }))
             .await
             .unwrap()
@@ -2119,5 +2204,56 @@ mod tests {
         assert_eq!(page2.total_hits, 2);
         assert_eq!(page2.hits.len(), 1);
         assert!(page2.hits[0].path.ends_with("b.md"));
+    }
+
+    #[tokio::test]
+    async fn search_and_multi_search_support_exclude_filters_and_first_line() {
+        let index_dir = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("dowse-mcp-excl-")
+            .tempdir()
+            .unwrap();
+        let src = root.path().join("src");
+        let gen_dir = root.path().join("gen");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&gen_dir).unwrap();
+
+        std::fs::write(src.join("handler.rs"), "line1\nfn projection_outbox() {}\n").unwrap();
+        std::fs::write(src.join("dump.csv"), "id\nprojection_outbox\n").unwrap();
+        std::fs::write(gen_dir.join("stub.rs"), "fn projection_outbox() {}").unwrap();
+
+        dowse::rebuild_index(index_dir.path(), root.path()).unwrap();
+        let server = DowseMcpServer::new(index_dir.path().to_path_buf());
+
+        let gen_str = gen_dir.to_string_lossy().replace('\\', "/");
+        let res: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "projection_outbox".to_owned(),
+                exclude_ext: Some("csv".to_owned()),
+                exclude_path: Some(vec![gen_str.clone()]),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(res.total_hits, 1);
+        assert!(res.hits[0].path.ends_with("handler.rs"));
+        assert_eq!(res.hits[0].first_line, Some(2));
+
+        let multi: MultiSearchOutput = server
+            .multi_search(Parameters(MultiSearchParams {
+                queries: vec!["projection_outbox".to_owned(), "handler".to_owned()],
+                exclude_ext: Some("csv".to_owned()),
+                exclude_path: Some(vec![gen_str]),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(multi.hits.len(), 1);
+        assert!(multi.hits[0].path.ends_with("handler.rs"));
+        assert_eq!(multi.hits[0].first_line, Some(2));
     }
 }

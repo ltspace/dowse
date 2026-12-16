@@ -47,6 +47,36 @@ pub(crate) const SCHEMA_VERSION: u32 = 6;
 /// [`remove_root`] 只增删列表里的一项，其余字段原样保留。字段本身的类型/
 /// 序列化格式完全没变（一直就是 `Vec<PathBuf>`），旧版本写的单根 meta.json
 /// 不需要任何迁移，读出来就是一个长度为 1 的列表，向后兼容是自动的。
+/// 单个根目录的独立索引策略（覆盖全局默认行为）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootOptions {
+    /// 是否尊重该根目录下的 `.gitignore`（含所在 Git 仓根的 `.gitignore`）。
+    /// `None` 表示继承全局 `IndexRules::respect_gitignore`；`.dowseignore` 始终生效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub respect_gitignore: Option<bool>,
+    /// 是否对该根目录启用离线 OCR（图片文件与无文本层扫描件 PDF）。
+    /// `None` 表示默认开启；设为 `Some(false)` 可在纯代码仓完全跳过图片与扫描件 OCR。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_enabled: Option<bool>,
+}
+
+impl RootOptions {
+    /// 解析该根目录实际生效的 `.gitignore` 开关（未单独覆盖时回落全局规则）。
+    pub fn effective_respect_gitignore(&self, rules: &crate::rules::IndexRules) -> bool {
+        self.respect_gitignore.unwrap_or(rules.respect_gitignore)
+    }
+
+    /// 解析该根目录实际生效的离线 OCR 开关（默认开启）。
+    pub fn effective_ocr_enabled(&self) -> bool {
+        self.ocr_enabled.unwrap_or(true)
+    }
+
+    /// 是否全部为默认继承态（未配置任何覆写项）。
+    pub fn is_default(&self) -> bool {
+        self.respect_gitignore.is_none() && self.ocr_enabled.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexMeta {
     pub schema_version: u32,
@@ -60,6 +90,31 @@ pub struct IndexMeta {
     /// 再借由原子替换 `meta.json` 一次性切换生效，不再先删旧索引再建。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_generation: Option<String>,
+    /// 按根目录保存的独立策略覆盖（例如关闭代码仓的图片 OCR 或单独开关 `.gitignore`）。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub root_options: HashMap<String, RootOptions>,
+}
+
+impl IndexMeta {
+    /// 查询某个根目录对应的独立策略；若未单独配置则返回全 `None` 默认态。
+    pub(crate) fn options_for_root(&self, root: &Path) -> RootOptions {
+        for (k, opts) in &self.root_options {
+            if same_root_path(Path::new(k), root) {
+                return *opts;
+            }
+        }
+        RootOptions::default()
+    }
+
+    /// 写入或清除某个根目录的独立策略（先清理大小写/`\\?\` 前缀各异的旧键，避免重复）。
+    pub(crate) fn set_options_for_root(&mut self, root: &Path, opts: RootOptions) {
+        self.root_options
+            .retain(|k, _| !same_root_path(Path::new(k), root));
+        if !opts.is_default() {
+            let key = crate::display_path(&best_effort_normalize(root).to_string_lossy());
+            self.root_options.insert(key, opts);
+        }
+    }
 }
 
 /// meta.json 放在索引目录的**兄弟**位置（`<index_dir>-meta.json`），不是塞进
@@ -206,9 +261,12 @@ pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
             match res {
                 Ok(()) => removed += 1,
                 Err(err) => {
-                    eprintln!(
-                        "清理旧索引代际 {} 暂未成功（可能仍有读取句柄），稍后重试: {err}",
-                        path.display()
+                    crate::diag::log_warn(
+                        "meta",
+                        format!(
+                            "清理旧索引代际 {} 暂未成功（可能仍有读取句柄），稍后重试: {err}",
+                            crate::display_path(&path.to_string_lossy())
+                        ),
                     );
                 }
             }
@@ -255,13 +313,16 @@ pub(crate) fn save_usn_cursor(index_dir: &Path, volume: &VolumeKey, cursor: UsnC
     let mut meta = match load_meta(index_dir) {
         Ok(meta) => meta,
         Err(err) => {
-            eprintln!("持久化 USN 游标失败（读不到索引元数据，{volume}）: {err}");
+            crate::diag::log_warn(
+                "meta",
+                format!("持久化 USN 游标失败（读不到索引元数据，{volume}）: {err:#}"),
+            );
             return;
         }
     };
     meta.usn_cursors.insert(volume.clone(), cursor);
     if let Err(err) = save_meta(index_dir, &meta) {
-        eprintln!("持久化 USN 游标失败（{volume}）: {err}");
+        crate::diag::log_warn("meta", format!("持久化 USN 游标失败（{volume}）: {err:#}"));
     }
 }
 
@@ -475,25 +536,50 @@ pub(crate) fn assert_no_root_nesting_allow_exact(
 
 /// 增量补扫单个新根（`roots::index_root_incremental`）收尾时的一次性 meta 落盘：
 /// 确保新根在 roots 里（已经注册过就不重复追加——幂等重扫会走到这里），并为它
-/// 所在的卷补上 USN 游标基线。一次 load-modify-save，省得追加根和写游标各存一次盘。
-///
-/// 游标只补 meta 里**还没有的卷**（`or_insert`）：已有卷的游标是更早的、覆盖这个卷
-/// 上其它根的基线，不能被这次更靠后的游标顶掉——否则下次启动快车道从新游标回放，
-/// 会漏掉旧根在两次游标之间发生的变更（快车道靠游标回放追平，不再走 mtime 全扫，
-/// 见 `usn::bootstrap_fast_roots`）。保留更早的游标只会多回放几条、幂等无害。
-/// 新根落在一个全新的卷（meta 里还没有它的游标）时，这次补扫刚拍的基线正好补上。
-pub(crate) fn register_root_with_cursors(
+/// 所在的卷补上 USN 游标基线，同时可选地更新该根的 [`RootOptions`]。
+pub(crate) fn register_root_with_cursors_and_options(
     index_dir: &Path,
     root: &Path,
     usn_cursors: HashMap<VolumeKey, UsnCursor>,
+    opts: Option<RootOptions>,
 ) -> Result<()> {
     let mut meta = load_meta(index_dir)?;
     if !is_root_registered(&meta.roots, root) {
         meta.roots.push(root.to_path_buf());
     }
+    if let Some(opts) = opts {
+        meta.set_options_for_root(root, opts);
+    }
     for (vol, cursor) in usn_cursors {
         meta.usn_cursors.entry(vol).or_insert(cursor);
     }
+    save_meta(index_dir, &meta)
+}
+
+/// 读取指定已注册根目录的独立策略；索引未初始化或未单独配置时返回默认态。
+pub fn root_options_for(index_dir: &Path, root: &Path) -> Result<RootOptions> {
+    let meta = ensure_schema_version(index_dir)?;
+    Ok(meta.options_for_root(root))
+}
+
+/// 批量读取索引内所有已注册根目录各自对应的独立策略。
+pub fn all_root_options(index_dir: &Path) -> Result<HashMap<PathBuf, RootOptions>> {
+    let meta = ensure_schema_version(index_dir)?;
+    let mut out = HashMap::with_capacity(meta.roots.len());
+    for root in &meta.roots {
+        let opts = meta.options_for_root(root);
+        out.insert(root.clone(), opts);
+    }
+    Ok(out)
+}
+
+/// 为已注册的根目录更新独立策略（`.gitignore` / OCR 开关）并原子落盘至 `meta.json`。
+pub fn set_root_options(index_dir: &Path, root: &Path, opts: RootOptions) -> Result<()> {
+    let mut meta = ensure_schema_version(index_dir)?;
+    let Some(matched) = meta.roots.iter().find(|r| same_root_path(r, root)).cloned() else {
+        bail!("目录 {} 不是已注册的索引根", root.display());
+    };
+    meta.set_options_for_root(&matched, opts);
     save_meta(index_dir, &meta)
 }
 
@@ -511,6 +597,8 @@ pub(crate) fn remove_root_from_meta(index_dir: &Path, root: &Path) -> Result<()>
     if meta.roots.len() == before {
         bail!("目录 {} 不是已注册的索引根", root.display());
     }
+    meta.root_options
+        .retain(|k, _| !same_root_path(Path::new(k), root));
     save_meta(index_dir, &meta)
 }
 
@@ -550,6 +638,7 @@ mod tests {
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
                 active_generation: None,
+                root_options: HashMap::new(),
             },
         )?;
 
@@ -581,6 +670,7 @@ mod tests {
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
                 active_generation: None,
+                root_options: HashMap::new(),
             },
         )?;
 
@@ -807,6 +897,7 @@ mod tests {
                 roots: vec![target_dir.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
                 active_generation: None,
+                root_options: HashMap::new(),
             },
         )?;
         assert_eq!(

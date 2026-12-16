@@ -1,18 +1,21 @@
 <script lang="ts">
 	import type { SearchHit } from '../types';
 	import { extOf } from '../fileKind';
+	import { matchRootForDisplayPath, type LabeledRoot } from '../rootDisplay';
 	import FileIcon from './FileIcon.svelte';
 	import Segments from './Segments.svelte';
 
 	let {
 		hit,
 		selected,
+		labeledRoots = [],
 		onhover,
 		onselect,
 		oncontextmenu
 	}: {
 		hit: SearchHit;
 		selected: boolean;
+		labeledRoots?: readonly LabeledRoot[];
 		onhover: () => void;
 		onselect: () => void;
 		oncontextmenu: () => void;
@@ -34,6 +37,9 @@
 		const slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
 		return slash >= 0 ? p.slice(0, slash + 1) : p;
 	});
+	let rootMatch = $derived(
+		labeledRoots.length > 1 ? matchRootForDisplayPath(hit.display_path, labeledRoots) : null
+	);
 
 	// 行右侧的类型提示——Raycast 每行右边都挂一个与图标同层级的分类小字；
 	// 这里用扩展名（没有就不渲染，不留空占位）。
@@ -52,7 +58,16 @@
 	<span class="row-icon"><FileIcon path={hit.path} /></span>
 	<span class="row-text">
 		<span class="row-name"><Segments segments={hit.name_segments} /></span>
-		<span class="row-path">{dirOf}</span>
+		{#if rootMatch}
+			<span class="row-path has-root" title={hit.display_path}>
+				<span class="row-root">{rootMatch.rootLabel}</span>
+				{#if rootMatch.relativeDir}
+					<span class="row-rel">{rootMatch.relativeDir}</span>
+				{/if}
+			</span>
+		{:else}
+			<span class="row-path" title={hit.display_path}>{dirOf}</span>
+		{/if}
 		{#if hit.snippet_segments.length > 0}
 			<span class="row-snippet"><Segments segments={hit.snippet_segments} /></span>
 		{/if}
@@ -124,6 +139,36 @@
 		font-size: 11px;
 		color: var(--fg-tertiary);
 		line-height: 1.3;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.row-path.has-root {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.row-root {
+		flex-shrink: 0;
+		max-width: 160px;
+		padding: 0 5px;
+		border-radius: 4px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		font-family: var(--font-ui);
+		font-size: 10px;
+		font-weight: 500;
+		line-height: 1.45;
+		color: var(--fg-secondary);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.row-rel {
+		min-width: 0;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

@@ -161,6 +161,31 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 	let nextCallbackId = 1;
 	let nextListenerId = 1;
 	let mockMaximized = false;
+	let mockEditorSelected = 'auto';
+	let mockCustomEditorPath = null;
+	const mockDetectedEditors = [
+		{ id: 'vscode', name: 'VS Code', binary: 'C:\\\\Programs\\\\Microsoft VS Code\\\\Code.exe' },
+		{
+			id: 'antigravity-ide',
+			name: 'Antigravity IDE',
+			binary: 'C:\\\\Programs\\\\Antigravity IDE\\\\Antigravity IDE.exe'
+		}
+	];
+	const resolveMockEditorSettings = () => {
+		const active =
+			mockEditorSelected === 'system'
+				? null
+				: mockEditorSelected === 'auto'
+					? mockDetectedEditors[0]
+					: mockDetectedEditors.find((ed) => ed.id === mockEditorSelected) ?? null;
+		return {
+			selected: mockEditorSelected,
+			custom_path: mockCustomEditorPath,
+			active_name: active?.name ?? null,
+			selected_missing: false,
+			detected: mockDetectedEditors
+		};
+	};
 	const zh = lang === 'zh';
 	const terms = zh ? ['opencode', '压缩'] : ['compaction'];
 	const highlight = (text, queryTerms = terms) => {
@@ -531,7 +556,13 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 				case 'file_icon':
 					return null;
 				case 'detect_line_editor':
-					return 'VS Code';
+					return resolveMockEditorSettings().active_name;
+				case 'get_line_editor_settings':
+					return resolveMockEditorSettings();
+				case 'set_line_editor':
+					mockEditorSelected = String(args.editor ?? 'auto');
+					if (args.customPath) mockCustomEditorPath = String(args.customPath);
+					return resolveMockEditorSettings();
 				case 'open_file_at_line':
 					return null;
 				case 'search': {

@@ -208,32 +208,39 @@ pub fn preview(
     }))
 }
 
-/// 探测本机是否安装了支持 `--goto file:line` 的代码编辑器（`"Cursor"` / `"VS Code"`）。
+/// 根据当前配置解析活跃的行号跳转编辑器名称（`"VS Code"` / `"Antigravity IDE"` / `"Cursor"` / 自定义程序等）；
+/// 设为 `"system"` 或未检测到/缺失时返回 `None`。
 #[tauri::command]
-pub fn detect_line_editor() -> Option<String> {
-    crate::editor::detect_editor_name().map(str::to_string)
+pub fn detect_line_editor(config: State<ConfigState>) -> Option<String> {
+    let cfg = config.get();
+    crate::editor::resolve_active_editor(&cfg).map(|editor| editor.name)
 }
 
-/// 用检测到的代码编辑器直达指定 1-based 行号；未传行号、未检测到编辑器或启动失败时，
-/// 平滑回退到系统默认程序打开原文件。
+/// 用配置选定的代码编辑器直达指定 1-based 行号；未传行号、设为系统默认程序、未检测到编辑器
+/// 或启动失败时，平滑回退到系统默认程序打开原文件。
 #[tauri::command]
 pub fn open_file_at_line(
     app: tauri::AppHandle,
+    config: State<ConfigState>,
     path: String,
     line: Option<usize>,
 ) -> Result<(), String> {
     if !Path::new(&path).exists() {
         return Err("目标路径不存在".to_string());
     }
+    let cfg = config.get();
     if let Some(line_num) = line.filter(|&l| l > 0)
-        && let Some(editor) = crate::editor::detected_editor()
+        && let Some(editor) = crate::editor::resolve_active_editor(&cfg)
     {
         match editor.open_at_line(&path, line_num) {
             Ok(()) => return Ok(()),
             Err(err) => {
-                logging::log_line(
+                logging::log_warn(
                     "editor",
-                    &format!("调用 {} --goto 打开失败，回退默认程序: {err}", editor.name),
+                    &format!(
+                        "调用 {} 打开第 {line_num} 行失败，回退默认程序: {err}",
+                        editor.name
+                    ),
                 );
             }
         }
@@ -241,6 +248,89 @@ pub fn open_file_at_line(
     app.opener()
         .open_path(&path, None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct DetectedEditorDto {
+    pub id: String,
+    pub name: String,
+    pub binary: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct LineEditorSettingsDto {
+    pub selected: String,
+    pub custom_path: Option<String>,
+    pub active_name: Option<String>,
+    pub selected_missing: bool,
+    pub detected: Vec<DetectedEditorDto>,
+}
+
+fn line_editor_dto_from_state(state: crate::editor::ResolvedEditorState) -> LineEditorSettingsDto {
+    LineEditorSettingsDto {
+        selected: state.selected,
+        custom_path: state
+            .custom_path
+            .map(|p| dowse::display_path(&p.to_string_lossy())),
+        active_name: state.active.map(|e| e.name),
+        selected_missing: state.selected_missing,
+        detected: state
+            .detected
+            .into_iter()
+            .map(|ed| DetectedEditorDto {
+                id: ed.id,
+                name: ed.name,
+                binary: dowse::display_path(&ed.binary.to_string_lossy()),
+            })
+            .collect(),
+    }
+}
+
+/// 查询本机探测到的编辑器列表及当前行号跳转设置。
+#[tauri::command]
+pub fn get_line_editor_settings(config: State<ConfigState>) -> LineEditorSettingsDto {
+    let cfg = config.get();
+    line_editor_dto_from_state(crate::editor::resolve_editor_state(&cfg))
+}
+
+/// 更新并持久化行号跳转编辑器选择；切换为 `"custom"` 时要求存在可用的自定义可执行文件。
+#[tauri::command]
+pub fn set_line_editor(
+    config: State<ConfigState>,
+    editor: String,
+    custom_path: Option<String>,
+) -> Result<LineEditorSettingsDto, String> {
+    let editor = editor.trim().to_string();
+    if !crate::editor::is_valid_editor_choice(&editor) {
+        return Err(format!("不支持的编辑器选项：{editor}"));
+    }
+    let parsed_custom = custom_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if editor == "custom" {
+        let effective = parsed_custom
+            .as_ref()
+            .cloned()
+            .or_else(|| config.get().custom_line_editor_path);
+        match effective {
+            Some(path) if path.is_file() => {}
+            Some(path) => {
+                return Err(format!(
+                    "所选编辑器程序不存在：{}",
+                    dowse::display_path(&path.to_string_lossy())
+                ));
+            }
+            None => return Err("请先选择要使用的编辑器程序".to_string()),
+        }
+    }
+    config
+        .set_line_editor(editor, parsed_custom)
+        .map_err(|e| e.to_string())?;
+    let updated = config.get();
+    Ok(line_editor_dto_from_state(
+        crate::editor::resolve_editor_state(&updated),
+    ))
 }
 
 /// 按扩展名取系统关联图标（PNG base64 data URI），取不到返回 `None`——前端据此
@@ -274,12 +364,16 @@ pub fn open_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
 #[tauri::command]
 pub fn reveal_in_folder(path: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
     if !Path::new(&path).exists() {
         return Err("目标路径不存在".to_string());
     }
     let arg = format!("/select,\"{path}\"");
     std::process::Command::new("explorer")
         .raw_arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -361,16 +455,26 @@ pub fn get_rules() -> Result<dowse::IndexRules, String> {
 #[tauri::command]
 pub fn set_rules(
     exclude_dirs: Vec<String>,
+    exclude_exts: Option<Vec<String>>,
     extra_text_exts: Vec<String>,
     max_file_mb: u64,
+    max_text_file_mb: Option<u64>,
     skip_cloud_placeholders: Option<bool>,
+    respect_gitignore: Option<bool>,
 ) -> Result<dowse::IndexRules, String> {
     let dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+    let existing = dowse::load_rules(&dir);
     let mut rules = dowse::IndexRules {
         exclude_dirs,
+        exclude_exts: exclude_exts.unwrap_or(existing.exclude_exts),
+        ignore_patterns: existing.ignore_patterns,
         extra_text_exts,
         max_file_mb: max_file_mb.max(1),
-        skip_cloud_placeholders: skip_cloud_placeholders.unwrap_or(true),
+        max_text_file_mb,
+        head_only_text_kb: existing.head_only_text_kb,
+        skip_cloud_placeholders: skip_cloud_placeholders
+            .unwrap_or(existing.skip_cloud_placeholders),
+        respect_gitignore: respect_gitignore.unwrap_or(existing.respect_gitignore),
     };
     rules.normalize();
     dowse::save_rules(&dir, &rules).map_err(|e| e.to_string())?;
@@ -857,6 +961,23 @@ pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), Strin
     let safe_url = validate_allowed_external_url(&url)?;
     app.opener()
         .open_url(safe_url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// 读取持久化在 `config.json` 中的最近搜索历史（最新在前，最多 10 条）。
+#[tauri::command]
+pub fn get_search_history(config: State<ConfigState>) -> Vec<String> {
+    crate::config::normalize_search_history(config.get().search_history)
+}
+
+/// 原子持久化最近搜索历史到 `config.json`，返回规范化后的最终列表。
+#[tauri::command]
+pub fn set_search_history(
+    config: State<ConfigState>,
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    config
+        .set_search_history(entries)
         .map_err(|e| e.to_string())
 }
 

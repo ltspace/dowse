@@ -160,6 +160,24 @@ pub fn index_root_incremental_with_progress(
     index_dir: &Path,
     new_root: &Path,
     updater: &mut IndexUpdater,
+    on_progress: impl FnMut(IndexProgress),
+) -> Result<IndexStats> {
+    index_root_incremental_with_options_and_progress(
+        index_dir,
+        new_root,
+        None,
+        updater,
+        on_progress,
+    )
+}
+
+/// 同 [`index_root_incremental_with_progress`]，可为新根指定独立的 [`crate::RootOptions`]
+/// （`.gitignore` 与离线 OCR 开关）；传 `None` 时保留该根已有配置（首次添加则为默认态）。
+pub fn index_root_incremental_with_options_and_progress(
+    index_dir: &Path,
+    new_root: &Path,
+    root_opts: Option<meta::RootOptions>,
+    updater: &mut IndexUpdater,
     mut on_progress: impl FnMut(IndexProgress),
 ) -> Result<IndexStats> {
     let start = Instant::now();
@@ -172,25 +190,37 @@ pub fn index_root_incremental_with_progress(
     let existing = meta::registered_roots(index_dir)?;
     meta::assert_no_root_nesting_allow_exact(&existing, &new_root)?;
 
+    let effective_opts = root_opts
+        .unwrap_or_else(|| meta::root_options_for(index_dir, &new_root).unwrap_or_default());
+
     // 跟全量重建同一套卷能力探测：NTFS + 管理员权限走 MFT 快速枚举，拿不到就退回
     // walkdir。两条路径产出的文件清单都已按 active rules 的排除目录过滤，下面逐
     // 文件 upsert 感知不到是哪条路径来的（扩展名 / 体积上限在建文档时判定）。
     // active rules 已由 `IndexUpdater::open` 在打开这个索引时加载进进程级全局。
     let rules = crate::rules::active_rules();
-    let (files, usn_cursors) = crate::indexer::collect_index_files_with_progress(
+    let (files, usn_cursors) = crate::indexer::collect_index_files_with_options_and_progress(
         &new_root,
         index_dir,
         rules,
+        effective_opts,
         &mut on_progress,
     );
 
-    let (indexed, skipped, skipped_oversize) =
-        updater.upsert_files_with_progress(&files, on_progress)?;
+    let (indexed, skipped, skipped_oversize) = updater.upsert_files_with_options_and_progress(
+        &files,
+        effective_opts.effective_ocr_enabled(),
+        on_progress,
+    )?;
 
     // 顺序不变量：upsert 全部落盘后才登记 meta（见函数级文档）。顺带把这次若走了
     // 快车道拿到的 USN 游标基线补进 meta（只补缺失的卷）。已注册的根重复补扫时
-    // 这一步不会重复追加根，只做（通常为空操作的）游标合并。
-    meta::register_root_with_cursors(index_dir, &new_root, usn_cursors)?;
+    // 这一步不会重复追加根，只做（通常为空操作的）游标合并与根策略持久化。
+    meta::register_root_with_cursors_and_options(
+        index_dir,
+        &new_root,
+        usn_cursors,
+        Some(effective_opts),
+    )?;
 
     Ok(IndexStats {
         indexed,

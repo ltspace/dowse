@@ -28,6 +28,7 @@
 		IndexedRoot,
 		IndexRules,
 		LangOption,
+		LineEditorSettings,
 		McpInfo,
 		StorageInfo,
 		ThemeOption
@@ -36,18 +37,24 @@
 	import { applyThemePreference, getThemePreference } from '../theme';
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
+	import { buildRootLabels } from '../rootDisplay';
 
 	const RELEASES_URL = 'https://github.com/ltspace/dowse/releases/latest';
 
+	type SettingsTab = 'general' | 'rules' | 'mcp';
+
 	let {
 		roots,
+		initialTab = 'general',
 		onclose,
 		onrebuild,
 		onrootschanged,
-		onstoragechanged
+		onstoragechanged,
+		onlineeditorchanged
 	}: {
 		/** 父组件当前已知的已注册索引根列表（初始兜底展示用，挂载后会拉取带文档计数的权威列表）。 */
 		roots: string[];
+		initialTab?: SettingsTab;
 		onclose: () => void;
 		/** 保存规则后触发全部已注册目录重建——父组件负责关闭面板并展示全屏实时进度引导层。 */
 		onrebuild: () => void;
@@ -55,12 +62,15 @@
 		onrootschanged?: (ocrPending?: number) => void;
 		/** 存储位置迁移完成后通知父组件刷新索引状态（根目录/文档数/可用性）。 */
 		onstoragechanged?: () => void;
+		/** 切换直达行号编辑器后实时通知父组件更新预览区行号跳转胶囊。 */
+		onlineeditorchanged?: (activeName: string | null) => void;
 	} = $props();
 
-	type SettingsTab = 'general' | 'rules' | 'mcp';
-
-	// 当前分区，默认停在「通用」。
+	// 当前分区，默认跟随 initialTab。
 	let tab = $state<SettingsTab>('general');
+	$effect(() => {
+		tab = initialTab;
+	});
 	let tabIndex = $derived(tab === 'general' ? 0 : tab === 'rules' ? 1 : 2);
 
 	let cardEl: HTMLDivElement | undefined = $state();
@@ -73,6 +83,119 @@
 	let langChanged = $state(false); // 改过语言 → 显示"重启后生效"
 	let hasCustomWindowPosition = $state(false);
 	let windowPosMsg = $state('');
+
+	// ── 直达行号编辑器状态 ──────────────────────────────────────────────────
+	let editorSettings = $state<LineEditorSettings | null>(null);
+	let editorSelected = $state('auto');
+	let editorCustomPath = $state('');
+	let editorMissing = $state(false);
+	let editorError = $state('');
+	let editorSaving = $state(false);
+
+	let autoDetectedName = $derived(editorSettings?.detected[0]?.name ?? null);
+	let detectedMatchesSelection = $derived(
+		Boolean(editorSettings?.detected.some((ed) => ed.id === editorSelected))
+	);
+	let showMissingPresetOption = $derived(
+		editorSelected !== 'auto' &&
+			editorSelected !== 'system' &&
+			editorSelected !== 'custom' &&
+			!detectedMatchesSelection
+	);
+
+	function customEditorStem(path: string): string {
+		const name = path.split(/[\\/]/).pop() ?? path;
+		return name.replace(/\.(exe|cmd|bat)$/i, '') || name;
+	}
+
+	let customOptionLabel = $derived(
+		editorCustomPath
+			? t.setEditorCustomNamed(
+					editorSelected === 'custom' && editorSettings?.active_name
+						? editorSettings.active_name
+						: customEditorStem(editorCustomPath)
+				)
+			: t.setEditorCustom
+	);
+
+	function applyEditorSettings(dto: LineEditorSettings | null) {
+		editorSettings = dto;
+		if (!dto) return;
+		editorSelected = dto.selected;
+		editorCustomPath = dto.custom_path ?? '';
+		editorMissing = dto.selected_missing;
+	}
+
+	async function saveLineEditor(
+		nextEditor: string,
+		customPath: string | null = null,
+		prevSelected = editorSelected
+	): Promise<boolean> {
+		editorSaving = true;
+		editorError = '';
+		try {
+			const res = await api.setLineEditor(nextEditor, customPath);
+			applyEditorSettings(res);
+			onlineeditorchanged?.(res.active_name ?? null);
+			return true;
+		} catch (err) {
+			editorSelected = prevSelected;
+			editorError = t.setEditorSaveFailed(String(err));
+			return false;
+		} finally {
+			editorSaving = false;
+		}
+	}
+
+	async function pickCustomEditor(prevSelected = editorSelected) {
+		if (editorSaving) return;
+		const picked = await open({
+			directory: false,
+			multiple: false,
+			title: t.dialogPickEditorExe,
+			filters: [{ name: t.dialogEditorFilterName, extensions: ['exe', 'cmd', 'bat'] }]
+		});
+		if (!picked || Array.isArray(picked)) {
+			editorSelected = prevSelected;
+			tick().then(() => cardEl?.focus());
+			return;
+		}
+		await saveLineEditor('custom', picked, prevSelected);
+		tick().then(() => cardEl?.focus());
+	}
+
+	async function handleEditorSelect(e: Event) {
+		const selectEl = e.currentTarget as HTMLSelectElement;
+		const next = selectEl.value;
+		const prev = editorSelected;
+		if (next === prev && next !== 'custom') return;
+		editorError = '';
+		if (next === 'custom') {
+			if (!editorCustomPath) {
+				editorSelected = next;
+				await pickCustomEditor(prev);
+				if (editorSelected !== 'custom') {
+					selectEl.value = editorSelected;
+				}
+				return;
+			}
+			editorSelected = next;
+			const ok = await saveLineEditor('custom', null, prev);
+			if (!ok) {
+				editorError = '';
+				await pickCustomEditor(prev);
+			}
+			if (editorSelected !== 'custom') {
+				selectEl.value = editorSelected;
+			}
+			return;
+		}
+		editorSelected = next;
+		const ok = await saveLineEditor(next, null, prev);
+		if (!ok) {
+			selectEl.value = editorSelected;
+		}
+	}
 
 	// ── AI / MCP 与应用版本信息 ─────────────────────────────────────────────
 	const MCP_TOOLS = [
@@ -99,6 +222,26 @@
 	let rootsBusy = $state(false);
 	let rootsMsg = $state('');
 	let rootsMsgKind = $state<'info' | 'success' | 'error'>('info');
+	let rootFilter = $state('');
+
+	let labeledIndexedRoots = $derived.by(() => {
+		const labels = buildRootLabels(indexedRoots.map((r) => r.display_path));
+		return indexedRoots.map((root, i) => ({
+			...root,
+			label: labels[i]?.label ?? root.display_path,
+			parent: labels[i]?.parent ?? ''
+		}));
+	});
+	let rootFilterNormalized = $derived(rootFilter.trim().toLowerCase());
+	let filteredRoots = $derived(
+		rootFilterNormalized === ''
+			? labeledIndexedRoots
+			: labeledIndexedRoots.filter(
+					(r) =>
+						r.label.toLowerCase().includes(rootFilterNormalized) ||
+						r.display_path.toLowerCase().includes(rootFilterNormalized)
+				)
+	);
 
 	// ── 索引存储位置状态（Issue #71） ───────────────────────────────────────
 	let storageInfo = $state<StorageInfo | null>(null);
@@ -154,9 +297,12 @@
 	}
 
 	let excludeDirsText = $state('');
+	let excludeExtsText = $state('');
 	let extraExtsText = $state('');
 	let maxFileMbText = $state('20');
+	let maxTextFileMbText = $state('');
 	let skipCloudPlaceholders = $state(true);
+	let respectGitignore = $state(true);
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -170,9 +316,15 @@
 
 	function applyRules(rules: IndexRules) {
 		excludeDirsText = rules.exclude_dirs.join('\n');
+		excludeExtsText = (rules.exclude_exts ?? []).join(', ');
 		extraExtsText = rules.extra_text_exts.join(', ');
 		maxFileMbText = String(rules.max_file_mb);
+		maxTextFileMbText =
+			rules.max_text_file_mb !== null && rules.max_text_file_mb !== undefined
+				? String(rules.max_text_file_mb)
+				: '';
 		skipCloudPlaceholders = rules.skip_cloud_placeholders ?? true;
+		respectGitignore = rules.respect_gitignore ?? true;
 	}
 
 	async function save(): Promise<boolean> {
@@ -182,11 +334,22 @@
 		try {
 			const raw = Number(maxFileMbText);
 			const mb = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+			const trimmedTextMb = maxTextFileMbText.trim();
+			let textMb: number | null = null;
+			if (trimmedTextMb !== '') {
+				const parsedTextMb = Number(trimmedTextMb);
+				if (Number.isFinite(parsedTextMb) && Math.floor(parsedTextMb) > 0) {
+					textMb = Math.floor(parsedTextMb);
+				}
+			}
 			const rules = await api.setRules(
 				splitList(excludeDirsText),
+				splitList(excludeExtsText),
 				splitList(extraExtsText),
 				mb,
-				skipCloudPlaceholders
+				textMb,
+				skipCloudPlaceholders,
+				respectGitignore
 			);
 			applyRules(rules);
 			saved = true;
@@ -565,6 +728,13 @@
 		void refreshIndexedRoots();
 
 		api
+			.getLineEditorSettings()
+			.then((dto) => {
+				applyEditorSettings(dto ?? null);
+			})
+			.catch(() => {});
+
+		api
 			.getMcpInfo()
 			.then((info) => {
 				if (info) mcpInfo = info;
@@ -767,6 +937,57 @@
 				{/if}
 			</div>
 
+			<!-- 直达行号编辑器 -->
+			<div class="field">
+				<div class="field-inline">
+					<label class="field-label" for="set-line-editor">{t.setEditorLabel}</label>
+					<select
+						id="set-line-editor"
+						class="editor-select"
+						value={editorSelected}
+						disabled={editorSaving}
+						onchange={handleEditorSelect}
+					>
+						<option value="auto">{t.setEditorAuto(autoDetectedName)}</option>
+						{#each editorSettings?.detected ?? [] as ed (ed.id)}
+							<option value={ed.id}>{ed.name}</option>
+						{/each}
+						{#if showMissingPresetOption}
+							<option value={editorSelected}>{t.setEditorMissingOption(editorSelected)}</option>
+						{/if}
+						<option value="custom">{customOptionLabel}</option>
+						<option value="system">{t.setEditorSystem}</option>
+					</select>
+				</div>
+				{#if editorSelected === 'custom'}
+					<div class="hotkey-row">
+						<div
+							class="storage-path mono editor-custom-path"
+							class:unavailable={editorMissing || !editorCustomPath}
+							title={editorCustomPath}
+						>
+							{editorCustomPath ? middleEllipsis(editorCustomPath, 38) : '—'}
+						</div>
+						<button
+							type="button"
+							class="mini-btn"
+							onclick={() => pickCustomEditor(editorSelected)}
+							disabled={editorSaving}
+						>
+							{t.setEditorChooseApp}
+						</button>
+					</div>
+				{/if}
+				{#if editorMissing}
+					<p class="field-hint restart">{t.setEditorMissingHint}</p>
+				{:else}
+					<p class="field-hint">{t.setEditorHint}</p>
+				{/if}
+				{#if editorError}
+					<p class="status error">{editorError}</p>
+				{/if}
+			</div>
+
 			<!-- 自定义窗口位置重置（Issue #41：仅在记住了用户拖拽坐标时展示） -->
 			{#if hasCustomWindowPosition || windowPosMsg}
 				<div class="field">
@@ -871,7 +1092,12 @@
 			<!-- 多根索引目录管理 -->
 			<div class="field folders-field">
 				<div class="field-inline">
-					<span class="field-label">{t.setFoldersLabel}</span>
+					<span class="field-label-wrap">
+						<span class="field-label">{t.setFoldersLabel}</span>
+						{#if effectiveRootCount > 0}
+							<span class="roots-count-badge mono">{effectiveRootCount}</span>
+						{/if}
+					</span>
 					<button
 						type="button"
 						class="mini-btn primary"
@@ -881,16 +1107,49 @@
 						{t.setFoldersAdd}
 					</button>
 				</div>
+				{#if indexedRoots.length > 5}
+					<div class="roots-filter">
+						<svg class="roots-filter-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.35" />
+							<path d="M10.7 10.7 14 14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+						</svg>
+						<input
+							type="text"
+							class="roots-filter-input"
+							placeholder={t.setFoldersFilterPlaceholder}
+							bind:value={rootFilter}
+							aria-label={t.setFoldersFilterPlaceholder}
+						/>
+						{#if rootFilterNormalized !== ''}
+							<span class="roots-filter-count mono">
+								{t.setFoldersFilterCount(filteredRoots.length, indexedRoots.length)}
+							</span>
+							<button
+								type="button"
+								class="roots-filter-clear"
+								aria-label={t.historyClear}
+								onclick={() => (rootFilter = '')}
+							>
+								×
+							</button>
+						{/if}
+					</div>
+				{/if}
 				<div class="roots-list" role="list">
 					{#if rootsLoading && !rootsLoaded && roots.length === 0}
 						<div class="roots-empty">…</div>
 					{:else if indexedRoots.length === 0 && (!rootsLoading || rootsLoaded)}
 						<div class="roots-empty">{t.setFoldersEmpty}</div>
+					{:else if filteredRoots.length === 0}
+						<div class="roots-empty">{t.setFoldersNoMatch}</div>
 					{:else}
-						{#each indexedRoots as root (root.path)}
-							<div class="root-row" role="listitem">
-								<span class="root-row-path mono" title={root.display_path}>
-									{middleEllipsis(root.display_path, 36)}
+						{#each filteredRoots as root (root.path)}
+							<div class="root-row" role="listitem" title={root.display_path}>
+								<span class="root-row-main">
+									<span class="root-row-name">{root.label}</span>
+									{#if root.parent}
+										<span class="root-row-parent mono">{middleEllipsis(root.parent, 28)}</span>
+									{/if}
 								</span>
 								<span class="root-doc-badge mono">
 									{t.setFolderDocs(root.doc_count.toLocaleString('en-US'))}
@@ -942,6 +1201,12 @@
 			</div>
 
 			<div class="field">
+				<label class="field-label" for="rp-exclude-exts">{t.rpExcludeExtsLabel}</label>
+				<input id="rp-exclude-exts" type="text" bind:value={excludeExtsText} disabled={loading} />
+				<p class="field-hint">{t.rpExcludeExtsHint}</p>
+			</div>
+
+			<div class="field">
 				<label class="field-label" for="rp-extra-exts">{t.rpExtraExtsLabel}</label>
 				<input id="rp-extra-exts" type="text" bind:value={extraExtsText} disabled={loading} />
 				<p class="field-hint">{t.rpExtraExtsHint}</p>
@@ -961,6 +1226,21 @@
 			</div>
 
 			<div class="field">
+				<label class="field-label" for="rp-max-text-file-mb">{t.rpMaxTextFileMbLabel}</label>
+				<input
+					id="rp-max-text-file-mb"
+					class="mb-input"
+					type="number"
+					min="1"
+					step="1"
+					placeholder={maxFileMbText}
+					bind:value={maxTextFileMbText}
+					disabled={loading}
+				/>
+				<p class="field-hint">{t.rpMaxTextFileMbHint}</p>
+			</div>
+
+			<div class="field">
 				<div class="field-inline">
 					<span class="field-label">{t.rpSkipCloudLabel}</span>
 					{@render segmented(
@@ -974,6 +1254,22 @@
 					)}
 				</div>
 				<p class="field-hint">{t.rpSkipCloudHint}</p>
+			</div>
+
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.rpRespectGitignoreLabel}</span>
+					{@render segmented(
+						ONOFF_OPTIONS,
+						respectGitignore ? 'on' : 'off',
+						(v) => {
+							respectGitignore = v === 'on';
+							saved = false;
+						},
+						loading
+					)}
+				</div>
+				<p class="field-hint">{t.rpRespectGitignoreHint}</p>
 			</div>
 
 			{#if loadError}
@@ -1494,6 +1790,38 @@
 		color: var(--fg-secondary);
 	}
 
+	.editor-select {
+		font: inherit;
+		font-size: 11.5px;
+		max-width: 228px;
+		padding: 4px 8px;
+		color: var(--fg-primary);
+		background: var(--input-bg);
+		border: 1px solid var(--input-border);
+		border-radius: var(--radius-chip);
+		outline: none;
+		cursor: default;
+		transition: border-color 120ms ease-out;
+	}
+
+	.editor-select:focus {
+		border-color: var(--accent-border);
+	}
+
+	.editor-select:disabled {
+		opacity: 0.55;
+	}
+
+	.editor-select option {
+		background: var(--surface-elevated);
+		color: var(--fg-primary);
+	}
+
+	.editor-custom-path {
+		flex: 1;
+		min-width: 0;
+	}
+
 	.mono {
 		font-variant-numeric: tabular-nums;
 	}
@@ -1525,10 +1853,85 @@
 		border-bottom: 1px solid var(--divider);
 	}
 
+	.field-label-wrap {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.roots-count-badge {
+		font-size: 10px;
+		font-weight: 500;
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: var(--badge-bg);
+		border: 1px solid var(--badge-border);
+		color: var(--fg-secondary);
+	}
+
+	.roots-filter {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 0 8px;
+		background: var(--input-bg);
+		border: 1px solid var(--input-border);
+		border-radius: var(--radius-chip);
+		transition: border-color 120ms ease-out;
+	}
+
+	.roots-filter:focus-within {
+		border-color: var(--accent-border);
+	}
+
+	.roots-filter-icon {
+		flex-shrink: 0;
+		color: var(--fg-tertiary);
+	}
+
+	.roots-filter .roots-filter-input[type='text'] {
+		flex: 1;
+		min-width: 0;
+		border: none;
+		border-radius: 0;
+		background: transparent;
+		padding: 5px 0;
+		font-size: 11.5px;
+	}
+
+	.roots-filter .roots-filter-input[type='text']:focus {
+		border-color: transparent;
+	}
+
+	.roots-filter-count {
+		flex-shrink: 0;
+		font-size: 10.5px;
+		color: var(--fg-tertiary);
+	}
+
+	.roots-filter-clear {
+		flex-shrink: 0;
+		border: none;
+		background: transparent;
+		padding: 0 2px;
+		font: inherit;
+		font-size: 13px;
+		line-height: 1;
+		color: var(--fg-tertiary);
+		cursor: default;
+	}
+
+	.roots-filter-clear:hover {
+		color: var(--fg-primary);
+	}
+
 	.roots-list {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+		max-height: 204px;
+		overflow-y: auto;
+		padding-right: 2px;
 	}
 
 	.roots-empty {
@@ -1556,12 +1959,33 @@
 		border-color: color-mix(in srgb, var(--accent-border) 65%, var(--panel-border));
 	}
 
-	.root-row-path {
+	.root-row-main {
 		flex: 1;
 		min-width: 0;
-		font-family: var(--font-mono);
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+		overflow: hidden;
+	}
+
+	.root-row-name {
+		flex: 0 1 auto;
+		min-width: 0;
 		font-size: 11.5px;
+		font-weight: 500;
 		color: var(--fg-primary);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.root-row-parent {
+		flex: 1 1 56px;
+		min-width: 0;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--fg-tertiary);
+		opacity: 0.85;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

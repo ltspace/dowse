@@ -38,7 +38,7 @@ impl EventSource for NotifyEventSource {
             notify::recommended_watcher(move |res: notify::Result<Event>| match res {
                 Ok(event) => translate_event(&event, &tx),
                 // 单个监听错误（某个子目录权限变化等）不该掀翻整条流水线，记日志继续。
-                Err(err) => eprintln!("文件监听回调出错: {err}"),
+                Err(err) => crate::diag::log_warn("watch", format!("文件监听回调出错: {err}")),
             })
             .context("创建文件监听器失败")?;
 
@@ -328,7 +328,7 @@ pub fn watch_roots_auto(
     {
         let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(err) = crate::reconcile::reconcile_orphans(roots, &mut guard) {
-            eprintln!("孤儿文档清理失败: {err}");
+            crate::diag::log_warn("watch", format!("孤儿文档清理失败: {err:#}"));
         }
     }
 
@@ -352,7 +352,10 @@ pub fn watch_roots_auto(
                 // 时才暴露的问题（比如探测和 bootstrap 之间权限被收回）
                 // 也不该让整个监听起不来——把这些根并入慢车道，这次运行
                 // 整体退回 walkdir + notify，下次启动再重新探测。
-                eprintln!("快速路径初始化失败，本次运行整体退回 walkdir + notify: {err}");
+                crate::diag::log_warn(
+                    "watch",
+                    format!("快速路径初始化失败，本次运行整体退回 walkdir + notify: {err:#}"),
+                );
                 slow_roots.append(&mut fast_roots);
                 None
             }
@@ -365,7 +368,13 @@ pub fn watch_roots_auto(
         for root in &slow_roots {
             let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                eprintln!("启动对账 {} 失败: {err}", root.display());
+                crate::diag::log_warn(
+                    "watch",
+                    format!(
+                        "启动对账 {} 失败: {err:#}",
+                        crate::display_path(&root.to_string_lossy())
+                    ),
+                );
             }
         }
         return run_watch(NotifyEventSource, &slow_roots, updater, stop, move |p| {
@@ -394,7 +403,13 @@ pub fn watch_roots_auto(
                 for root in &slow_roots {
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                        eprintln!("启动对账 {} 失败: {err}", root.display());
+                        crate::diag::log_warn(
+                            "watch",
+                            format!(
+                                "启动对账 {} 失败: {err:#}",
+                                crate::display_path(&root.to_string_lossy())
+                            ),
+                        );
                     }
                 }
                 let on_progress = on_progress.clone();
@@ -403,7 +418,7 @@ pub fn watch_roots_auto(
                         on_progress(p)
                     })
                 {
-                    eprintln!("慢车道监听退出: {err}");
+                    crate::diag::log_warn("watch", format!("慢车道监听退出: {err:#}"));
                 }
             }))
         };
@@ -437,13 +452,22 @@ pub fn watch_roots_auto(
                 // 一路扣到 slow_handle.join() 之后才让调用方知道——这段时间里
                 // 这些根本来会完全没人监听。下次启动时仍然会重新探测，重新
                 // 尝试快车道，这里只影响"这一次运行"。
-                eprintln!("快车道启动失败，本次运行把这些根并入慢车道继续: {err}");
+                crate::diag::log_warn(
+                    "watch",
+                    format!("快车道启动失败，本次运行把这些根并入慢车道继续: {err:#}"),
+                );
                 for root in &fast_roots_for_fallback {
                     let mut guard = updater_for_fallback
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                        eprintln!("启动对账 {} 失败: {err}", root.display());
+                        crate::diag::log_warn(
+                            "watch",
+                            format!(
+                                "启动对账 {} 失败: {err:#}",
+                                crate::display_path(&root.to_string_lossy())
+                            ),
+                        );
                     }
                 }
                 run_watch(

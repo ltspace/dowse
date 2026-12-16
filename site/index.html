@@ -57,9 +57,10 @@
       "Windows.Data.Pdf + Windows.Media.Ocr 离线识别截图与无文字层扫描版 PDF（单文件最多前 25 页）",
       "支持 DOCX/XLSX/PPTX（防压缩炸弹上限）、.ipynb 单元格、75+ 种代码/配置格式、Dockerfile/Makefile/Justfile 与 GBK 编码检测",
       "中文文件名全拼与首字母检索（含常见多音字，零正文索引膨胀）及 jieba + Tantivy BM25 排序",
-      "文内多处命中步进（Alt+↑/↓）、PDF 页码与代码行号标注，Ctrl+Shift+Enter 直达 Cursor / VS Code 对应行",
+      "文内多处命中步进（Alt+↑/↓）、PDF 页码与代码行号标注，Ctrl+Shift+Enter 直达自选编辑器（VS Code / Antigravity IDE / Cursor / JetBrains / 自定义程序）对应行",
+      "支持 .gitignore / .dowseignore、32 KB 超限文本头部索引、4 套内置及可导出 JSON 规则预设、dowse inspect 干跑体检与单根独立策略",
       "内置密钥防火墙（默认拦截 .env*、.ssh、.aws、.kube、terraform.tfstate 与私钥）并跳过云盘脱机占位文件",
-      "内置只读 MCP（multi_search RRF 融合、recent_files 时间线、锚点跳读 preview/read_file_chunk 及 3 个内置 Prompt）"
+      "内置只读 MCP（multi_search RRF 融合与 exclude_ext/exclude_path 过滤、first_line/first_page 锚点、recent_files 时间线、锚点跳读与 3 个内置 Prompt）"
     ]
   }
   </script>
@@ -123,7 +124,7 @@
       <div class="hero-head">
         <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.4.0 · Rust + Tantivy 原生构建</span></div>
         <h1>全文与截图，<span class="nowrap">像搜文件名一样快</span></h1>
-        <p class="hero-lead">只记得合同里的半句话、盖章扫描件上的一行字，或截图里的报错码？按 <code>Alt+`</code> 呼出浮窗，离线检索 PDF（含纯图片扫描件）、Office、75+ 种代码与截图文字；支持拼音搜中文文件名、一键跳进编辑器命中行，并通过 <code>dowse mcp</code> 供 <span class="nowrap">Claude Code</span>、Cursor 与 Codex 只读调用。</p>
+        <p class="hero-lead">只记得合同里的半句话、盖章扫描件上的一行字，或截图里的报错码？按 <code>Alt+`</code> 呼出浮窗，离线检索 PDF（含纯图片扫描件）、Office、75+ 种代码与截图文字；支持拼音搜中文文件名、直达自选编辑器命中行，并通过 <code>dowse mcp</code> 供 <span class="nowrap">Claude Code</span>、Cursor 与 Codex 只读调用。</p>
         <div class="cta">
           <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>下载 v1.4.0（约 15 MB）</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">使用指南</a>
@@ -225,7 +226,7 @@
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-hero" aria-labelledby="tab-hero" data-stage-panel="hero" hidden>
             <img class="studio-shot" src="assets/hero.zh-CN.png" alt="Dowse 烟熏云母深色搜索窗口，左侧显示搜索结果，右侧显示带行号跳转胶囊与语法高亮的原文预览" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">长文档多处命中可通过 <code>1 / N</code>（或 <code>Alt+↑/↓</code>）步进切换；预览栏标注 PDF <code>第 N 页</code> 或代码 <code>第 N 行</code>，点行号胶囊或按 <code>Ctrl+Shift+Enter</code> 即在 Cursor / VS Code 打开对应行。</figcaption>
+            <figcaption class="stage-caption">长文档多处命中可通过 <code>1 / N</code>（或 <code>Alt+↑/↓</code>）步进切换；预览栏标注 PDF <code>第 N 页</code> 或代码 <code>第 N 行</code>，点行号胶囊或按 <code>Ctrl+Shift+Enter</code> 即在默认配置的编辑器（如 VS Code、Antigravity IDE、Cursor、JetBrains 等）打开对应行。</figcaption>
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-ocr" aria-labelledby="tab-ocr" data-stage-panel="ocr" hidden>
             <img class="studio-shot" src="assets/ocr-preview.zh-CN.png" alt="Dowse 白昼画纸浅色主题下的图片预览与命中词高亮 OCR 抽屉" width="2580" height="1680" loading="lazy">
@@ -233,7 +234,7 @@
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" data-stage-panel="settings" hidden>
             <img class="studio-shot" src="assets/settings.zh-CN.png" alt="Dowse 中文三栏设置面板（通用、索引与规则、AI / MCP），支持多根目录管理、双主题切换与一键复制 MCP 配置" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">三栏设置面板（通用 / 索引与规则 / AI · MCP）：实时切换白昼画纸与烟熏云母双主题，直接在面板内增删重建多索引根目录、安全换盘迁移，并一键复制 AI 客户端接入配置。</figcaption>
+            <figcaption class="stage-caption">三栏设置面板（通用 / 索引与规则 / AI · MCP）：实时切换双主题与直达行号编辑器，直接在面板内筛选并增删重建多索引根目录、安全换盘迁移，并一键复制 AI 客户端接入配置。</figcaption>
           </figure>
         </div>
       </div>
@@ -280,7 +281,7 @@
           <div class="keycap-row" role="group" aria-label="常用快捷键说明">
             <button type="button" class="keycap is-active" data-hotkey="Alt+`" data-key-title="Alt+` · 全局呼出或收起" data-key-desc="在任何软件里按一下切出搜索框，自动记住窗口位置与每块屏幕的尺寸，也支持自由改键。">Alt+`</button>
             <button type="button" class="keycap" data-hotkey="Alt+↑/↓" data-key-title="Alt+↑/↓ · 文内多处命中步进" data-key-desc="长篇 PDF 或代码里有多处命中时按序切换（1 / N），预览栏同步指示第几页或第几行。">Alt+↑/↓</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+Shift+Enter" data-key-title="Ctrl+Shift+Enter · 跳进编辑器命中行" data-key-desc="命中源码或配置文件时一键唤起 Cursor 或 VS Code，直接打开对应文件的 file:line。">Ctrl+Shift+↵</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+Shift+Enter" data-key-title="Ctrl+Shift+Enter · 跳进自选编辑器命中行" data-key-desc="命中源码或配置文件时一键唤起你偏好的编辑器（支持 VS Code、Antigravity IDE、Cursor、JetBrains IDE 或自定义程序），直达对应文件的 file:line。">Ctrl+Shift+↵</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+P" data-key-title="Ctrl+P / Ctrl+S · 类型过滤与排序" data-key-desc="在全部、文档、代码、图片间快速过滤，或按 BM25 相关性、修改时间、体积重排。">Ctrl+P</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+D" data-key-title="Ctrl+D · 窗口常驻置顶" data-key-desc="切去别的软件对照改代码或填单据时，搜索浮窗继续留在最上层，失焦不收起。">Ctrl+D</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+," data-key-title="Ctrl+, · 三栏设置面板" data-key-desc="集中管理多索引目录、白昼画纸 / 烟熏云母双主题、换盘迁移，以及 AI / MCP 一键接入配置。">Ctrl+,</button>
@@ -297,12 +298,12 @@
             <p>输入全拼或首字母（如 <code>bxgf</code>、<code>baoxiao</code>，覆盖 <code>yinhang</code> / <code>xingdong</code> 等常见多音字）即可命中中文文件名且高亮对应汉字，零正文索引膨胀。正文采用 Tantivy BM25 + <code>jieba</code> 分词，配合 <code>chardetng</code> 自动识别 UTF-8 BOM 与旧版 GBK 文本。</p>
           </div>
           <div class="unboxed-col">
-            <h3>密钥防火墙、云盘防护与广格式</h3>
-            <p>内置索引期密钥防火墙，硬性阻断 <code>.env*</code>（放行 <code>.env.example</code>）、<code>.ssh</code>、<code>.aws</code>、<code>.kube</code>、<code>.npmrc</code>、<code>terraform.tfstate</code> 与 <code>*.pem</code> / <code>*.key</code> / <code>id_rsa</code> 私钥入库，并默认跳过 OneDrive / iCloud / Synology Drive 脱机占位文件。支持 PDF、Office、<code>.ipynb</code>（自动剔除 base64 图片噪音）及 <code>.svelte</code>、<code>.zig</code>、<code>.proto</code>、<code>.tf</code>、<code>.wgsl</code> 等 75+ 格式。</p>
+            <h3>工作区防污染、JSON 预设与密钥防火墙</h3>
+            <p>支持 <code>.gitignore</code> / <code>.dowseignore</code>、<code>exclude_exts</code> 与 <code>32 KB</code> 超限文本头部索引，附带 4 套内置可分享 JSON 预设及 <code>dowse inspect</code> 干跑体检；硬性阻断 <code>.env*</code>（放行 <code>.env.example</code>）、<code>.ssh</code>、<code>.aws</code>、<code>.kube</code>、<code>terraform.tfstate</code> 与私钥入库，并默认跳过云盘脱机占位文件。</p>
           </div>
           <div class="unboxed-col">
-            <h3>多目录管理、防崩溃重建与换盘</h3>
-            <p>在 <code>Ctrl+,</code>「索引与规则」中直观查看每个目录的文档数并单独增删重建。全量重建在独立分代目录跑完 <code>Scanning → Indexing → Committing → Merging</code> 并校验通过后才原子切换；空间不足时按「复制 → 校验 → 切换」搬到新盘，桌面端、CLI 与 MCP 自动同步。</p>
+            <h3>多目录筛选、防崩溃重建与换盘</h3>
+            <p>空态提供 <code>+N</code> 可展开目录快捷筛选胶囊，<code>Ctrl+,</code>「索引与规则」支持带筛选的多目录查看与单根 <code>.gitignore</code>/OCR 策略。全量重建在独立分代目录跑完 <code>Scanning → Indexing → Committing → Merging</code> 后原子切换；空间不足时按「复制 → 校验 → 切换」搬到新盘。</p>
           </div>
         </div>
       </div>
@@ -317,7 +318,7 @@
             <div class="mcp-manifest">
               <div class="mcp-tool-row">
                 <code>multi_search</code>
-                <span class="mcp-tool-desc">RRF 并行同义词融合（<code>k=60</code>）。Agent 单次展开 3–8 组中英同义角度，<code>&lt;10 ms</code> 并行检索并融合排序，零向量模型也能跨词召回。</span>
+                <span class="mcp-tool-desc">RRF 并行同义词融合（<code>k=60</code>）。Agent 单次展开 1–10 组同义角度，<code>&lt;10 ms</code> 并行检索并支持 <code>exclude_ext</code> / <code>exclude_path</code> 过滤与 <code>first_line</code> / <code>first_page</code> 锚点返回。</span>
               </div>
               <div class="mcp-tool-row">
                 <code>recent_files</code>
@@ -333,7 +334,7 @@
               </div>
               <div class="mcp-tool-row">
                 <code>search</code>
-                <span class="mcp-tool-desc">精确词法与操作符检索。支持 <code>path_prefix</code> 严格目录边界、多扩展名 <code>ext</code>、时间体积区间与中文文件名拼音。</span>
+                <span class="mcp-tool-desc">精确词法与操作符检索。支持 <code>path_prefix</code> 严格目录边界、<code>exclude_path</code>、多扩展名 <code>ext</code> / <code>exclude_ext</code>、时间体积区间，并返回 <code>first_line</code> / <code>first_page</code> 命中锚点。</span>
               </div>
               <div class="mcp-tool-row">
                 <code>index_status</code>
@@ -425,7 +426,7 @@
               </tr>
               <tr>
                 <td>全局浮窗与编辑器跳行</td>
-                <td class="col-dowse">Alt+` 双主题浮窗 + 页码/行号步进 + 直达 Cursor / VS Code</td>
+                <td class="col-dowse">Alt+` 双主题浮窗 + 页码/行号步进 + 自选编辑器跳行</td>
                 <td>文件名窗口</td>
                 <td>标准窗口</td>
                 <td>Win 键系统搜索</td>

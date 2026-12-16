@@ -317,9 +317,12 @@ fn load_state(index_dir: &Path) -> QueueState {
                 state
             }
             Err(err) => {
-                eprintln!(
-                    "OCR 队列状态解析失败，按空队列处理 {}: {err}",
-                    path.display()
+                crate::diag::log_warn(
+                    "ocr",
+                    format!(
+                        "OCR 队列状态解析失败，按空队列处理 {}: {err}",
+                        crate::display_path(&path.to_string_lossy())
+                    ),
                 );
                 QueueState::default()
             }

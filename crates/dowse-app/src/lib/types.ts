@@ -53,12 +53,18 @@ export interface IndexStats {
 export interface IndexRules {
 	/** 整棵跳过的目录名列表（精确名匹配）。 */
 	exclude_dirs: string[];
+	/** 明确排除的扩展名列表（不含点，优先级高于内置/追加白名单）。 */
+	exclude_exts: string[];
 	/** 在内建文本扩展名白名单之外追加认定为纯文本的扩展名（不含点）。 */
 	extra_text_exts: string[];
 	/** 单文件体积上限（MB），超过则不抽取、跳过。 */
 	max_file_mb: number;
+	/** 纯文本/代码/数据文件的独立体积上限（MB）；为 null 表示跟随 max_file_mb。 */
+	max_text_file_mb: number | null;
 	/** 是否跳过未下载到本地的云盘占位文件/目录（默认开启，防止触发云盘自动下载）。 */
 	skip_cloud_placeholders: boolean;
+	/** 是否尊重 .gitignore 规则（.dowseignore 始终生效）。 */
+	respect_gitignore: boolean;
 }
 
 /** 文本建索引期间的细分阶段，跟 Rust 侧 `dowse::IndexStage::as_str()` 一一对应。 */
@@ -168,4 +174,20 @@ export interface McpInfo {
 	claude_code_command: string;
 	mcp_json: string;
 	codex_toml: string;
+}
+
+/// 本机探测到的单个可用编辑器，跟 Rust 侧 `commands.rs::DetectedEditorDto` 一一对应。
+export interface DetectedEditor {
+	id: string;
+	name: string;
+	binary: string;
+}
+
+/// 行号跳转编辑器设置快照，跟 Rust 侧 `commands.rs::LineEditorSettingsDto` 一一对应。
+export interface LineEditorSettings {
+	selected: string;
+	custom_path: string | null;
+	active_name: string | null;
+	selected_missing: boolean;
+	detected: DetectedEditor[];
 }

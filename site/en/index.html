@@ -49,9 +49,10 @@
       "Offline Windows.Data.Pdf + Windows.Media.Ocr recognition for PNG/JPG/WebP/BMP screenshots and textless scanned PDFs (up to 25 pages/file)",
       "Full-text indexing for DOCX/XLSX/PPTX (zip-bomb capped), .ipynb notebooks, 75+ code/shader/config extensions, Dockerfile/Makefile/Justfile, and GBK auto-detection",
       "jieba Chinese segmentation, filename full-pinyin & initials recall (with common heteronyms), and Tantivy BM25 ranking",
-      "In-file match stepper (Alt+Up/Down), exact PDF Page N and code Line N badges, and Ctrl+Shift+Enter jump to Cursor / VS Code at file:line",
+      "In-file match stepper (Alt+Up/Down), exact PDF Page N and code Line N badges, and Ctrl+Shift+Enter jump to your configured editor (VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDEs, or custom app) at file:line",
+      "Workspace hygiene with .gitignore/.dowseignore, 32 KB head-only oversized text indexing, 4 built-in & shareable JSON rule presets, dowse inspect preflight, and per-root policies",
       "Index-time Secret Firewall blocking .env* (allowing .env.example), .ssh, .aws, .kube, terraform.tfstate, and private keys, plus cloud-placeholder skip",
-      "Read-only dowse mcp server with multi_search (RRF synonym fusion), recent_files timeline, anchor char_offset jump reading, and 3 built-in MCP prompts"
+      "Read-only dowse mcp server with multi_search (RRF synonym fusion), exclude_ext/exclude_path filters, first_line/first_page anchors, recent_files timeline, anchor char_offset jump reading, and 3 built-in MCP prompts"
     ]
   }
   </script>
@@ -115,7 +116,7 @@
       <div class="hero-head">
         <div class="hero-badge"><span class="hero-badge-dot" aria-hidden="true"></span><span>v1.4.0 · Native Rust + Tantivy</span></div>
         <h1>Forgot the filename? Search inside.</h1>
-        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs (including image-only scans), Office docs, notebooks, 75+ code formats, and screenshots. Jump straight to matched lines in Cursor or VS Code, and give Claude Code or Codex local multimodal memory via <code>dowse mcp</code>.</p>
+        <p class="hero-lead">Press <code>Alt+`</code> anywhere on Windows to search inside PDFs (including image-only scans), Office docs, notebooks, 75+ code formats, and screenshots. Jump straight to matched lines in your preferred editor, and give Claude Code or Codex local multimodal memory via <code>dowse mcp</code>.</p>
         <div class="cta">
           <a class="button" href="https://github.com/ltspace/dowse/releases/latest"><span>Download v1.4.0 (~15 MB)</span><span class="btn-badge" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></span></a>
           <a class="cta-link" href="guide/">User guide</a>
@@ -200,7 +201,7 @@
       <div class="wrap">
         <div class="section-head">
           <h2>Step through hits and jump to the exact line</h2>
-          <p>Skim matches on the left, inspect syntax-colored code, PDF page badges, or screenshot OCR on the right, and open Cursor or VS Code straight at <code>file:line</code>.</p>
+          <p>Skim matches on the left, inspect syntax-colored code, PDF page badges, or screenshot OCR on the right, and open your chosen editor straight at <code>file:line</code>.</p>
         </div>
         <div class="stage-tabs" role="tablist" aria-label="Product showcase views">
           <button type="button" class="stage-tab is-active" role="tab" aria-selected="true" aria-controls="panel-demo" id="tab-demo" data-stage-tab="demo">OCR + PDF Demo</button>
@@ -217,7 +218,7 @@
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-hero" aria-labelledby="tab-hero" data-stage-panel="hero" hidden>
             <img class="studio-shot" src="../assets/hero.png" alt="Dowse Smoked Mica dark search overlay showing syntax-colored code preview, match stepper, and editor line-jump pill" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">Step across in-file hits (<code>1 / N</code> or <code>Alt+↑/↓</code>), check exact <code>Page 14</code> or <code>Line 86</code> badges, and press <code>Ctrl+Shift+Enter</code> (or click the line pill) to jump straight into Cursor or VS Code.</figcaption>
+            <figcaption class="stage-caption">Step across in-file hits (<code>1 / N</code> or <code>Alt+↑/↓</code>), check exact <code>Page 14</code> or <code>Line 86</code> badges, and press <code>Ctrl+Shift+Enter</code> (or click the line pill) to jump straight into VS Code, Antigravity IDE, Cursor, JetBrains, or your custom editor.</figcaption>
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-ocr" aria-labelledby="tab-ocr" data-stage-panel="ocr" hidden>
             <img class="studio-shot" src="../assets/ocr-preview.png" alt="Dowse Framed Sheet light theme showing image preview, 1% to 800% zoom viewer, and highlighted OCR text drawer" width="2580" height="1680" loading="lazy">
@@ -225,7 +226,7 @@
           </figure>
           <figure class="stage-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" data-stage-panel="settings" hidden>
             <img class="studio-shot" src="../assets/settings.png" alt="Dowse 3-tab Settings panel showing General, Index & Rules multi-folder manager, and 1-click AI / MCP setup" width="2580" height="1680" loading="lazy">
-            <figcaption class="stage-caption">Manage multiple indexed folders, switch live between Framed Sheet and Smoked Mica themes, migrate index drives, and grab 1-click MCP snippets from the <code>AI / MCP</code> tab.</figcaption>
+            <figcaption class="stage-caption">Manage multiple indexed folders with search filtering, switch live between themes and line-jump editors, migrate index drives, and grab 1-click MCP snippets from the <code>AI / MCP</code> tab.</figcaption>
           </figure>
         </div>
       </div>
@@ -271,7 +272,7 @@
           <div class="keycap-row" role="group" aria-label="Dowse keyboard shortcuts">
             <button type="button" class="keycap is-active" data-hotkey="Alt+`" data-key-title="Alt+` · Toggle global overlay" data-key-desc="Summon or hide Dowse from any app. Remembers window position and per-monitor size.">Alt+`</button>
             <button type="button" class="keycap" data-hotkey="Alt+↑/↓" data-key-title="Alt+↑/↓ · Step in-file matches" data-key-desc="Cycle through multiple hits inside a long PDF or code file (1 / N) with exact Page and Line badges.">Alt+↑/↓</button>
-            <button type="button" class="keycap" data-hotkey="Ctrl+Shift+Enter" data-key-title="Ctrl+Shift+Enter · Open editor at line" data-key-desc="Launch Cursor or VS Code straight at file:line for the active code or config match.">Ctrl+Shift+↵</button>
+            <button type="button" class="keycap" data-hotkey="Ctrl+Shift+Enter" data-key-title="Ctrl+Shift+Enter · Open editor at line" data-key-desc="Launch your chosen editor (VS Code, Antigravity IDE, Cursor, JetBrains IDEs, or a custom app) straight at file:line.">Ctrl+Shift+↵</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+P" data-key-title="Ctrl+P / Ctrl+S · Filter &amp; sort" data-key-desc="Filter by Docs, Code, or Images, or switch sorting between BM25 relevance, modified date, and size.">Ctrl+P</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+D" data-key-title="Ctrl+D · Pin window on top" data-key-desc="Keep Dowse floating above your editor or browser while cross-referencing a document.">Ctrl+D</button>
             <button type="button" class="keycap" data-hotkey="Ctrl+," data-key-title="Ctrl+, · 3-Tab Settings" data-key-desc="Manage multiple indexed roots, Framed Sheet &amp; Smoked Mica themes, drive migration, and 1-click AI / MCP setup.">Ctrl+,</button>
@@ -288,12 +289,12 @@
             <p>Pairs Tantivy BM25 with <code>jieba</code> Chinese segmentation, filename full-pinyin &amp; initials search (<code>bxgf</code>, <code>baoxiao</code>, plus common heteronyms like <code>yinhang</code> / <code>xingdong</code> with zero body-index bloat), and <code>chardetng</code> UTF-8 BOM / GBK detection. Supports <code>text:</code>, <code>"phrases"</code>, <code>ext:</code>, <code>path:</code>, <code>mtime:</code>, <code>size:</code>, <code>OR</code>, and <code>-exclude</code>.</p>
           </div>
           <div class="unboxed-col">
-            <h3>Secret firewall &amp; cloud-placeholder safety</h3>
-            <p>A built-in Secret Firewall keeps <code>.env*</code> (while allowing <code>.env.example</code>), <code>.ssh</code>, <code>.aws</code>, <code>.kube</code>, <code>.npmrc</code>, <code>terraform.tfstate</code>, and private keys (<code>*.pem</code>, <code>*.key</code>, <code>id_rsa</code>) out of the index, and dehydrated OneDrive / iCloud / Synology Drive placeholders are skipped by default. Cleanly extracts <code>.ipynb</code> cells (skipping base64 image noise) and 75+ code/shader/config extensions.</p>
+            <h3>Workspace hygiene, presets &amp; secret firewall</h3>
+            <p>Honors <code>.gitignore</code> / <code>.dowseignore</code>, <code>exclude_exts</code>, and 32 KB head-only oversized text indexing with 4 built-in shareable JSON presets and <code>dowse inspect</code> dry-runs. A non-overridable Secret Firewall blocks <code>.env*</code> (allowing <code>.env.example</code>), <code>.ssh</code>, <code>.aws</code>, <code>.kube</code>, and private keys, while skipping cloud-only placeholders.</p>
           </div>
           <div class="unboxed-col">
-            <h3>Multi-root manager &amp; crash-safe rebuilds</h3>
-            <p>Add, remove, or rebuild individual folders inside <code>Ctrl+,</code> Settings. Full rebuilds write into an isolated generation with live <code>Scanning → Indexing → Committing → Merging</code> progress and flip atomically once verified. Moving storage across drives runs <code>copy → verify → switch</code> across Desktop, CLI, and MCP.</p>
+            <h3>Multi-root filters &amp; crash-safe rebuilds</h3>
+            <p>Idle quick-filter chips (with an expandable <code>+N</code> drawer) and searchable <code>Ctrl+,</code> folder management with per-root <code>.gitignore</code>/OCR overrides. Full rebuilds verify inside an isolated generation before flipping atomically, and storage migration runs <code>copy → verify → switch</code>.</p>
           </div>
         </div>
       </div>
@@ -308,7 +309,7 @@
             <div class="mcp-manifest">
               <div class="mcp-tool-row">
                 <code>multi_search</code>
-                <span class="mcp-tool-desc">RRF parallel synonym fusion (<code>k=60</code>). The LLM expands 3–8 bilingual/synonym angles in one call; Dowse fuses them in <code>&lt;10 ms</code> with zero GPU or vector model RAM.</span>
+                <span class="mcp-tool-desc">RRF parallel synonym fusion (<code>k=60</code>). The LLM expands 1–10 bilingual/synonym angles in <code>&lt;10 ms</code> with <code>exclude_ext</code> / <code>exclude_path</code> filters and <code>first_line</code> / <code>first_page</code> anchors.</span>
               </div>
               <div class="mcp-tool-row">
                 <code>recent_files</code>
@@ -324,7 +325,7 @@
               </div>
               <div class="mcp-tool-row">
                 <code>search</code>
-                <span class="mcp-tool-desc">Deterministic BM25 lexical search with exact <code>path_prefix</code> folder boundaries, multi-extension <code>ext</code>, date/size operators, and pinyin filename recall.</span>
+                <span class="mcp-tool-desc">Deterministic BM25 lexical search with exact <code>path_prefix</code> folder boundaries, <code>exclude_path</code>, multi-extension <code>ext</code> / <code>exclude_ext</code>, date/size operators, and <code>first_line</code> / <code>first_page</code> anchors.</span>
               </div>
               <div class="mcp-tool-row">
                 <code>index_status</code>
@@ -416,7 +417,7 @@
               </tr>
               <tr>
                 <td>Overlay &amp; editor line-jump</td>
-                <td class="col-dowse">Alt+` dual-theme overlay + Page/Line stepper + Cursor/VS Code jump</td>
+                <td class="col-dowse">Alt+` dual-theme overlay + Page/Line stepper + configurable editor jump</td>
                 <td>Filename window</td>
                 <td>Standard window</td>
                 <td>Win key system search</td>
@@ -470,7 +471,7 @@
           </li>
           <li class="step-item">
             <strong>Jump to lines or connect MCP</strong>
-            <p>Press <code>Alt+`</code> to search, <code>Ctrl+Shift+Enter</code> to jump into Cursor or VS Code at the matched line, or open <code>Ctrl+, → AI / MCP</code> for 1-click agent setup.</p>
+            <p>Press <code>Alt+`</code> to search, <code>Ctrl+Shift+Enter</code> to jump straight to the matched line in your configured editor, or open <code>Ctrl+, → AI / MCP</code> for 1-click agent setup.</p>
           </li>
         </ol>
 

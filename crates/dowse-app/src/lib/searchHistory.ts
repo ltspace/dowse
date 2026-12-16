@@ -1,56 +1,65 @@
-// 搜索历史的读写层：只在用户"打开了某条结果"的那一刻记录当前查询词（见
-// +page.svelte 的 recordSearchHistory），不在击键/出结果时记，避免历史被
-// 中间态刷满。持久化用 localStorage，键名带 dowse 前缀，上限 10 条，
-// 去重（同词提升到最前），最新在前。这里只负责存储读写，不碰任何 UI 状态。
+// 搜索历史的读写与纯内存转换层：桌面端权威存储已迁移至 Rust `config.json`
+// 原子落盘，避免异常退出/强杀时 WebView2 localStorage LevelDB 校验块损坏
+// 导致历史回滚；localStorage 仅保留为无后端环境（单测/浏览器预览）的兜底。
 
 const STORAGE_KEY = 'dowse:search-history';
 const MAX_ENTRIES = 10;
 
-function readRaw(): string[] {
+export function loadLocalHistory(): string[] {
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
 		if (!raw) return [];
 		const parsed = JSON.parse(raw);
 		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+		return parsed
+			.filter((x): x is string => typeof x === 'string')
+			.map((x) => x.trim())
+			.filter(Boolean)
+			.slice(0, MAX_ENTRIES);
 	} catch {
-		// localStorage 不可用（隐私/受限环境）或存的 JSON 损坏时退化成空历史，
-		// 不抛错影响搜索主流程——历史只是锦上添花。
+		// localStorage 不可用（隐私/受限环境）或存的 JSON 损坏时退化成空历史。
 		return [];
 	}
 }
 
-function writeRaw(entries: string[]) {
+export function saveLocalHistory(entries: readonly string[]): void {
 	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_ENTRIES)));
 	} catch {
 		// 同上，写入失败静默忽略。
 	}
 }
 
-export function loadHistory(): string[] {
-	return readRaw();
+/// 纯函数：记录一次"打开"——去空白、同词去重并提到最前、截断到 10 条。
+export function applyRecordHistory(current: readonly string[], query: string): string[] {
+	const trimmed = query.trim();
+	if (!trimmed) return [...current];
+	const existing = current.filter((q) => q !== trimmed);
+	return [trimmed, ...existing].slice(0, MAX_ENTRIES);
 }
 
-/// 记录一次"打开"：同词去重并提到最前，超出上限（10）的旧条目直接截掉。
-/// 返回更新后的完整列表，调用方（+page.svelte）拿它直接赋给本地 state，
-/// 不需要再单独读一次。
+/// 纯函数：按词移除一条历史。
+export function applyRemoveHistoryEntry(current: readonly string[], query: string): string[] {
+	return current.filter((q) => q !== query);
+}
+
+export function loadHistory(): string[] {
+	return loadLocalHistory();
+}
+
 export function recordHistory(query: string): string[] {
-	const trimmed = query.trim();
-	if (!trimmed) return readRaw();
-	const existing = readRaw().filter((q) => q !== trimmed);
-	const next = [trimmed, ...existing].slice(0, MAX_ENTRIES);
-	writeRaw(next);
+	const next = applyRecordHistory(loadLocalHistory(), query);
+	saveLocalHistory(next);
 	return next;
 }
 
 export function removeHistoryEntry(query: string): string[] {
-	const next = readRaw().filter((q) => q !== query);
-	writeRaw(next);
+	const next = applyRemoveHistoryEntry(loadLocalHistory(), query);
+	saveLocalHistory(next);
 	return next;
 }
 
 export function clearHistory(): string[] {
-	writeRaw([]);
+	saveLocalHistory([]);
 	return [];
 }

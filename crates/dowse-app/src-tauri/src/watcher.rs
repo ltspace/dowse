@@ -70,25 +70,45 @@ impl WatchController {
 /// `watch_roots_auto` 内部——它对每个根按卷判定快慢车道，快车道走 MFT
 /// 重建路径表 + 游标补账，慢车道还是老的 mtime 全扫，两条路径产出的效果
 /// 对调用方是一样的，这个函数不用再关心"该对账还是该补账"这种细节。
+fn summarize_roots(roots: &[PathBuf]) -> String {
+    let clean: Vec<String> = roots
+        .iter()
+        .map(|r| dowse::display_path(&r.to_string_lossy()))
+        .collect();
+    if clean.len() <= 3 {
+        return format!(
+            "启动常驻监听 ({} 个目录): {}",
+            clean.len(),
+            clean.join(", ")
+        );
+    }
+    let head: Vec<String> = roots
+        .iter()
+        .take(5)
+        .map(|r| {
+            r.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dowse::display_path(&r.to_string_lossy()))
+        })
+        .collect();
+    format!(
+        "启动常驻监听 ({} 个目录): {} 等 (+{})",
+        clean.len(),
+        head.join(", "),
+        clean.len() - 5
+    )
+}
+
 fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: Arc<AtomicBool>) {
-    crate::logging::log_line(
-        "watch",
-        &format!(
-            "启动常驻监听: roots={:?}",
-            roots
-                .iter()
-                .map(|r| r.display().to_string())
-                .collect::<Vec<_>>()
-        ),
-    );
+    crate::logging::log_info("watch", &summarize_roots(&roots));
     let updater = match IndexUpdater::open(&index_dir) {
         Ok(updater) => Arc::new(Mutex::new(updater)),
         Err(err) => {
             // 索引不存在/schema 需重建时开不了写入端：不启动监听，等用户重建后
             // 由 rebuild 流程再挂上。前端此时也会因 Searcher 打不开而引导重建。
-            crate::logging::log_line(
+            crate::logging::log_warn(
                 "watch",
-                &format!("打开索引写入端失败，未启动监听（索引可能需要重建）: {err}"),
+                &format!("打开索引写入端失败，未启动监听（索引可能需要重建）: {err:#}"),
             );
             return;
         }
@@ -104,13 +124,13 @@ fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: A
         move |pending| report_ocr_progress(&ocr_app, pending),
     );
     if ocr_pipeline.is_none() {
-        crate::logging::log_line("ocr", "未检测到可用的 OCR 语言包，OCR 管线已停用");
+        crate::logging::log_info("ocr", "未检测到可用的 OCR 语言包，OCR 管线已停用");
     }
 
     // 挂实时监听，阻塞到 stop 置位。提交后 Searcher 的 reader 自动重载，
     // 所以不用往前端推事件，搜索结果自然就追上了。
     if let Err(err) = watch_roots_auto(&index_dir, &roots, updater, stop, |_progress| {}) {
-        crate::logging::log_line("watch", &format!("文件监听退出: {err}"));
+        crate::logging::log_error("watch", &format!("文件监听退出: {err:#}"));
     }
 
     // 文本监听停了，OCR 管线也跟着收尾——两者共用同一个后台线程的生命周期，
@@ -119,7 +139,7 @@ fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: A
     if let Some(pipeline) = ocr_pipeline {
         pipeline.stop();
     }
-    crate::logging::log_line("watch", "常驻监听已停止");
+    crate::logging::log_info("watch", "常驻监听已停止");
 }
 
 /// OCR worker 池每写回一批结果就调一次：更新 `IndexingStatus`（窗口下次呼出

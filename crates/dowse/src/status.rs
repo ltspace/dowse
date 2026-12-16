@@ -2,12 +2,14 @@
 //! 体积、最近更新时间（[`IndexStatus`]），供 CLI/MCP 一类查询命令使用，
 //! 不修改索引任何状态。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::Result;
 use walkdir::WalkDir;
 
+use crate::meta::RootOptions;
 use crate::registered_roots;
 use crate::rules::IndexRules;
 
@@ -26,6 +28,8 @@ pub struct IndexStatus {
     /// 索引目录旁的 rules.json，无规则文件时是默认规则。让 `dowse status`
     /// 能把当前规则展示给用户，也让"某些文件因体积上限被挡"这类现象有据可查。
     pub rules: IndexRules,
+    /// 每个已注册根目录各自的独立策略（`.gitignore` / OCR 开关覆盖）。
+    pub root_options: HashMap<PathBuf, RootOptions>,
 }
 
 /// 读索引的只读状态：文档数、已注册根、落盘体积、最近更新时间。
@@ -77,6 +81,7 @@ pub fn index_status(index_dir: &Path) -> Result<IndexStatus> {
 
     // 只读展示当前规则，不动进程级全局（那是写入类入口的职责）。
     let rules = crate::rules::load_rules(index_dir);
+    let root_options = crate::meta::all_root_options(index_dir).unwrap_or_default();
 
     Ok(IndexStatus {
         num_docs,
@@ -84,6 +89,7 @@ pub fn index_status(index_dir: &Path) -> Result<IndexStatus> {
         disk_size_bytes,
         last_updated,
         rules,
+        root_options,
     })
 }
 

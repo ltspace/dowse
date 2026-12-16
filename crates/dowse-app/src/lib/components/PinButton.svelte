@@ -7,6 +7,7 @@
 	import { t } from '../i18n';
 
 	let { pinned, onclick }: { pinned: boolean; onclick: () => void } = $props();
+	let label = $derived(pinned ? `${t.pinUnpin} · Ctrl+D` : `${t.pin} · Ctrl+D`);
 </script>
 
 <button
@@ -14,8 +15,7 @@
 	class="pin"
 	class:pinned
 	aria-pressed={pinned}
-	aria-label={pinned ? t.pinUnpin : t.pin}
-	title={pinned ? t.pinUnpin : t.pin}
+	aria-label={label}
 	{onclick}
 >
 	<svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -35,10 +35,12 @@
 			<path d="M12 19.1v3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
 		{/if}
 	</svg>
+	<span class="tooltip" aria-hidden="true">{label}</span>
 </button>
 
 <style>
 	.pin {
+		position: relative;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -59,9 +61,15 @@
 		transform: scale(0.92);
 	}
 
-	.pin:hover {
+	.pin:hover,
+	.pin:focus-visible {
 		color: var(--fg-secondary);
 		background: var(--row-hover);
+	}
+
+	.pin:focus-visible {
+		outline: 1px solid var(--accent-border);
+		outline-offset: 1px;
 	}
 
 	.pin.pinned {
@@ -74,5 +82,36 @@
 
 	.pin.pinned .icon {
 		transform: rotate(-16deg);
+	}
+
+	.tooltip {
+		position: absolute;
+		top: calc(100% + 7px);
+		right: 0;
+		z-index: 40;
+		padding: 5px 8px;
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
+		box-shadow: var(--panel-shadow);
+		color: var(--fg-secondary);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1;
+		white-space: nowrap;
+		opacity: 0;
+		transform: translateY(-2px);
+		pointer-events: none;
+		transition:
+			opacity 0.12s ease-out,
+			transform 0.12s ease-out;
+	}
+
+	.pin:hover .tooltip,
+	.pin:focus-visible .tooltip {
+		opacity: 1;
+		transform: translateY(0);
 	}
 </style>

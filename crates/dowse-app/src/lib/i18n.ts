@@ -43,6 +43,8 @@ interface Strings {
 	dialogPickIndexFolder: string;
 	dialogAddFolder: string;
 	dialogPickStorageFolder: string;
+	dialogPickEditorExe: string;
+	dialogEditorFilterName: string;
 	// toast
 	toastOpenFailed: (err: string) => string;
 	toastRevealFailed: (err: string) => string;
@@ -94,6 +96,12 @@ interface Strings {
 	// 空态
 	esTypeToSearch: string;
 	esSearchHelp: string;
+	esIndexSummary: (docs: string, folders: number) => string;
+	esIndexedFoldersLabel: string;
+	esScopeToFolderHint: (path: string) => string;
+	esShowAllFolders: (count: number) => string;
+	esCollapseFolders: string;
+	esManageFolders: string;
 	esAddFolder: string;
 	esNoIndexTitle: string;
 	esNoIndexSub: string;
@@ -170,6 +178,17 @@ interface Strings {
 	setLangZh: string;
 	setLangEn: string;
 	setLangRestartHint: string;
+	// 通用区 - 直达行号编辑器
+	setEditorLabel: string;
+	setEditorAuto: (name: string | null) => string;
+	setEditorSystem: string;
+	setEditorCustom: string;
+	setEditorCustomNamed: (name: string) => string;
+	setEditorMissingOption: (id: string) => string;
+	setEditorChooseApp: string;
+	setEditorHint: string;
+	setEditorMissingHint: string;
+	setEditorSaveFailed: (err: string) => string;
 	// 通用区 - 开/关两态（开机自启）
 	setOn: string;
 	setOff: string;
@@ -192,11 +211,17 @@ interface Strings {
 	rpCloseLabel: string;
 	rpExcludeDirsLabel: string;
 	rpExcludeDirsHint: string;
+	rpExcludeExtsLabel: string;
+	rpExcludeExtsHint: string;
 	rpExtraExtsLabel: string;
 	rpExtraExtsHint: string;
 	rpMaxFileMbLabel: string;
+	rpMaxTextFileMbLabel: string;
+	rpMaxTextFileMbHint: string;
 	rpSkipCloudLabel: string;
 	rpSkipCloudHint: string;
+	rpRespectGitignoreLabel: string;
+	rpRespectGitignoreHint: string;
 	rpSave: string;
 	rpSaving: string;
 	rpSaved: string;
@@ -219,6 +244,9 @@ interface Strings {
 	setFoldersLabel: string;
 	setFoldersAdd: string;
 	setFoldersEmpty: string;
+	setFoldersFilterPlaceholder: string;
+	setFoldersFilterCount: (shown: number, total: number) => string;
+	setFoldersNoMatch: string;
 	setFolderDocs: (count: string) => string;
 	setFolderRebuild: string;
 	setFolderRemove: string;
@@ -270,6 +298,8 @@ const zh: Strings = {
 	dialogPickIndexFolder: '选择要索引的目录',
 	dialogAddFolder: '选择要添加的文件夹',
 	dialogPickStorageFolder: '选择索引存储目录',
+	dialogPickEditorExe: '选择要使用的编辑器程序',
+	dialogEditorFilterName: '可执行程序',
 	toastOpenFailed: (err) => `文件打开失败：${err}`,
 	toastRevealFailed: (err) => `定位文件夹失败：${err}`,
 	toastPathCopied: '路径已复制。',
@@ -297,11 +327,11 @@ const zh: Strings = {
 	previewLineBadge: (line) => `第 ${line} 行`,
 	previewLineJumpBadge: (line, editor) => `第 ${line} 行 · ${editor} ↗`,
 	previewOpenAtLineHint: (editor, line) =>
-		`在 ${editor} 中直达第 ${line} 行（点击或 Ctrl+Shift+Enter）`,
+		`在 ${editor} 中直达第 ${line} 行 · Ctrl+Shift+Enter`,
 	previewPrevMatch: '上一处命中',
 	previewNextMatch: '下一处命中',
-	previewPrevMatchHint: '上一处命中 (Alt+↑)',
-	previewNextMatchHint: '下一处命中 (Alt+↓)',
+	previewPrevMatchHint: '上一处命中 · Alt+↑',
+	previewNextMatchHint: '下一处命中 · Alt+↓',
 	previewMatchNavLabel: (current, total) => `文内命中 ${current} / ${total}`,
 	resizePreviewPane: '调整结果与预览区域宽度',
 	resultListLabel: '搜索结果',
@@ -314,7 +344,13 @@ const zh: Strings = {
 	scReveal: '打开所在文件夹',
 	scOpen: '打开',
 	esTypeToSearch: '键入即搜。',
-	esSearchHelp: '文件名、正文与截图文字都能搜，空格或逗号分隔多词取交集，text:词 仅搜正文。',
+	esSearchHelp: '可搜文件名、正文与截图文字，空格或逗号分隔多词取交集，text:词 仅搜正文。',
+	esIndexSummary: (docs, folders) => `已索引 ${docs} 篇内容 · ${folders} 个文件夹`,
+	esIndexedFoldersLabel: '已索引目录快捷筛选',
+	esScopeToFolderHint: (path) => `点击限定在此目录内搜索：${path}`,
+	esShowAllFolders: (count) => `展开全部 ${count} 个目录`,
+	esCollapseFolders: '收起',
+	esManageFolders: '管理目录',
 	esAddFolder: '添加文件夹',
 	esNoIndexTitle: '尚未建立索引。',
 	esNoIndexSub: '选择一个目录开始建索引，之后可在托盘菜单重建。',
@@ -334,7 +370,8 @@ const zh: Strings = {
 	esRetryAddFolder: '重新添加文件夹',
 	esRetryRebuild: '重试重建',
 	esBackToSearch: '返回搜索',
-	esNoMatch: (numDocs) => `没有匹配的结果。索引包含 ${numDocs} 篇文档。`,
+	esNoMatch: (numDocs) =>
+		`没有匹配的结果。索引包含 ${numDocs.toLocaleString('en-US')} 篇文档。`,
 	esNoMatchSub: '换一个查询词，或确认文件在已建索引的目录中。',
 	esSkippedOversize: (n) => `其中 ${n} 个因体积超限跳过。`,
 	historyTitle: '最近搜索',
@@ -382,6 +419,17 @@ const zh: Strings = {
 	setLangZh: '中文',
 	setLangEn: 'English',
 	setLangRestartHint: '重启后生效。',
+	setEditorLabel: '直达行号编辑器',
+	setEditorAuto: (name) => (name ? `自动检测（${name}）` : '自动检测（未找到）'),
+	setEditorSystem: '仅用系统默认程序',
+	setEditorCustom: '自定义程序…',
+	setEditorCustomNamed: (name) => `自定义（${name}）`,
+	setEditorMissingOption: (id) => `${id}（未找到）`,
+	setEditorChooseApp: '选择程序…',
+	setEditorHint:
+		'点击预览区行号或按 Ctrl+Shift+Enter 时用所选软件打开；选「仅用系统默认程序」时只显示行号并用系统默认程序打开。',
+	setEditorMissingHint: '当前所选程序未找到，暂回退系统默认程序，请重新选择。',
+	setEditorSaveFailed: (err) => `设置失败：${err}`,
 	setOn: '开',
 	setOff: '关',
 	setStorageLabel: '索引存储位置',
@@ -408,11 +456,17 @@ const zh: Strings = {
 	rpCloseLabel: '关闭索引规则面板',
 	rpExcludeDirsLabel: '排除目录',
 	rpExcludeDirsHint: '目录名，逗号或换行分隔（如 node_modules, dist）。以 . 开头的目录始终排除，不用列出来。',
+	rpExcludeExtsLabel: '排除扩展名',
+	rpExcludeExtsHint: '不含点，逗号分隔（如 csv, tsv, log）。优先级高于内建白名单、文档与图片 OCR。',
 	rpExtraExtsLabel: '追加文本扩展名',
 	rpExtraExtsHint: '不含点，逗号分隔（如 rst, adoc）。在内建白名单之外追加，不是覆盖。',
 	rpMaxFileMbLabel: '单文件体积上限（MB）',
+	rpMaxTextFileMbLabel: '纯文本体积上限（MB）',
+	rpMaxTextFileMbHint: '留空则跟随上方单文件上限；设为 1–2 MB 可挡住临时大 CSV/JSON/日志，不影响大 PDF 或 Office 文档。',
 	rpSkipCloudLabel: '跳过云盘未下载文件',
 	rpSkipCloudHint: '跳过 OneDrive、iCloud、群晖 NAS 等云端占位文件，避免建索引或监听时触发自动下载。',
+	rpRespectGitignoreLabel: '尊重 .gitignore 规则',
+	rpRespectGitignoreHint: '跳过 .gitignore 忽略的构建产物与临时文件；.dowseignore 始终生效且优先级高于 .gitignore。',
 	rpSave: '保存',
 	rpSaving: '保存中…',
 	rpSaved: '已保存，重建索引后完全生效。',
@@ -435,6 +489,9 @@ const zh: Strings = {
 	setFoldersLabel: '索引目录',
 	setFoldersAdd: '+ 添加文件夹',
 	setFoldersEmpty: '尚未添加索引目录。',
+	setFoldersFilterPlaceholder: '筛选文件夹名称或路径…',
+	setFoldersFilterCount: (shown, total) => `${shown} / ${total}`,
+	setFoldersNoMatch: '没有匹配的索引目录。',
 	setFolderDocs: (count) => `${count} 篇`,
 	setFolderRebuild: '重建',
 	setFolderRemove: '移除',
@@ -487,6 +544,8 @@ const en: Strings = {
 	dialogPickIndexFolder: 'Choose a folder to index',
 	dialogAddFolder: 'Choose a folder to add',
 	dialogPickStorageFolder: 'Choose index storage folder',
+	dialogPickEditorExe: 'Choose editor executable',
+	dialogEditorFilterName: 'Executable',
 	toastOpenFailed: (err) => `Could not open file: ${err}`,
 	toastRevealFailed: (err) => `Could not reveal folder: ${err}`,
 	toastPathCopied: 'Path copied.',
@@ -514,11 +573,11 @@ const en: Strings = {
 	previewLineBadge: (line) => `Line ${line}`,
 	previewLineJumpBadge: (line, editor) => `Line ${line} · ${editor} ↗`,
 	previewOpenAtLineHint: (editor, line) =>
-		`Open directly at line ${line} in ${editor} (Click or Ctrl+Shift+Enter)`,
+		`Open at line ${line} in ${editor} · Ctrl+Shift+Enter`,
 	previewPrevMatch: 'Previous match',
 	previewNextMatch: 'Next match',
-	previewPrevMatchHint: 'Previous match (Alt+↑)',
-	previewNextMatchHint: 'Next match (Alt+↓)',
+	previewPrevMatchHint: 'Previous match · Alt+↑',
+	previewNextMatchHint: 'Next match · Alt+↓',
 	previewMatchNavLabel: (current, total) => `Match ${current} of ${total} in file`,
 	resizePreviewPane: 'Resize results and preview panes',
 	resultListLabel: 'Search results',
@@ -532,6 +591,13 @@ const en: Strings = {
 	scOpen: 'Open',
 	esTypeToSearch: 'Type to search.',
 	esSearchHelp: 'Search file names, document contents, and screenshot text. Separate tags with spaces or commas (AND); use text:word for body-only matches.',
+	esIndexSummary: (docs, folders) =>
+		`${docs} indexed items · ${folders} ${folders === 1 ? 'folder' : 'folders'}`,
+	esIndexedFoldersLabel: 'Indexed folder filters',
+	esScopeToFolderHint: (path) => `Click to search within: ${path}`,
+	esShowAllFolders: (count) => `Show all ${count} folders`,
+	esCollapseFolders: 'Collapse',
+	esManageFolders: 'Manage folders',
 	esAddFolder: 'Add folder',
 	esNoIndexTitle: 'No index yet.',
 	esNoIndexSub: 'Pick a folder to start indexing. You can rebuild later from the tray menu.',
@@ -551,7 +617,8 @@ const en: Strings = {
 	esRetryAddFolder: 'Add another folder',
 	esRetryRebuild: 'Retry rebuild',
 	esBackToSearch: 'Back to search',
-	esNoMatch: (numDocs) => `No matches. The index holds ${numDocs} documents.`,
+	esNoMatch: (numDocs) =>
+		`No matches. The index holds ${numDocs.toLocaleString('en-US')} documents.`,
 	esNoMatchSub: 'Try another query, or check the file is in an indexed folder.',
 	esSkippedOversize: (n) => `${n} skipped for exceeding the size limit.`,
 	historyTitle: 'Recent searches',
@@ -599,6 +666,17 @@ const en: Strings = {
 	setLangZh: '中文',
 	setLangEn: 'English',
 	setLangRestartHint: 'Takes effect after restart.',
+	setEditorLabel: 'Line-jump editor',
+	setEditorAuto: (name) => (name ? `Auto (${name})` : 'Auto (none found)'),
+	setEditorSystem: 'System default (no line jump)',
+	setEditorCustom: 'Custom app…',
+	setEditorCustomNamed: (name) => `Custom (${name})`,
+	setEditorMissingOption: (id) => `${id} (not found)`,
+	setEditorChooseApp: 'Choose app…',
+	setEditorHint:
+		'Used when clicking a line badge or pressing Ctrl+Shift+Enter. Choosing system default hides editor jump and opens with the OS default app.',
+	setEditorMissingHint: 'Selected app was not found; falling back to the system default app.',
+	setEditorSaveFailed: (err) => `Could not update editor: ${err}`,
 	setOn: 'On',
 	setOff: 'Off',
 	setStorageLabel: 'Index storage',
@@ -627,11 +705,20 @@ const en: Strings = {
 	rpExcludeDirsLabel: 'Excluded folders',
 	rpExcludeDirsHint:
 		'Folder names, comma- or newline-separated (e.g. node_modules, dist). Dot-folders are always excluded, no need to list them.',
+	rpExcludeExtsLabel: 'Excluded extensions',
+	rpExcludeExtsHint:
+		'No leading dot, comma-separated (e.g. csv, tsv, log). Overrides built-in text, docs, and image OCR.',
 	rpExtraExtsLabel: 'Extra text extensions',
 	rpExtraExtsHint: 'No leading dot, comma-separated (e.g. rst, adoc). Adds to the built-in list, does not replace it.',
 	rpMaxFileMbLabel: 'Max file size (MB)',
+	rpMaxTextFileMbLabel: 'Max plain-text size (MB)',
+	rpMaxTextFileMbHint:
+		'Leave empty to inherit the general limit above. A smaller cap (e.g. 1–2 MB) skips bulky CSV/JSON/log dumps without affecting large PDFs or Office docs.',
 	rpSkipCloudLabel: 'Skip cloud-only files',
 	rpSkipCloudHint: 'Skip online-only placeholders from OneDrive, iCloud, or Synology Drive so indexing does not trigger downloads.',
+	rpRespectGitignoreLabel: 'Respect .gitignore rules',
+	rpRespectGitignoreHint:
+		'Skip build artifacts and temp files matched by .gitignore. .dowseignore is always honored and takes precedence.',
 	rpSave: 'Save',
 	rpSaving: 'Saving…',
 	rpSaved: 'Saved. Rebuild the index for this to fully take effect.',
@@ -654,6 +741,9 @@ const en: Strings = {
 	setFoldersLabel: 'Indexed folders',
 	setFoldersAdd: '+ Add folder',
 	setFoldersEmpty: 'No indexed folders yet.',
+	setFoldersFilterPlaceholder: 'Filter folders by name or path…',
+	setFoldersFilterCount: (shown, total) => `${shown} / ${total}`,
+	setFoldersNoMatch: 'No matching indexed folders.',
 	setFolderDocs: (count) => `${count} docs`,
 	setFolderRebuild: 'Rebuild',
 	setFolderRemove: 'Remove',

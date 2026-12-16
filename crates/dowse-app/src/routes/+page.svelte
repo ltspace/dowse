@@ -33,8 +33,14 @@
 	import SettingsPanel from '../lib/components/SettingsPanel.svelte';
 	import { formatHotkey } from '../lib/hotkey';
 	import { t } from '../lib/i18n';
-	import { loadHistory, recordHistory, removeHistoryEntry, clearHistory } from '../lib/searchHistory';
+	import {
+		applyRecordHistory,
+		applyRemoveHistoryEntry,
+		loadLocalHistory,
+		saveLocalHistory
+	} from '../lib/searchHistory';
 	import { reduceIndexingView, resolveErrorRecovery } from '../lib/indexingState';
+	import { buildPathFilterQuery } from '../lib/rootDisplay';
 	import {
 		SEARCH_PAGE_SIZE,
 		clampPageIndex,
@@ -157,7 +163,9 @@
 	/** 设置面板（Ctrl+, 打开）。跟 shortcutOverlayOpen 不同，这个面板里有真实
 	 * 表单字段，打开时 DOM 焦点会移进面板本身（见 SettingsPanel 组件顶部
 	 * 注释），不是靠 handleKeydown 拦截键盘。 */
+	type SettingsTab = 'general' | 'rules' | 'mcp';
 	let settingsPanelOpen = $state(false);
+	let settingsInitialTab = $state<SettingsTab>('general');
 	let pressedAction = $state<'copy' | 'reveal' | 'open' | null>(null);
 	let pressedActionTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -175,6 +183,7 @@
 	// ↑↓/Enter 天然互斥——查询非空时 hits 才可能非空，两套导航不会抢键。
 	let history = $state<string[]>([]);
 	let historyIndex = $state(0);
+	let historyRevision = 0;
 	let historyMode = $derived(query.trim().length === 0 && history.length > 0);
 
 	// 历史条目增删后夹紧选中下标，避免删空/删到末尾后指向一个不存在的位置。
@@ -525,10 +534,11 @@
 		}
 	}
 
-	function openSettingsPanel() {
+	function openSettingsPanel(nextTab: SettingsTab = 'general') {
 		typeMenuOpen = false;
 		sortMenuOpen = false;
 		shortcutOverlayOpen = false;
+		settingsInitialTab = nextTab;
 		settingsPanelOpen = true;
 	}
 
@@ -538,6 +548,18 @@
 		// （见 SettingsPanel 组件顶部注释），关闭动作不该让用户还要再点
 		// 一下才能继续打字，跟呼出浮窗时 focusAndSelectAll 是同一个诉求。
 		inputEl?.focus();
+	}
+
+	function selectRootScope(_rootPath: string, label: string) {
+		const prefix = buildPathFilterQuery(label);
+		if (!prefix) return;
+		query = prefix;
+		tick().then(() => {
+			if (!inputEl) return;
+			inputEl.focus();
+			const len = inputEl.value.length;
+			inputEl.setSelectionRange(len, len);
+		});
 	}
 
 	/**
@@ -629,12 +651,19 @@
 		}
 	}
 
+	function persistHistory(next: string[]) {
+		historyRevision += 1;
+		history = next;
+		saveLocalHistory(next);
+		api.setSearchHistory(next).catch(() => {});
+	}
+
 	/// 记一次搜索历史：只在用户明确要"打开"某条结果的时刻调用（openSelected/
 	/// revealSelected/showContextMenu），不在击键或结果刷新时调用——那会把
 	/// 历史刷满中间态。当前查询词为空时不记（没有词可记）。
 	function recordSearchHistory() {
 		if (query.trim().length === 0) return;
-		history = recordHistory(query);
+		persistHistory(applyRecordHistory(history, query));
 	}
 
 	function openSelected() {
@@ -706,11 +735,11 @@
 	function removeHistoryAt(index: number) {
 		const target = history[index];
 		if (target === undefined) return;
-		history = removeHistoryEntry(target);
+		persistHistory(applyRemoveHistoryEntry(history, target));
 	}
 
 	function clearAllHistory() {
-		history = clearHistory();
+		persistHistory([]);
 	}
 
 	function closeMenus() {
@@ -1052,7 +1081,23 @@
 		const splitResizeObserver = new ResizeObserver(syncResultsWidth);
 		if (bodyEl) splitResizeObserver.observe(bodyEl);
 
-		history = loadHistory();
+		const historyBootRev = historyRevision;
+		api
+			.getSearchHistory()
+			.then((backend) => {
+				if (historyRevision !== historyBootRev) return;
+				if (Array.isArray(backend)) {
+					history = backend;
+					saveLocalHistory(backend);
+				} else {
+					history = loadLocalHistory();
+				}
+			})
+			.catch(() => {
+				if (historyRevision === historyBootRev) {
+					history = loadLocalHistory();
+				}
+			});
 		refreshIndexStatus();
 		// 窗口挂载时也拉一次进度快照——覆盖"托盘触发的建索引正在跑，浮窗这时
 		// 才第一次打开"的场景，不用等下一条事件才能看到活的进度。
@@ -1124,7 +1169,11 @@
 			closeMenus();
 			reportShownPerf();
 		});
-		const unlistenOpenSettings = listen('dowse://open-settings', openSettingsPanel);
+		const unlistenOpenSettings = listen<string | null>('dowse://open-settings', (evt) => {
+			const next: SettingsTab =
+				evt.payload === 'rules' || evt.payload === 'mcp' ? evt.payload : 'general';
+			openSettingsPanel(next);
+		});
 		const unlistenRebuildDone = listen<number>('dowse://rebuild-done', (evt) => {
 			if (rebuildState === 'error') {
 				rebuildState = 'idle';
@@ -1262,7 +1311,7 @@
 			/>
 			<PinButton {pinned} onclick={togglePinned} />
 			<MaximizeButton {maximized} onclick={toggleMaximized} />
-			<SettingsButton onclick={openSettingsPanel} />
+			<SettingsButton onclick={() => openSettingsPanel('general')} />
 		</div>
 	</div>
 
@@ -1299,6 +1348,8 @@
 				onselecthistory={selectHistoryEntry}
 				onhoverhistory={(i) => (historyIndex = i)}
 				onclearhistory={clearAllHistory}
+				onselectroot={selectRootScope}
+				onopensettings={(tab) => openSettingsPanel(tab ?? 'general')}
 			/>
 		{:else}
 			<div class="results">
@@ -1314,21 +1365,21 @@
 							<button
 								type="button"
 								aria-label={t.previousPage}
-								title={t.previousPage}
 								disabled={pageIndex === 0 || searchPending}
 								onclick={() => goToPage(pageIndex - 1)}
 							>
 								<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+								<span class="tooltip" aria-hidden="true">{t.previousPage}</span>
 							</button>
 							<span class="page-number" aria-live="polite">{pageIndex + 1} / {totalPages}</span>
 							<button
 								type="button"
 								aria-label={t.nextPage}
-								title={t.nextPage}
 								disabled={pageIndex + 1 >= totalPages || searchPending}
 								onclick={() => goToPage(pageIndex + 1)}
 							>
 								<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+								<span class="tooltip" aria-hidden="true">{t.nextPage}</span>
 							</button>
 						</nav>
 					{/if}
@@ -1336,6 +1387,7 @@
 				<ResultList
 					{hits}
 					{selectedIndex}
+					{roots}
 					onhover={(i) => (selectedIndex = i)}
 					onselect={(i) => {
 						selectedIndex = i;
@@ -1395,6 +1447,7 @@
 	{#if settingsPanelOpen}
 		<SettingsPanel
 			{roots}
+			initialTab={settingsInitialTab}
 			onclose={closeSettingsPanel}
 			onrebuild={() => {
 				closeSettingsPanel();
@@ -1408,6 +1461,9 @@
 			}}
 			onstoragechanged={() => {
 				void refreshIndexAndActiveSearch();
+			}}
+			onlineeditorchanged={(name) => {
+				lineEditor = name;
 			}}
 		/>
 	{/if}
@@ -1562,6 +1618,8 @@
 	   见 +page.svelte 顶部的 guidanceKind 推导），空态/建索引态走 EmptyState
 	   分支，不会渲染到这里。 */
 	.results-heading {
+		position: relative;
+		z-index: 10;
 		flex-shrink: 0;
 		display: flex;
 		align-items: center;
@@ -1605,6 +1663,7 @@
 	}
 
 	.pagination button {
+		position: relative;
 		display: grid;
 		place-items: center;
 		width: 24px;
@@ -1633,6 +1692,38 @@
 
 	.pagination button:disabled {
 		opacity: 0.24;
+	}
+
+	.pagination .tooltip {
+		position: absolute;
+		top: calc(100% + 7px);
+		right: 0;
+		z-index: 40;
+		padding: 5px 8px;
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
+		box-shadow: var(--panel-shadow);
+		color: var(--fg-secondary);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0;
+		white-space: nowrap;
+		opacity: 0;
+		transform: translateY(-2px);
+		pointer-events: none;
+		transition:
+			opacity 0.12s ease-out,
+			transform 0.12s ease-out;
+	}
+
+	.pagination button:hover:not(:disabled) .tooltip,
+	.pagination button:focus-visible:not(:disabled) .tooltip {
+		opacity: 1;
+		transform: translateY(0);
 	}
 
 	.pagination svg {

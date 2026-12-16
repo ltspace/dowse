@@ -1,16 +1,18 @@
 mod mcp;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand};
 use dowse::{
-    DEFAULT_WORKERS, IndexRules, IndexStage, IndexUpdater, OcrPipeline, Searcher, SortMode,
-    WatchProgress, display_path, drain_ocr_queue, index_root_incremental_with_progress,
-    index_status, load_rules, rebuild_index_with_progress, registered_roots, save_rules,
-    watch_roots_auto,
+    DEFAULT_WORKERS, IndexRules, IndexStage, IndexUpdater, InspectOptions, OcrPipeline,
+    RootOptions, RulePreset, SearchFilters, Searcher, SortMode, WatchProgress, builtin_presets,
+    display_path, drain_ocr_queue, export_preset_to_file, find_builtin_preset,
+    index_root_incremental_with_options_and_progress, index_status, inspect_dir,
+    load_preset_from_file, load_rules, merge_rules, rebuild_index_with_options_and_progress,
+    reconcile, registered_roots, root_options_for, save_rules, set_root_options, watch_roots_auto,
 };
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
@@ -28,12 +30,46 @@ enum Command {
     Index {
         /// 要索引的目录
         dir: PathBuf,
+        /// 覆写该根目录是否尊重 .gitignore（true/false，不传则跟随全局规则）
+        #[arg(long, action = ArgAction::Set)]
+        gitignore: Option<bool>,
+        /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
+        #[arg(long, action = ArgAction::Set)]
+        ocr: Option<bool>,
     },
     /// 增量补扫：往已有索引里再加一个根目录，只索引这个新目录，不动其它已注册的根
     /// （对比 `index` 会删掉整个索引从头重建）
     Add {
         /// 要新增并索引的目录
         dir: PathBuf,
+        /// 覆写该根目录是否尊重 .gitignore（true/false，不传则跟随全局规则）
+        #[arg(long, action = ArgAction::Set)]
+        gitignore: Option<bool>,
+        /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
+        #[arg(long, action = ArgAction::Set)]
+        ocr: Option<bool>,
+    },
+    /// 干跑体检：只扫目录元数据，不读内容、不跑 OCR，秒级预估即将收录规模与大户目录/文件
+    Inspect {
+        /// 要体检的目录
+        dir: PathBuf,
+        /// 预演时是否尊重 .gitignore（true/false，不传则沿用当前规则）
+        #[arg(long, action = ArgAction::Set)]
+        gitignore: Option<bool>,
+        /// 预演时是否启用图片 OCR（true/false，默认开启）
+        #[arg(long, action = ArgAction::Set)]
+        ocr: Option<bool>,
+        /// Top N 大户目录与最大文件展示条数
+        #[arg(long, default_value_t = 5)]
+        top: usize,
+        /// 以 JSON 格式输出完整体检报告
+        #[arg(long)]
+        json: bool,
+    },
+    /// 查看或修改各已注册根目录的独立策略（.gitignore / 离线 OCR 开关）
+    Roots {
+        #[command(subcommand)]
+        action: RootsAction,
     },
     /// 搜索已建好的索引
     Search {
@@ -49,13 +85,16 @@ enum Command {
         /// 只保留这些扩展名的结果（不含点，逗号分隔，如 md,pdf,txt）
         #[arg(long, value_delimiter = ',')]
         ext: Vec<String>,
+        /// 排除这些扩展名的结果（不含点，逗号分隔，如 csv,log,json）
+        #[arg(long = "exclude-ext", value_delimiter = ',')]
+        exclude_ext: Vec<String>,
         /// 排序方式：relevance（默认）/ mtime_desc / mtime_asc / size_desc
         #[arg(long)]
         sort: Option<String>,
     },
     /// 查看索引概况：位置、文档总数、落盘体积、已注册根目录、最近更新时间、当前规则
     Status,
-    /// 查看或修改索引规则（排除目录 / 追加文本扩展名 / 单文件体积上限）
+    /// 查看、修改或导入/导出索引规则（含内置工作区预设）
     Rules {
         #[command(subcommand)]
         action: RulesAction,
@@ -71,7 +110,28 @@ enum Command {
     Mcp,
 }
 
-/// `dowse rules` 的子动作：查看或修改索引规则。
+/// `dowse roots` 的子动作：查看或调整各个已注册根目录的独立策略。
+#[derive(Subcommand)]
+enum RootsAction {
+    /// 列出所有已注册根目录及其当前生效策略
+    List,
+    /// 更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关
+    Set {
+        /// 已注册的根目录路径
+        dir: PathBuf,
+        /// 是否尊重 .gitignore（true/false）
+        #[arg(long, action = ArgAction::Set)]
+        gitignore: Option<bool>,
+        /// 是否启用离线 OCR（true/false）
+        #[arg(long, action = ArgAction::Set)]
+        ocr: Option<bool>,
+        /// 更新策略后立即对该根目录跑一次增量对账（清理被关停的 OCR 图片或补入新放行文件）
+        #[arg(long)]
+        reconcile: bool,
+    },
+}
+
+/// `dowse rules` 的子动作：查看、修改规则、套用内置预设或导入/导出 JSON。
 #[derive(Subcommand)]
 enum RulesAction {
     /// 打印当前生效的索引规则
@@ -82,15 +142,74 @@ enum RulesAction {
         /// 排除目录名列表（逗号分隔），整体替换现有列表
         #[arg(long, value_delimiter = ',')]
         exclude: Option<Vec<String>>,
+        /// 排除扩展名列表（逗号分隔，不含点，如 csv,tsv,log），整体替换现有列表
+        #[arg(long = "exclude-ext", value_delimiter = ',')]
+        exclude_ext: Option<Vec<String>>,
+        /// 全局忽略模式列表（逗号分隔，兼容 .gitignore 语法，如 *.min.js,Cargo.lock），整体替换现有列表
+        #[arg(long = "ignore-pattern", value_delimiter = ',')]
+        ignore_pattern: Option<Vec<String>>,
         /// 追加的文本扩展名列表（逗号分隔，不含点），整体替换现有列表
         #[arg(long = "add-ext", value_delimiter = ',')]
         add_ext: Option<Vec<String>>,
         /// 单文件体积上限（MB）
         #[arg(long = "max-file-mb")]
         max_file_mb: Option<u64>,
+        /// 纯文本/代码/数据文件的独立体积上限（MB；传 0 清空并跟随单文件上限）
+        #[arg(long = "max-text-file-mb")]
+        max_text_file_mb: Option<u64>,
+        /// 超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）
+        #[arg(long = "head-only-text-kb")]
+        head_only_text_kb: Option<u64>,
         /// 是否跳过未下载到本地的云盘占位文件（true/false）
-        #[arg(long = "skip-cloud")]
+        #[arg(long = "skip-cloud", action = ArgAction::Set)]
         skip_cloud: Option<bool>,
+        /// 是否尊重 .gitignore 规则（true/false；.dowseignore 始终生效）
+        #[arg(long = "respect-gitignore", action = ArgAction::Set)]
+        respect_gitignore: Option<bool>,
+    },
+    /// 查看或套用内置规则预设
+    Preset {
+        #[command(subcommand)]
+        action: PresetAction,
+    },
+    /// 将当前规则导出为可分享的 JSON 预设文件
+    Export {
+        /// 导出的 JSON 文件路径
+        file: PathBuf,
+        /// 写入预设文件的名称（默认取文件名）
+        #[arg(long)]
+        name: Option<String>,
+        /// 写入预设文件的场景说明
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// 从 JSON 预设文件（或裸 rules.json）导入规则
+    Import {
+        /// 要导入的 JSON 文件路径
+        file: PathBuf,
+        /// 以增量合并（并集）方式导入列表类规则，而非整份覆盖
+        #[arg(long)]
+        merge: bool,
+    },
+}
+
+/// `dowse rules preset` 的子动作。
+#[derive(Subcommand)]
+enum PresetAction {
+    /// 列出全部内置规则预设
+    List,
+    /// 查看指定内置预设的完整内容
+    Show {
+        /// 预设名称（如 code-workspace / docs-archive / hybrid / minimal-clean）
+        name: String,
+    },
+    /// 套用指定的内置预设到当前索引规则
+    Apply {
+        /// 预设名称（如 code-workspace / docs-archive / hybrid / minimal-clean）
+        name: String,
+        /// 与当前规则的列表项合并（并集），而非整份覆盖
+        #[arg(long)]
+        merge: bool,
     },
 }
 
@@ -117,24 +236,45 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Index { dir } => {
+        Command::Index {
+            dir,
+            gitignore,
+            ocr,
+        } => {
             let dir = dir.canonicalize().context("目标目录不存在")?;
+            let root_opts = RootOptions {
+                respect_gitignore: gitignore,
+                ocr_enabled: ocr,
+            };
             println!("索引目标: {}", dir.display());
+            if gitignore.is_some() || ocr.is_some() {
+                let rules = load_rules(&index_dir()?);
+                println!(
+                    "根目录策略: .gitignore={}, 离线 OCR={}",
+                    flag_cn(root_opts.effective_respect_gitignore(&rules)),
+                    flag_cn(root_opts.effective_ocr_enabled())
+                );
+            }
             // 核心层已经把回调频率降到每 PROGRESS_INTERVAL(50) 个文件一次，
             // 这里再降频到每千个文件（是 50 的整数倍）打一行，避免大目录把
             // 终端刷屏。
-            let stats = rebuild_index_with_progress(&index_dir()?, &dir, |progress| {
-                if progress.stage == IndexStage::Indexing
-                    && progress.processed > 0
-                    && progress.processed.is_multiple_of(1000)
-                {
-                    if let Some(total) = progress.total {
-                        println!("  已处理 {}/{} 个文件…", progress.processed, total);
-                    } else {
-                        println!("  已处理 {} 个文件…", progress.processed);
+            let stats = rebuild_index_with_options_and_progress(
+                &index_dir()?,
+                &dir,
+                root_opts,
+                |progress| {
+                    if progress.stage == IndexStage::Indexing
+                        && progress.processed > 0
+                        && progress.processed.is_multiple_of(1000)
+                    {
+                        if let Some(total) = progress.total {
+                            println!("  已处理 {}/{} 个文件…", progress.processed, total);
+                        } else {
+                            println!("  已处理 {} 个文件…", progress.processed);
+                        }
                     }
-                }
-            })?;
+                },
+            )?;
             if stats.skipped_oversize > 0 {
                 println!(
                     "完成: 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s",
@@ -150,13 +290,16 @@ fn main() -> Result<()> {
             // 文本先行可搜之后，紧接着把 OCR 队列同步跑完——`dowse index` 是一次性
             // 命令，用户期望它退出时索引就是完整状态，而不是留一堆图片"回头再说"
             // （常驻的托盘程序不需要这一步，图片交给后台 worker 池慢慢消化）。
-            let ocr_stats = drain_ocr_queue(&index_dir()?, DEFAULT_WORKERS)?;
-            print_ocr_stats(ocr_stats);
+            if root_opts.effective_ocr_enabled() {
+                let ocr_stats = drain_ocr_queue(&index_dir()?, DEFAULT_WORKERS)?;
+                print_ocr_stats(ocr_stats);
+            }
         }
         Command::Search {
             query,
             limit,
             ext,
+            exclude_ext,
             sort,
         } => {
             let query_str = query.join(" ");
@@ -179,24 +322,66 @@ fn main() -> Result<()> {
             let ext_tokens = clean_ext_tokens(ext.iter().map(String::as_str));
             let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
             let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
-            let hits = searcher.search_advanced(&query_str, limit, ext_group, sort_mode)?;
+            let exclude_tokens = clean_ext_tokens(exclude_ext.iter().map(String::as_str));
+            let exclude_refs: Vec<&str> = exclude_tokens.iter().map(String::as_str).collect();
+            let exclude_exts = (!exclude_refs.is_empty()).then_some(exclude_refs.as_slice());
+
+            let page = searcher.search_paged_with_filters(
+                &query_str,
+                limit,
+                0,
+                sort_mode,
+                SearchFilters {
+                    ext_group,
+                    exclude_exts,
+                    path_prefix: None,
+                    exclude_paths: None,
+                },
+            )?;
+            let hits = page.hits;
 
             if hits.is_empty() {
                 println!("没搜到。索引里共 {} 篇文档。", searcher.num_docs());
                 return Ok(());
             }
             for hit in &hits {
+                let loc_suffix = match (hit.first_line, hit.first_page) {
+                    (Some(line), _) => format!(":{line}"),
+                    (None, Some(page)) => format!(" (p.{page})"),
+                    (None, None) => String::new(),
+                };
                 // 只有相关性排序下 BM25 分数才有意义；按 mtime/size 排时分数固定为 0，
                 // 展示它会误导，所以这两档不打分数。
                 if sort_mode == SortMode::Relevance {
-                    println!("\x1b[36m{}\x1b[0m  (score {:.2})", hit.path, hit.score);
+                    println!(
+                        "\x1b[36m{}{}\x1b[0m  (score {:.2})",
+                        hit.path, loc_suffix, hit.score
+                    );
                 } else {
-                    println!("\x1b[36m{}\x1b[0m", hit.path);
+                    println!("\x1b[36m{}{}\x1b[0m", hit.path, loc_suffix);
                 }
                 println!("  {}", render_snippet(&hit.snippet, &hit.highlighted));
             }
         }
-        Command::Add { dir } => add_root_cmd(dir)?,
+        Command::Add {
+            dir,
+            gitignore,
+            ocr,
+        } => add_root_cmd(
+            dir,
+            (gitignore.is_some() || ocr.is_some()).then_some(RootOptions {
+                respect_gitignore: gitignore,
+                ocr_enabled: ocr,
+            }),
+        )?,
+        Command::Inspect {
+            dir,
+            gitignore,
+            ocr,
+            top,
+            json,
+        } => inspect_cmd(dir, gitignore, ocr, top, json)?,
+        Command::Roots { action } => roots_cmd(action)?,
         Command::Status => status()?,
         Command::Rules { action } => rules_cmd(action)?,
         Command::Watch { dir } => watch(dir)?,
@@ -208,10 +393,18 @@ fn main() -> Result<()> {
 /// `dowse add`：增量补扫，往已有索引里再加一个根目录。只索引这个新目录、把它
 /// 追加进已注册根列表，索引里其它根的文档原样保留（对比 `dowse index` 会删掉整个
 /// 索引从头重建）。报告风格跟 `dowse index` 保持一致。
-fn add_root_cmd(dir: PathBuf) -> Result<()> {
+fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
     let index = index_dir()?;
     let dir = dir.canonicalize().context("目标目录不存在")?;
     println!("增量补扫新根: {}", display_path(&dir.to_string_lossy()));
+    if let Some(opts) = root_opts {
+        let rules = load_rules(&index);
+        println!(
+            "根目录策略: .gitignore={}, 离线 OCR={}",
+            flag_cn(opts.effective_respect_gitignore(&rules)),
+            flag_cn(opts.effective_ocr_enabled())
+        );
+    }
 
     // 补扫复用一个现开的写入端；下面 drain_ocr_queue 会自己开一个写入端，一个索引
     // 同一时刻只能有一个 IndexWriter，所以补扫用完必须先 drop 掉再去跑 OCR。
@@ -219,18 +412,24 @@ fn add_root_cmd(dir: PathBuf) -> Result<()> {
         .context("打不开索引写入端，先跑 `dowse index <目录>` 建一次索引")?;
     // 核心层回调已降频到每 PROGRESS_INTERVAL(50) 个文件一次，这里再降到每千个
     // （50 的整数倍）打一行，跟 `dowse index` 一样避免大目录刷屏。
-    let stats = index_root_incremental_with_progress(&index, &dir, &mut updater, |progress| {
-        if progress.stage == IndexStage::Indexing
-            && progress.processed > 0
-            && progress.processed.is_multiple_of(1000)
-        {
-            if let Some(total) = progress.total {
-                println!("  已处理 {}/{} 个文件…", progress.processed, total);
-            } else {
-                println!("  已处理 {} 个文件…", progress.processed);
+    let stats = index_root_incremental_with_options_and_progress(
+        &index,
+        &dir,
+        root_opts,
+        &mut updater,
+        |progress| {
+            if progress.stage == IndexStage::Indexing
+                && progress.processed > 0
+                && progress.processed.is_multiple_of(1000)
+            {
+                if let Some(total) = progress.total {
+                    println!("  已处理 {}/{} 个文件…", progress.processed, total);
+                } else {
+                    println!("  已处理 {} 个文件…", progress.processed);
+                }
             }
-        }
-    })?;
+        },
+    )?;
     drop(updater);
 
     if stats.skipped_oversize > 0 {
@@ -245,10 +444,14 @@ fn add_root_cmd(dir: PathBuf) -> Result<()> {
         );
     }
 
-    // 跟 `dowse index` 一样，把新根名下图片的 OCR 同步跑完，让命令退出时索引就是
-    // 完整状态（常驻托盘程序才把图片交给后台 worker 池慢慢消化）。
-    let ocr_stats = drain_ocr_queue(&index, DEFAULT_WORKERS)?;
-    print_ocr_stats(ocr_stats);
+    // 跟 `dowse index` 一样，若该根开启 OCR，把新增图片 OCR 同步跑完。
+    let effective_ocr = root_options_for(&index, &dir)
+        .map(|o| o.effective_ocr_enabled())
+        .unwrap_or(true);
+    if effective_ocr {
+        let ocr_stats = drain_ocr_queue(&index, DEFAULT_WORKERS)?;
+        print_ocr_stats(ocr_stats);
+    }
     Ok(())
 }
 
@@ -314,7 +517,13 @@ fn status() -> Result<()> {
     } else {
         println!("已注册根目录:");
         for r in &status.roots {
-            println!("  {}", display_path(&r.to_string_lossy()));
+            let opts = status.root_options.get(r).copied().unwrap_or_default();
+            println!(
+                "  {}  [.gitignore={}, OCR={}]",
+                display_path(&r.to_string_lossy()),
+                flag_cn(opts.effective_respect_gitignore(&status.rules)),
+                flag_cn(opts.effective_ocr_enabled())
+            );
         }
     }
     println!("索引规则:");
@@ -322,9 +531,224 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-/// `dowse rules show`/`set`：查看或修改索引目录旁的 rules.json。修改后提示需要
-/// 重建索引才完全生效——规则只影响此后的抽取/遍历判定，已经在索引里的文件不会
-/// 被自动重新评估。
+fn flag_cn(enabled: bool) -> &'static str {
+    if enabled { "开" } else { "关" }
+}
+
+/// `dowse inspect`：干跑体检，只扫元数据、不读正文、不跑 OCR。
+fn inspect_cmd(
+    dir: PathBuf,
+    gitignore: Option<bool>,
+    ocr: Option<bool>,
+    top: usize,
+    json: bool,
+) -> Result<()> {
+    let idx = index_dir()?;
+    let rules = load_rules(&idx);
+    let report = inspect_dir(
+        &dir,
+        &rules,
+        &InspectOptions {
+            respect_gitignore: gitignore,
+            ocr_enabled: ocr,
+            top_n: top,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "干跑体检: {}  (用时 {} ms)",
+        display_path(&report.target_dir.to_string_lossy()),
+        report.scan_ms
+    );
+    println!(
+        "生效预演策略: .gitignore={}, 离线 OCR={}, 超限纯文本={}",
+        flag_cn(report.effective_respect_gitignore),
+        flag_cn(report.effective_ocr_enabled),
+        if report.head_only_text_kb == 0 {
+            "直接跳过".to_string()
+        } else {
+            format!("仅索前 {} KB", report.head_only_text_kb)
+        }
+    );
+    println!("\n预计收录:");
+    println!(
+        "  纯文本/代码(全文): {} 个 ({})",
+        report.text_files,
+        human_bytes(report.text_bytes)
+    );
+    if report.head_only_text_files > 0 {
+        println!(
+            "  超限纯文本(仅头部): {} 个 (原始 {})",
+            report.head_only_text_files,
+            human_bytes(report.head_only_text_bytes)
+        );
+    }
+    println!(
+        "  文档(PDF/Office/ipynb): {} 个 ({})",
+        report.doc_files,
+        human_bytes(report.doc_bytes)
+    );
+    println!(
+        "  图片(待 OCR): {} 张 ({})",
+        report.image_files,
+        human_bytes(report.image_bytes)
+    );
+    println!(
+        "  粗估索引体积: ~{}  |  预估 OCR 耗时: ~{} s",
+        human_bytes(report.estimated_index_bytes),
+        report.estimated_ocr_seconds
+    );
+
+    println!("\n自动过滤统计:");
+    println!(
+        "  排除目录: {} 个 | ignore 目录: {} 个 | ignore 文件: {} 个",
+        report.skipped_excluded_dirs, report.skipped_ignored_dirs, report.skipped_ignored_files
+    );
+    println!(
+        "  排除扩展名: {} 个 | 凭据防火墙: {} 个 | 云盘占位: {} 个 | 超限: {} 个 | 关 OCR 跳过图片: {} 张 | 其它非索引类型: {} 个",
+        report.skipped_excluded_ext,
+        report.skipped_secret,
+        report.skipped_cloud,
+        report.skipped_oversize,
+        report.skipped_ocr_disabled,
+        report.skipped_unsupported
+    );
+
+    if !report.top_dirs_by_files.is_empty() {
+        println!("\n文件最多子目录 (Top {}):", report.top_dirs_by_files.len());
+        for d in &report.top_dirs_by_files {
+            println!(
+                "  {:>6} 文件 ({:>8}, {:>4} 图)  {}",
+                d.files,
+                human_bytes(d.bytes),
+                d.images,
+                display_path(&d.path.to_string_lossy())
+            );
+        }
+    }
+    if !report.top_dirs_by_images.is_empty() {
+        println!(
+            "\n图片最多子目录 (Top {}):",
+            report.top_dirs_by_images.len()
+        );
+        for d in &report.top_dirs_by_images {
+            println!(
+                "  {:>6} 图  ({:>6} 文件)  {}",
+                d.images,
+                d.files,
+                display_path(&d.path.to_string_lossy())
+            );
+        }
+    }
+    if !report.top_largest_files.is_empty() {
+        println!("\n最大可收录文件 (Top {}):", report.top_largest_files.len());
+        for f in &report.top_largest_files {
+            println!(
+                "  {:>8}  [{}]  {}",
+                human_bytes(f.bytes),
+                f.mode,
+                display_path(&f.path.to_string_lossy())
+            );
+        }
+    }
+    if !report.ext_breakdown.is_empty() {
+        let summary: Vec<String> = report
+            .ext_breakdown
+            .iter()
+            .map(|e| format!("{}({})", e.ext, e.files))
+            .collect();
+        println!("\n主要扩展名分布: {}", summary.join(", "));
+    }
+    println!(
+        "\n确认无误后可执行: dowse add \"{}\" --gitignore {} --ocr {}",
+        display_path(&report.target_dir.to_string_lossy()),
+        report.effective_respect_gitignore,
+        report.effective_ocr_enabled
+    );
+    Ok(())
+}
+
+/// `dowse roots`：查看或设置各已注册根目录的 `.gitignore` / OCR 开关。
+fn roots_cmd(action: RootsAction) -> Result<()> {
+    let dir = index_dir()?;
+    match action {
+        RootsAction::List => {
+            let status = index_status(&dir)
+                .context("读不到索引状态，先跑 `dowse index <目录>` 建一次索引")?;
+            if status.roots.is_empty() {
+                println!("已注册根目录: (无)");
+                return Ok(());
+            }
+            for r in &status.roots {
+                let opts = status.root_options.get(r).copied().unwrap_or_default();
+                println!(
+                    "{}  [.gitignore={}, OCR={}]",
+                    display_path(&r.to_string_lossy()),
+                    flag_cn(opts.effective_respect_gitignore(&status.rules)),
+                    flag_cn(opts.effective_ocr_enabled())
+                );
+            }
+        }
+        RootsAction::Set {
+            dir: target,
+            gitignore,
+            ocr,
+            reconcile: run_reconcile,
+        } => {
+            if gitignore.is_none() && ocr.is_none() && !run_reconcile {
+                anyhow::bail!(
+                    "请至少传入 --gitignore <true|false>、--ocr <true|false> 或 --reconcile"
+                );
+            }
+            let roots = registered_roots(&dir)
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+            let matched = roots
+                .into_iter()
+                .find(|r| dowse::same_root_path(r, &target))
+                .with_context(|| format!("目录 {} 不是已注册的索引根", target.display()))?;
+
+            if gitignore.is_some() || ocr.is_some() {
+                let mut opts = root_options_for(&dir, &matched)?;
+                if let Some(g) = gitignore {
+                    opts.respect_gitignore = Some(g);
+                }
+                if let Some(o) = ocr {
+                    opts.ocr_enabled = Some(o);
+                }
+                set_root_options(&dir, &matched, opts)?;
+            }
+
+            let rules = load_rules(&dir);
+            let updated = root_options_for(&dir, &matched)?;
+            println!(
+                "已更新根目录策略: {}  [.gitignore={}, OCR={}]",
+                display_path(&matched.to_string_lossy()),
+                flag_cn(updated.effective_respect_gitignore(&rules)),
+                flag_cn(updated.effective_ocr_enabled())
+            );
+            if run_reconcile {
+                let mut updater = IndexUpdater::open(&dir)?;
+                let stats = reconcile(&matched, &mut updater)?;
+                println!(
+                    "对账完成: 新增 {} / 更新 {} / 清理 {}",
+                    stats.added, stats.modified, stats.removed
+                );
+            } else if gitignore.is_some() || ocr.is_some() {
+                println!(
+                    "提示: 可加 `--reconcile` 或重跑 `dowse add \"{}\"` 立刻同步存量文件。",
+                    display_path(&matched.to_string_lossy())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `dowse rules show`/`set`/`preset`/`export`/`import`。
 fn rules_cmd(action: RulesAction) -> Result<()> {
     let dir = index_dir()?;
     match action {
@@ -335,14 +759,25 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
         }
         RulesAction::Set {
             exclude,
+            exclude_ext,
+            ignore_pattern,
             add_ext,
             max_file_mb,
+            max_text_file_mb,
+            head_only_text_kb,
             skip_cloud,
+            respect_gitignore,
         } => {
             // 在现有规则的基础上改：只覆盖显式给出的项，未给出的保持原值。
             let mut rules = load_rules(&dir);
             if let Some(exclude) = exclude {
                 rules.exclude_dirs = exclude;
+            }
+            if let Some(exclude_ext) = exclude_ext {
+                rules.exclude_exts = exclude_ext;
+            }
+            if let Some(ignore_pattern) = ignore_pattern {
+                rules.ignore_patterns = ignore_pattern;
             }
             if let Some(add_ext) = add_ext {
                 rules.extra_text_exts = add_ext;
@@ -350,8 +785,21 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             if let Some(max_file_mb) = max_file_mb {
                 rules.max_file_mb = max_file_mb;
             }
+            if let Some(max_text_file_mb) = max_text_file_mb {
+                rules.max_text_file_mb = if max_text_file_mb == 0 {
+                    None
+                } else {
+                    Some(max_text_file_mb)
+                };
+            }
+            if let Some(head_only_text_kb) = head_only_text_kb {
+                rules.head_only_text_kb = head_only_text_kb;
+            }
             if let Some(skip_cloud) = skip_cloud {
                 rules.skip_cloud_placeholders = skip_cloud;
+            }
+            if let Some(respect_gitignore) = respect_gitignore {
+                rules.respect_gitignore = respect_gitignore;
             }
             // save_rules 内部会 normalize；这里也 normalize 一份用于即时回显，
             // 让打印出来的就是最终落盘的样子（去空白/去点/小写/去重）。
@@ -364,6 +812,84 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
                  已在索引里的文件不会被自动重新评估。"
             );
         }
+        RulesAction::Preset { action } => match action {
+            PresetAction::List => {
+                println!("内置规则预设:");
+                for p in builtin_presets() {
+                    println!("  {:<16} {}", p.name, p.description);
+                }
+                println!("\n查看详情: dowse rules preset show <名称>");
+                println!("套用预设: dowse rules preset apply <名称> [--merge]");
+            }
+            PresetAction::Show { name } => {
+                let preset = find_builtin_preset(&name).with_context(|| {
+                    format!(
+                        "未找到内置预设 \"{name}\"，运行 `dowse rules preset list` 查看可用名称"
+                    )
+                })?;
+                println!("{}", serde_json::to_string_pretty(&preset)?);
+            }
+            PresetAction::Apply { name, merge } => {
+                let preset = find_builtin_preset(&name).with_context(|| {
+                    format!(
+                        "未找到内置预设 \"{name}\"，运行 `dowse rules preset list` 查看可用名称"
+                    )
+                })?;
+                apply_loaded_preset(&dir, &preset, merge)?;
+            }
+        },
+        RulesAction::Export {
+            file,
+            name,
+            description,
+        } => {
+            let rules = load_rules(&dir);
+            let default_name = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("custom-dowse-rules")
+                .to_string();
+            let preset = RulePreset {
+                name: name.unwrap_or(default_name),
+                description: description
+                    .unwrap_or_else(|| "从本地 Dowse 索引规则导出的可分享预设".to_string()),
+                rules,
+                default_root_options: None,
+            };
+            export_preset_to_file(&file, &preset)?;
+            println!("已导出预设到: {}", file.display());
+        }
+        RulesAction::Import { file, merge } => {
+            let preset = load_preset_from_file(&file)?;
+            apply_loaded_preset(&dir, &preset, merge)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_loaded_preset(index_dir: &Path, preset: &RulePreset, merge: bool) -> Result<()> {
+    let final_rules = if merge {
+        let current = load_rules(index_dir);
+        merge_rules(&current, &preset.rules)
+    } else {
+        let mut r = preset.rules.clone();
+        r.normalize();
+        r
+    };
+    save_rules(index_dir, &final_rules)?;
+    println!(
+        "已{}预设 [{}]: {}",
+        if merge { "合并" } else { "套用" },
+        preset.name,
+        preset.description
+    );
+    print_rules(&final_rules);
+    if let Some(root_opts) = preset.default_root_options {
+        println!(
+            "\n建议新增目录时搭配根策略: --gitignore {} --ocr {}",
+            root_opts.effective_respect_gitignore(&final_rules),
+            root_opts.effective_ocr_enabled()
+        );
     }
     Ok(())
 }
@@ -378,14 +904,36 @@ fn print_rules(rules: &IndexRules) {
         }
     };
     println!("  排除目录: {}", fmt_list(&rules.exclude_dirs));
+    println!("  排除扩展名: {}", fmt_list(&rules.exclude_exts));
+    println!("  全局忽略模式: {}", fmt_list(&rules.ignore_patterns));
     println!("  追加文本扩展名: {}", fmt_list(&rules.extra_text_exts));
     println!("  单文件体积上限: {} MB", rules.max_file_mb);
+    match rules.max_text_file_mb {
+        Some(mb) => println!("  纯文本体积上限: {mb} MB"),
+        None => println!(
+            "  纯文本体积上限: 跟随单文件上限 ({} MB)",
+            rules.max_file_mb
+        ),
+    }
+    if rules.head_only_text_kb == 0 {
+        println!("  超限纯文本处理: 直接跳过");
+    } else {
+        println!("  超限纯文本处理: 仅索引前 {} KB", rules.head_only_text_kb);
+    }
     println!(
         "  跳过云盘未下载文件: {}",
         if rules.skip_cloud_placeholders {
             "开启"
         } else {
             "关闭"
+        }
+    );
+    println!(
+        "  尊重 .gitignore / .dowseignore: {}",
+        if rules.respect_gitignore {
+            "开启"
+        } else {
+            "仅 .dowseignore"
         }
     );
 }

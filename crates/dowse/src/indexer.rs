@@ -2,7 +2,7 @@
 //! 暂存代际目录（`<index_dir>/generations/<gen_id>`）内构建新索引、校验可读后
 //! 借由原子替换 `meta.json` 一次性激活生效，不再先删现役索引目录（Issue #52）。
 //! 按卷能力选文件枚举方式（MFT 快速枚举或 walkdir 遍历）、逐个文件抽取内容建
-//! 文档；也提供文本/图片文档的建文档逻辑（[`add_file_document`] 等），供增量更新
+//! 文档；也提供文本/图片文档的建文档逻辑（[`add_file_document_with`] 等），供增量更新
 //! （`updater.rs`）复用，保证全量重建和增量更新写进索引的字段完全一致。
 
 use std::collections::HashMap;
@@ -51,7 +51,7 @@ pub struct IndexStats {
     pub seconds: f64,
 }
 
-/// [`add_file_document`] 的结果：收录、跳过（无可索引文本）、或因体积超限跳过。
+/// [`add_file_document_with`] 的结果：收录、跳过（无可索引文本）、或因体积超限跳过。
 /// 把"因体积超限"从普通跳过里拆出来，好让上层单独计数（[`IndexStats::skipped_oversize`]）。
 pub(crate) enum AddOutcome {
     /// 抽到内容并写入了索引。
@@ -147,9 +147,12 @@ pub fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
             Ok(()) => return Ok(()),
             Err(err) if attempt > 1 && err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) if is_transient_remove_error(&err) => {
-                eprintln!(
-                    "删除目录 {} 遇到句柄未释放（第 {attempt}/{REMOVE_DIR_ALL_RETRIES} 次重试前等待 {delay:?}）: {err}",
-                    path.display()
+                crate::diag::log_warn(
+                    "indexer",
+                    format!(
+                        "删除目录 {} 遇到句柄未释放（第 {attempt}/{REMOVE_DIR_ALL_RETRIES} 次重试前等待 {delay:?}）: {err}",
+                        crate::display_path(&path.to_string_lossy())
+                    ),
                 );
                 std::thread::sleep(delay);
                 delay *= 2;
@@ -164,10 +167,10 @@ pub fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 遍历 root 下所有该收录的文件路径，统一应用跳过规则（排除目录、隐藏目录）。
-/// 全量重建、启动对账、监听时目录整体移入都共用这一处遍历逻辑，保证三条路径
-/// "哪些文件算数"的判断完全一致。排除目录列表取自进程级当前生效规则
-/// （见 `rules` 模块）。
+/// 遍历 `root` 下所有该收录的文件路径，统一应用跳过规则（排除目录、隐藏目录、
+/// `.gitignore` / `.dowseignore`）。全量重建、启动对账、监听时目录整体移入都共用
+/// 这一处遍历逻辑，保证三条路径"哪些文件算数"的判断完全一致。排除目录列表与
+/// ignore 开关取自进程级当前生效规则（见 `rules` 模块）。
 pub(crate) fn walk_index_files(root: &Path) -> impl Iterator<Item = PathBuf> {
     walk_index_files_with(root, crate::rules::active_rules())
 }
@@ -179,7 +182,35 @@ pub(crate) fn walk_index_files_with(
     root: &Path,
     rules: std::sync::Arc<crate::rules::IndexRules>,
 ) -> impl Iterator<Item = PathBuf> {
-    WalkDir::new(root)
+    walk_index_files_under_root(root, root, rules)
+}
+
+/// 从 `start_dir` 向下遍历文件，但以 `scope_root`（及其外层 `.git` 仓根）作为
+/// `.gitignore` / `.dowseignore` 的作用域起点。供监听 `PendingOp::UpsertTree`
+/// 展开子目录时复用顶层注册根的 ignore 上下文。
+pub(crate) fn walk_index_files_under_root(
+    start_dir: &Path,
+    scope_root: &Path,
+    rules: std::sync::Arc<crate::rules::IndexRules>,
+) -> impl Iterator<Item = PathBuf> {
+    let respect_gitignore = rules.respect_gitignore;
+    walk_index_files_under_root_with_ignore(start_dir, scope_root, rules, respect_gitignore)
+}
+
+/// 同 [`walk_index_files_under_root`]，但允许由根目录策略显式覆写 `respect_gitignore`
+/// （同时始终应用全局 `rules.ignore_patterns` 与 `.dowseignore`）。
+pub(crate) fn walk_index_files_under_root_with_ignore(
+    start_dir: &Path,
+    scope_root: &Path,
+    rules: std::sync::Arc<crate::rules::IndexRules>,
+    respect_gitignore: bool,
+) -> impl Iterator<Item = PathBuf> {
+    let mut ignore = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
+        scope_root,
+        respect_gitignore,
+        &rules.ignore_patterns,
+    );
+    WalkDir::new(start_dir)
         .into_iter()
         .filter_entry(move |e| {
             // 云盘占位目录/文件（OneDrive / iCloud / 群晖 Drive 未下载到本地的占位项）
@@ -192,8 +223,14 @@ pub(crate) fn walk_index_files_with(
             if e.depth() == 0 {
                 return true;
             }
-            let name = e.file_name().to_string_lossy();
-            !(e.file_type().is_dir() && rules.is_dir_excluded(&name))
+            if e.file_type().is_dir() {
+                let name = e.file_name().to_string_lossy();
+                return !(rules.is_dir_excluded(&name) || ignore.is_ignored(e.path(), true));
+            }
+            if e.file_type().is_file() {
+                return !ignore.is_ignored(e.path(), false);
+            }
+            true
         })
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
@@ -201,22 +238,16 @@ pub(crate) fn walk_index_files_with(
 }
 
 /// 按卷能力探测选文件清单的产出方式：NTFS + 管理员权限就用 MFT 快速枚举，
-/// 拿不到就退回 [`walk_index_files`]（设计文档第一节的降级判定）。
-///
-/// MFT 枚举失败（探测通过了，但真枚举时出于某种原因失败——比如探测和枚举
-/// 之间权限被收回）时也静默退回 walkdir，不让一次枚举失败拖垮整个建索引
-/// 流程——诚实降级不只是"没权限就降级"，"权限看着有、用起来失败"也要兜底。
-///
-/// 全量重建（[`rebuild_index_attempt`]）和增量补扫单个根（`roots::index_root_incremental`）
-/// 共用这一处枚举 + 卷能力探测，并在扫描期间通过 `on_progress` 实时上报
-/// [`IndexStage::Scanning`] 进度，保证两条路径"哪些文件算数、走不走 MFT 快车道、
-/// 拍不拍 USN 游标基线、何时吐扫描进度"完全一致。
-pub(crate) fn collect_index_files_with_progress(
+/// 拿不到就退回 [`walk_index_files`]（设计文档第一节的降级判定），并按根目录独立策略
+/// [`crate::meta::RootOptions`] 决定 `.gitignore` 开关（同时应用全局 `ignore_patterns` 与 `.dowseignore`）。
+pub(crate) fn collect_index_files_with_options_and_progress(
     target_dir: &Path,
     index_dir: &Path,
     rules: std::sync::Arc<crate::rules::IndexRules>,
+    root_opts: crate::meta::RootOptions,
     on_progress: &mut impl FnMut(IndexProgress),
 ) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
+    let respect_gitignore = root_opts.effective_respect_gitignore(&rules);
     on_progress(IndexProgress {
         stage: IndexStage::Scanning,
         processed: 0,
@@ -224,7 +255,8 @@ pub(crate) fn collect_index_files_with_progress(
         path: target_dir.to_path_buf(),
     });
     if let RootCapability::Fast { volume } = volume::probe_root_capability(target_dir)
-        && let Some((files, cursors)) = collect_via_mft(&volume, target_dir, &rules)
+        && let Some((files, cursors)) =
+            collect_via_mft(&volume, target_dir, &rules, respect_gitignore)
     {
         let files: Vec<PathBuf> = files
             .into_iter()
@@ -241,8 +273,9 @@ pub(crate) fn collect_index_files_with_progress(
         return (files, cursors);
     }
     let mut files = Vec::new();
-    for path in walk_index_files_with(target_dir, rules)
-        .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
+    for path in
+        walk_index_files_under_root_with_ignore(target_dir, target_dir, rules, respect_gitignore)
+            .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
     {
         files.push(path);
         if files.len().is_multiple_of(SCAN_PROGRESS_INTERVAL) {
@@ -270,6 +303,7 @@ fn collect_via_mft(
     volume: &VolumeKey,
     target_dir: &Path,
     rules: &crate::rules::IndexRules,
+    respect_gitignore: bool,
 ) -> Option<(Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>)> {
     // 先拍游标快照、再枚举——顺序很关键：枚举期间如果有并发改动写进了
     // USN Journal，只要它们的 usn >= 这个快照的 next_usn，后续补账/live
@@ -277,7 +311,10 @@ fn collect_via_mft(
     let cursor = match crate::usn::snapshot_journal(volume) {
         Ok(cursor) => cursor,
         Err(err) => {
-            eprintln!("拍 USN 游标快照失败（{volume}），MFT 快速路径整体回退: {err}");
+            crate::diag::log_warn(
+                "indexer",
+                format!("拍 USN 游标快照失败（{volume}），MFT 快速路径整体回退: {err:#}"),
+            );
             return None;
         }
     };
@@ -288,20 +325,31 @@ fn collect_via_mft(
     ) {
         Ok(result) => result,
         Err(err) => {
-            eprintln!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err}");
+            crate::diag::log_warn(
+                "indexer",
+                format!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err:#}"),
+            );
             return None;
         }
     };
-    eprintln!(
-        "MFT 快速枚举（{volume}）：整卷扫到 {} 条记录，落在监听根内 {} 条",
-        stats.scanned, stats.matched
+    crate::diag::log_info(
+        "indexer",
+        format!(
+            "MFT 快速枚举（{volume}）：整卷扫到 {} 条记录，落在监听根内 {} 条",
+            stats.scanned, stats.matched
+        ),
     );
     // MFT 枚举本身不像 walkdir 那样能按目录下钻剪枝，只能拿到重建好的完整路径
-    // 再逐条筛掉穿过排除目录的文件，让快车道跟 `walk_index_files` 的排除口径
-    // 一致（否则 node_modules/target 等会在快车道照进索引）。
+    // 再逐条筛掉穿过排除目录以及命中全局忽略规则 / .gitignore / .dowseignore 的文件，
+    // 让快车道跟 `walk_index_files` 的排除口径完全一致。
+    let mut ignore = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
+        target_dir,
+        respect_gitignore,
+        &rules.ignore_patterns,
+    );
     let files: Vec<PathBuf> = files
         .into_iter()
-        .filter(|p| !rules.path_under_excluded_dir(p, target_dir))
+        .filter(|p| !rules.path_under_excluded_dir(p, target_dir) && !ignore.is_ignored(p, false))
         .collect();
     let mut cursors = HashMap::new();
     cursors.insert(volume.clone(), cursor);
@@ -313,6 +361,7 @@ fn collect_via_mft(
     _volume: &VolumeKey,
     _target_dir: &Path,
     _rules: &crate::rules::IndexRules,
+    _respect_gitignore: bool,
 ) -> Option<(Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>)> {
     None
 }
@@ -337,22 +386,26 @@ pub(crate) fn file_stat(path: &Path) -> Option<(i64, u64)> {
 ///
 /// `index_dir` 只有图片分支会用到（去查/写 OCR 队列的持久化状态），文本文件的
 /// 建文档逻辑跟里程碑 3 完全一样。
-pub(crate) fn add_file_document(
-    writer: &IndexWriter,
-    fields: &Fields,
-    path: &Path,
-    index_dir: &Path,
-) -> Result<AddOutcome> {
-    let rules = crate::rules::active_rules();
-    add_file_document_with(writer, fields, path, index_dir, &rules)
-}
-
-fn add_file_document_with(
+#[cfg(test)]
+pub(crate) fn add_file_document_with(
     writer: &IndexWriter,
     fields: &Fields,
     path: &Path,
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
+) -> Result<AddOutcome> {
+    add_file_document_with_options(writer, fields, path, index_dir, rules, true)
+}
+
+/// 同 [`add_file_document_with`]，额外按根目录的 `ocr_enabled` 控制是否收录图片及
+/// 无原生文本层的扫描件 PDF（带原生文本层的 PDF 照常抽取索引）。
+pub(crate) fn add_file_document_with_options(
+    writer: &IndexWriter,
+    fields: &Fields,
+    path: &Path,
+    index_dir: &Path,
+    rules: &crate::rules::IndexRules,
+    ocr_enabled: bool,
 ) -> Result<AddOutcome> {
     if crate::secret_guard::is_sensitive_path(path) {
         return Ok(AddOutcome::Skipped);
@@ -363,7 +416,13 @@ fn add_file_document_with(
     if crate::cloud::should_skip_path(path, rules) {
         return Ok(AddOutcome::Skipped);
     }
+    if rules.is_path_ext_excluded(path) {
+        return Ok(AddOutcome::Skipped);
+    }
     if ocr::is_image(path) {
+        if !ocr_enabled {
+            return Ok(AddOutcome::Skipped);
+        }
         // 图片走 OCR，体积上限是另一套（ocr::MAX_IMAGE_BYTES），超限按普通跳过
         // 计，不并进文本抽取的"因体积超限跳过"统计。
         return Ok(if add_image_document(writer, fields, path, index_dir)? {
@@ -379,13 +438,13 @@ fn add_file_document_with(
         // 普通不可抽取类型（.exe 等）不做这次多余的 stat。
         if is_extractable_with(path, rules)
             && let Some((_, size)) = file_stat(path)
-            && size > rules.max_file_bytes()
+            && size > crate::extract::max_bytes_for_path(path, rules)
         {
             return Ok(AddOutcome::SkippedOversize);
         }
-        // 体积未超限但抽不出文本层的 PDF（常见于纯图片扫描件），回落到系统离线 OCR 队列：
+        // 体积未超限但抽不出文本层的 PDF（常见于纯图片扫描件），在启用 OCR 时回落到系统离线 OCR 队列：
         // 先写 `kind = "text"` / `ext = "pdf"` 占位文档保证文件名即刻可搜，正文由后台 OCR 回填。
-        if ocr::is_pdf(path) {
+        if ocr::is_pdf(path) && ocr_enabled {
             return add_scanned_pdf_document(writer, fields, path, index_dir, rules);
         }
         return Ok(AddOutcome::Skipped);
@@ -684,9 +743,26 @@ pub fn rebuild_index_with_progress(
     target_dir: &Path,
     on_progress: impl FnMut(IndexProgress),
 ) -> Result<IndexStats> {
+    rebuild_index_with_options_and_progress(
+        index_dir,
+        target_dir,
+        crate::meta::RootOptions::default(),
+        on_progress,
+    )
+}
+
+/// 同 [`rebuild_index_with_progress`]，可为初始根目录指定独立的 [`crate::RootOptions`]
+/// （`.gitignore` 与离线 OCR 开关），并持久化写入 `meta.json`。
+pub fn rebuild_index_with_options_and_progress(
+    index_dir: &Path,
+    target_dir: &Path,
+    root_opts: crate::meta::RootOptions,
+    on_progress: impl FnMut(IndexProgress),
+) -> Result<IndexStats> {
     rebuild_index_inner(
         index_dir,
         target_dir,
+        root_opts,
         on_progress,
         #[cfg(test)]
         None,
@@ -696,6 +772,7 @@ pub fn rebuild_index_with_progress(
 fn rebuild_index_inner(
     index_dir: &Path,
     target_dir: &Path,
+    root_opts: crate::meta::RootOptions,
     mut on_progress: impl FnMut(IndexProgress),
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<IndexStats> {
@@ -720,6 +797,7 @@ fn rebuild_index_inner(
             target_dir,
             writer_threads,
             &rules,
+            root_opts,
             &mut on_progress,
             #[cfg(test)]
             fault,
@@ -730,6 +808,7 @@ fn rebuild_index_inner(
                     &staging_dir,
                     &gen_id,
                     target_dir,
+                    root_opts,
                     indexed,
                     skipped,
                     skipped_oversize,
@@ -747,9 +826,12 @@ fn rebuild_index_inner(
             Err(err) if attempt < REBUILD_RETRIES && is_transient_writer_killed(&err) => {
                 let _ = remove_dir_all_retrying(&staging_dir);
                 OcrQueue::evict(index_dir);
-                eprintln!(
-                    "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR \
-                     软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
+                crate::diag::log_warn(
+                    "indexer",
+                    format!(
+                        "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR \
+                         软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
+                    ),
                 );
                 std::thread::sleep(delay);
                 delay = (delay * 2).min(REBUILD_RETRY_MAX_DELAY);
@@ -768,12 +850,14 @@ fn rebuild_index_inner(
 /// 一次代际重建尝试：在全新 `staging_dir` 中建索引、提交、合并并只读校验，**不碰**
 /// 现役索引目录与 `meta.json` / 落盘 OCR 队列。返回收录/跳过计数和 USN 游标基线，
 /// 交给 `finish_rebuild` 做原子激活。
+#[allow(clippy::too_many_arguments)]
 fn rebuild_index_attempt(
     index_dir: &Path,
     staging_dir: &Path,
     target_dir: &Path,
     writer_threads: usize,
     rules: &std::sync::Arc<crate::rules::IndexRules>,
+    root_opts: crate::meta::RootOptions,
     on_progress: &mut impl FnMut(IndexProgress),
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<(usize, usize, usize, HashMap<VolumeKey, UsnCursor>)> {
@@ -801,9 +885,15 @@ fn rebuild_index_attempt(
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
     // 快速路径会在枚举前拍下 USN 游标基线，保证重建期间发生的并发文件变更在激活后
     // 能由 USN 回放补齐；慢速路径则由后续 `reconcile` 兜底补齐。
-    let (files, usn_cursors) =
-        collect_index_files_with_progress(target_dir, index_dir, rules.clone(), on_progress);
+    let (files, usn_cursors) = collect_index_files_with_options_and_progress(
+        target_dir,
+        index_dir,
+        rules.clone(),
+        root_opts,
+        on_progress,
+    );
     let total = files.len();
+    let ocr_enabled = root_opts.effective_ocr_enabled();
 
     on_progress(IndexProgress {
         stage: IndexStage::Indexing,
@@ -813,7 +903,14 @@ fn rebuild_index_attempt(
     });
 
     for path in files {
-        match add_file_document_with(&writer, &fields, &path, index_dir, rules)? {
+        match add_file_document_with_options(
+            &writer,
+            &fields,
+            &path,
+            index_dir,
+            rules,
+            ocr_enabled,
+        )? {
             AddOutcome::Indexed => indexed += 1,
             // 超限跳过既计入总跳过数，也单独累加一份明细。
             AddOutcome::Skipped => skipped += 1,
@@ -878,6 +975,7 @@ fn finish_rebuild(
     staging_dir: &Path,
     gen_id: &str,
     target_dir: &Path,
+    root_opts: crate::meta::RootOptions,
     indexed: usize,
     skipped: usize,
     skipped_oversize: usize,
@@ -890,12 +988,14 @@ fn finish_rebuild(
 
     let ocr_queue = OcrQueue::for_index_dir(index_dir);
     let target_buf = target_dir.to_path_buf();
-    let meta = IndexMeta {
+    let mut meta = IndexMeta {
         schema_version: SCHEMA_VERSION,
         roots: vec![target_buf.clone()],
         usn_cursors,
         active_generation: Some(gen_id.to_string()),
+        root_options: HashMap::new(),
     };
+    meta.set_options_for_root(&target_buf, root_opts);
 
     // 耐久性顺序不变量：先将新根对应的 OCR 队列落盘，再原子切换 meta.json 激活新代际。
     // 若在两步之间崩溃，meta.json 仍指向旧代际，staging_dir 会在下次启动被清扫。
@@ -1094,9 +1194,7 @@ mod tests {
         // 自定义规则只排除 build；node_modules 不在列表里，应被收录。
         let rules = std::sync::Arc::new(crate::rules::IndexRules {
             exclude_dirs: vec!["build".into()],
-            extra_text_exts: vec![],
-            max_file_mb: 20,
-            skip_cloud_placeholders: true,
+            ..crate::rules::IndexRules::default()
         });
         let mut files: Vec<String> = walk_index_files_with(root.path(), rules)
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -1263,8 +1361,14 @@ mod tests {
             RebuildFault::AfterCommitBeforeValidate,
             RebuildFault::AfterValidateBeforeActivate,
         ] {
-            let err = rebuild_index_inner(index_dir.path(), v2_docs.path(), |_| {}, Some(fault))
-                .expect_err("注入故障应让重建失败");
+            let err = rebuild_index_inner(
+                index_dir.path(),
+                v2_docs.path(),
+                crate::meta::RootOptions::default(),
+                |_| {},
+                Some(fault),
+            )
+            .expect_err("注入故障应让重建失败");
             assert!(err.to_string().contains("injected rebuild fault"));
 
             // 现役 v1 索引仍然完全可打开、可搜索，且根目录仍指向 v1_docs。
@@ -1374,6 +1478,7 @@ mod tests {
                 roots: vec![docs.path().to_path_buf()],
                 usn_cursors: HashMap::new(),
                 active_generation: None,
+                root_options: HashMap::new(),
             },
         )?;
 
@@ -1432,6 +1537,128 @@ mod tests {
                 .search("concurrent_edit_during_rebuild_token", 10)?
                 .len(),
             1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn walk_index_files_with_respects_gitignore_and_dowseignore() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .prefix("dowse-walk-ig-")
+            .tempdir()?;
+        std::fs::create_dir_all(root.path().join("outputs"))?;
+        std::fs::write(root.path().join(".gitignore"), "*.log\noutputs/\n")?;
+        std::fs::write(root.path().join(".dowseignore"), "*.csv\n!keep.log\n")?;
+        std::fs::write(root.path().join("keep.md"), "ok")?;
+        std::fs::write(root.path().join("drop.log"), "gitignored")?;
+        std::fs::write(root.path().join("keep.log"), "rescued by dowseignore")?;
+        std::fs::write(root.path().join("dump.csv"), "dowseignored")?;
+        std::fs::write(root.path().join("outputs/export.json"), "gitignored dir")?;
+
+        let on = std::sync::Arc::new(crate::rules::IndexRules::default());
+        let mut files_on: Vec<String> = walk_index_files_with(root.path(), on)
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        files_on.sort();
+        assert_eq!(files_on, vec!["keep.log", "keep.md"]);
+
+        let off = std::sync::Arc::new(crate::rules::IndexRules {
+            respect_gitignore: false,
+            ..crate::rules::IndexRules::default()
+        });
+        let mut files_off: Vec<String> = walk_index_files_with(root.path(), off)
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        files_off.sort();
+        // 关闭 respect_gitignore 后 .gitignore 失效，但 .dowseignore 依然生效
+        assert_eq!(
+            files_off,
+            vec!["drop.log", "export.json", "keep.log", "keep.md"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rebuild_respects_exclude_exts_max_text_file_mb_and_dowseignore() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-anti-pollute-")
+            .tempdir()?;
+
+        crate::rules::save_rules(
+            index_dir.path(),
+            &crate::rules::IndexRules {
+                exclude_exts: vec!["csv".into(), "png".into()],
+                max_file_mb: 20,
+                max_text_file_mb: Some(1),
+                ..crate::rules::IndexRules::default()
+            },
+        )?;
+
+        std::fs::write(root.path().join(".dowseignore"), "scratch_dump.json\n")?;
+        std::fs::write(root.path().join("guide.md"), "anti_pollution_guide_ok")?;
+        std::fs::write(root.path().join("data.csv"), "csv_should_be_excluded")?;
+        std::fs::write(root.path().join("shot.png"), b"not-even-queued-png")?;
+        std::fs::write(root.path().join("scratch_dump.json"), r#"{"ignored":true}"#)?;
+
+        let big_log = root.path().join("huge.log");
+        let f = std::fs::File::create(&big_log)?;
+        f.set_len(2 * 1024 * 1024)?;
+        drop(f);
+
+        let stats = rebuild_index(index_dir.path(), root.path())?;
+        assert_eq!(stats.indexed, 1, "只应收录 guide.md");
+        assert_eq!(stats.skipped_oversize, 1, "huge.log 应计入纯文本超限跳过");
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("anti_pollution_guide_ok", 10)?.len(), 1);
+        assert!(searcher.search("csv_should_be_excluded", 10)?.is_empty());
+        assert!(searcher.search("shot.png", 10)?.is_empty());
+        assert!(searcher.search("scratch_dump", 10)?.is_empty());
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rebuild_with_root_options_disables_ocr_and_applies_ignore_patterns() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-root-opts-")
+            .tempdir()?;
+
+        crate::rules::save_rules(
+            index_dir.path(),
+            &crate::rules::IndexRules {
+                ignore_patterns: vec!["*.min.js".into()],
+                ..crate::rules::IndexRules::default()
+            },
+        )?;
+
+        std::fs::write(root.path().join("app.rs"), "pub fn code_root_marker() {}")?;
+        std::fs::write(root.path().join("bundle.min.js"), "minified_js_noise")?;
+        std::fs::write(root.path().join("diagram.png"), b"png-data")?;
+
+        let opts = crate::meta::RootOptions {
+            respect_gitignore: Some(true),
+            ocr_enabled: Some(false),
+        };
+        let stats =
+            rebuild_index_with_options_and_progress(index_dir.path(), root.path(), opts, |_| {})?;
+        assert_eq!(
+            stats.indexed, 1,
+            "只应收录 app.rs（跳过 *.min.js 与禁用 OCR 的图片）"
+        );
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("code_root_marker", 10)?.len(), 1);
+        assert!(searcher.search("minified_js_noise", 10)?.is_empty());
+        assert!(searcher.search("diagram.png", 10)?.is_empty());
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 0);
+        assert_eq!(
+            crate::meta::root_options_for(index_dir.path(), root.path())?,
+            opts
         );
         Ok(())
     }

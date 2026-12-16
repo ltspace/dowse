@@ -2,6 +2,7 @@
 	import { fade } from 'svelte/transition';
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import { middleEllipsis } from '../pathTruncate';
+	import { buildRootLabels } from '../rootDisplay';
 	import { t } from '../i18n';
 	import type { IndexingStage, RecommendedDir } from '../types';
 
@@ -43,7 +44,9 @@
 		ondismisserror,
 		onselecthistory,
 		onhoverhistory,
-		onclearhistory
+		onclearhistory,
+		onselectroot,
+		onopensettings
 	}: {
 		kind: Kind;
 		query: string;
@@ -56,7 +59,7 @@
 		indexingTotal?: number | null;
 		indexingCurrentFile?: string;
 		indexingReport?: IndexReport | null;
-		/** 已注册的全部索引根（已过 display_path 清洗），空态逐行列出。 */
+		/** 已注册的全部索引根（已过 display_path 清洗），空态以紧凑胶囊展示。 */
 		roots?: string[];
 		/** 冷启动常用推荐目录（桌面 / 文档 / 下载）。 */
 		recommendedDirs?: RecommendedDir[];
@@ -71,7 +74,23 @@
 		onselecthistory?: (query: string) => void;
 		onhoverhistory?: (index: number) => void;
 		onclearhistory?: () => void;
+		onselectroot?: (path: string, label: string) => void;
+		onopensettings?: (tab?: 'general' | 'rules' | 'mcp') => void;
 	} = $props();
+
+	const MAX_IDLE_ROOT_PILLS = 6;
+	let rootsExpanded = $state(false);
+	let labeledRoots = $derived(buildRootLabels(roots));
+	let visibleRoots = $derived(
+		rootsExpanded ? labeledRoots : labeledRoots.slice(0, MAX_IDLE_ROOT_PILLS)
+	);
+	let overflowCount = $derived(Math.max(0, labeledRoots.length - MAX_IDLE_ROOT_PILLS));
+
+	$effect(() => {
+		if (kind !== 'idle' || roots.length <= MAX_IDLE_ROOT_PILLS) {
+			rootsExpanded = false;
+		}
+	});
 
 	function recommendedLabel(dirKind: string): string {
 		if (dirKind === 'desktop') return t.esQuickDesktop;
@@ -115,6 +134,7 @@
 </script>
 
 <div class="empty">
+	<div class="empty-inner">
 	{#if kind === 'idle'}
 		{#if history.length > 0}
 			<!-- 最近查询：贴在空态提示上方，键盘导航（↑↓/Enter/Delete）由父组件
@@ -141,13 +161,59 @@
 			</div>
 		{/if}
 		<p class="title">{t.esTypeToSearch}</p>
-		<p class="sub">{t.esSearchHelp}</p>
+		{#if roots.length > 0 && numDocs > 0}
+			<p class="sub summary mono">{t.esIndexSummary(numDocs.toLocaleString('en-US'), roots.length)}</p>
+			<p class="sub help">{t.esSearchHelp}</p>
+		{:else}
+			<p class="sub">{t.esSearchHelp}</p>
+		{/if}
 		{#if roots.length > 0}
-			{#each roots as root (root)}
-				<p class="sub root-path mono">{middleEllipsis(root)}</p>
-			{/each}
-			{#if onaddfolder}
-				<button type="button" class="link" onclick={onaddfolder}>{t.esAddFolder}</button>
+			<div class="root-chips" class:expanded={rootsExpanded} role="group" aria-label={t.esIndexedFoldersLabel}>
+				{#each visibleRoots as item (item.path)}
+					<button
+						type="button"
+						class="root-chip"
+						title={t.esScopeToFolderHint(item.path)}
+						onmousedown={(e) => e.preventDefault()}
+						onclick={() => onselectroot?.(item.path, item.label)}
+					>
+						<svg class="root-chip-icon" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path
+								d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z"
+								stroke="currentColor"
+								stroke-width="1.35"
+								stroke-linejoin="round"
+							/>
+						</svg>
+						<span class="root-chip-label">{item.label}</span>
+					</button>
+				{/each}
+				{#if !rootsExpanded && overflowCount > 0}
+					<button
+						type="button"
+						class="root-chip more mono"
+						title={t.esShowAllFolders(roots.length)}
+						onmousedown={(e) => e.preventDefault()}
+						onclick={() => (rootsExpanded = true)}
+					>
+						+{overflowCount}
+					</button>
+				{/if}
+			</div>
+			{#if onaddfolder || onopensettings || rootsExpanded}
+				<div class="idle-actions">
+					{#if onaddfolder}
+						<button type="button" class="link" onclick={onaddfolder}>{t.esAddFolder}</button>
+					{/if}
+					{#if onopensettings}
+						{#if onaddfolder}<span class="action-sep" aria-hidden="true">·</span>{/if}
+						<button type="button" class="link" onclick={() => onopensettings('rules')}>{t.esManageFolders}</button>
+					{/if}
+					{#if rootsExpanded}
+						{#if onaddfolder || onopensettings}<span class="action-sep" aria-hidden="true">·</span>{/if}
+						<button type="button" class="link" onclick={() => (rootsExpanded = false)}>{t.esCollapseFolders}</button>
+					{/if}
+				</div>
 			{/if}
 		{/if}
 	{:else if kind === 'no-index'}
@@ -249,6 +315,7 @@
 		<p class="title">{t.esNoMatch(numDocs)}</p>
 		<p class="sub">{t.esNoMatchSub}</p>
 	{/if}
+	</div>
 </div>
 
 <style>
@@ -256,13 +323,23 @@
 		flex: 1;
 		width: 100%;
 		height: 100%;
+		min-height: 0;
+		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		justify-content: center;
+		justify-content: flex-start;
 		text-align: center;
+		padding: 24px 36px;
+	}
+
+	.empty-inner {
+		margin: auto 0;
+		width: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
 		gap: 8px;
-		padding: 36px;
 	}
 
 	.title {
@@ -352,13 +429,111 @@
 		text-overflow: ellipsis;
 	}
 
-	/* 空态"键入即搜"下面那行当前索引根路径，跟 .sub 同一档灰度，字号跟
-	   current-file 对齐（都是"次要路径信息"），等宽字体方便中段省略号
-	   跟路径分隔符区分开。 */
-	.root-path {
+	.sub.summary {
+		font-size: 12px;
+		color: var(--fg-secondary);
+		max-width: 440px;
+	}
+
+	.sub.help {
+		font-size: 11.5px;
+		color: var(--fg-tertiary);
+		max-width: 460px;
+		opacity: 0.88;
+	}
+
+	/* 空态已索引目录胶囊条：默认最多 6 枚 + "+N" 折叠计数，点击直接插入 `path:`
+	   限定词，展开后变为限高可滚柔和容器，避免重复前缀刷屏与纵深裁切。 */
+	.root-chips {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		max-width: 520px;
+		margin-top: 4px;
+	}
+
+	.root-chips.expanded {
+		max-width: 560px;
+		max-height: 124px;
+		overflow-y: auto;
+		padding: 8px 10px;
+		background: var(--input-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-row);
+	}
+
+	.root-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		max-width: 180px;
+		padding: 3.5px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--badge-border);
+		background: var(--badge-bg);
+		color: var(--fg-secondary);
+		font: inherit;
 		font-size: 11px;
-		opacity: 0.75;
-		max-width: 360px;
+		line-height: 1.35;
+		cursor: default;
+		transition:
+			background-color 110ms ease-out,
+			border-color 110ms ease-out,
+			color 110ms ease-out,
+			transform 80ms var(--ease-spring);
+	}
+
+	.root-chip:hover {
+		background: var(--row-hover);
+		border-color: var(--accent-border);
+		color: var(--accent-strong);
+	}
+
+	.root-chip:active {
+		transform: translateY(1px);
+	}
+
+	.root-chip-icon {
+		flex-shrink: 0;
+		opacity: 0.72;
+	}
+
+	.root-chip-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.root-chip.more {
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+		font-weight: 500;
+	}
+
+	.root-chip.more:hover {
+		filter: brightness(1.05);
+	}
+
+	.idle-actions {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		margin-top: 2px;
+	}
+
+	.idle-actions .link {
+		margin-top: 0;
+	}
+
+	.action-sep {
+		font-size: 11px;
+		color: var(--fg-tertiary);
+		opacity: 0.55;
+		user-select: none;
 	}
 
 	/* 最近查询：整块比 .sub 再淡一档，跟空态其余内容一样克制——不是主角，

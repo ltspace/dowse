@@ -25,7 +25,7 @@
     "headline": "Windows 怎么搜索文件内容？全文搜索、扫描件 PDF 与 OCR 指南",
     "description": "介绍 Windows 搜索文件内容的三种路径，对比 2026 年主流桌面搜索工具以及扫描件 PDF、Office、75+ 代码、截图 OCR 与 AI Agent MCP 的选择。",
     "datePublished": "2026-07-21",
-    "dateModified": "2026-12-13",
+    "dateModified": "2026-12-16",
     "inLanguage": "zh-CN",
     "author": {"@type": "Person", "name": "ltspace", "url": "https://github.com/ltspace"},
     "publisher": {"@type": "Organization", "name": "Dowse", "url": "https://lter.space/dowse/"},
@@ -60,7 +60,7 @@
   <header class="doc-header"><div class="doc-wrap">
     <h1>Windows 怎么搜索文件内容？</h1>
     <p class="lead">只记得文档里的半句话、盖章扫描合同上的一行字，或是截图上的报错码，却想不起文件名？本文对比 Windows 自带搜索、Everything 1.4 / 1.5α 与持久化全文索引三种路子，梳理 PDF、Office、代码和截图各自怎么搜最省事。</p>
-    <p class="meta">发布于 2026-07-21 · 更新于 2026-12-13 · 约 9 分钟阅读</p>
+    <p class="meta">发布于 2026-07-21 · 更新于 2026-12-16 · 约 9 分钟阅读</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -96,9 +96,11 @@ path:D:\notes ext:md utf8content:"rate limiter"</code></pre>
 
     <h3>方法三：建立持久全文与离线 OCR 索引，适合高频查正文与扫描件（Dowse v1.4.0）</h3>
     <p>如果你经常检索大量 PDF（包括纯图片盖章扫描件）、Office、<code>.ipynb</code> 笔记本、代码和截图，或者需要中文分词、文件名全拼/首字母召回、直达编辑器命中行与本地 AI Agent 接入，更省心的做法是将正文预先写入磁盘倒排索引，每次查询毫秒级读取索引快照。</p>
-    <div class="callout"><p><strong>Dowse v1.4.0</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，约 <code>15 MB</code> 原生安装包同时包含白昼画纸 / 烟熏云母双主题浮窗与自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，支持 <code>jieba</code> 分词、中文文件名拼音/多音字检索与 <code>chardetng</code> GBK 自动识别；串联系统原生 <code>Windows.Data.Pdf</code> 与 <code>Windows.Media.Ocr</code> 离线识别截图及无文字层扫描版 PDF（单文件前 25 页，0 字节额外模型体积），并支持 <code>Ctrl+Shift+Enter</code> 在 Cursor / VS Code 打开对应代码行。</p></div>
+    <div class="callout"><p><strong>Dowse</strong> 基于 <code>MIT / Apache-2.0</code> 开源、零遥测，约 <code>15 MB</code> 原生安装包同时包含白昼画纸 / 烟熏云母双主题浮窗与自动加入 <code>PATH</code> 的 <code>dowse</code> CLI：底层以 Tantivy BM25 存储全文索引，支持 <code>jieba</code> 分词、中文文件名拼音/多音字检索与 <code>chardetng</code> GBK 自动识别；支持 <code>.gitignore</code> / <code>.dowseignore</code> 工作区防污染与 JSON 预设，串联系统原生 <code>Windows.Data.Pdf</code> 与 <code>Windows.Media.Ocr</code> 离线识别截图及无文字层扫描版 PDF（单文件前 25 页，0 字节额外模型体积），并支持 <code>Ctrl+Shift+Enter</code> 在自选编辑器（VS Code、Antigravity IDE、Cursor、JetBrains IDE 或自定义程序）打开对应代码行。</p></div>
     <p>首次打开可一键勾选桌面、文档或下载目录建库，默认跳过 OneDrive / iCloud / Synology Drive 脱机占位文件并通过密钥防火墙阻断 <code>.env*</code> 与私钥入库，支持按“复制 → 校验 → 切换”安全换盘迁移（桌面端、CLI 与只读 MCP 自动同步）：</p>
-    <pre><code>dowse index D:\notes
+    <pre><code>dowse inspect D:\notes --top 10
+dowse rules preset apply hybrid
+dowse index D:\notes
 dowse search 分布式, 限流器
 dowse search 'text:"季度报告" path:reports mtime:&gt;2026-01-01'
 dowse search content:deadline size:&gt;10mb -草稿
@@ -121,7 +123,7 @@ dowse mcp</code></pre>
     <div class="table-wrap"><table>
       <thead><tr><th>工具</th><th>开源与遥测</th><th>全文索引与编辑器联动</th><th>截图与扫描 PDF OCR</th><th>中文、云盘与密钥防护</th><th>CLI / AI MCP</th></tr></thead>
       <tbody>
-        <tr><td class="col-dowse">Dowse v1.4.0</td><td class="col-dowse">开源（MIT / Apache-2.0）· 零遥测（约 15 MB）</td><td class="col-dowse">磁盘持久 Tantivy BM25 + 文内步进 + 直跳 Cursor / VS Code 行号</td><td class="col-dowse">Windows.Data.Pdf + Windows.Media.Ocr（截图 + 扫描 PDF 前 25 页）</td><td class="col-dowse">jieba + 文件名拼音/多音字 + GBK；跳过云盘占位符并阻断 <code>.env*</code> / 私钥</td><td class="col-dowse">CLI 自动进 PATH + 只读 <code>dowse mcp</code>（RRF <code>multi_search</code> / <code>recent_files</code> / 锚点跳读）</td></tr>
+        <tr><td class="col-dowse">Dowse</td><td class="col-dowse">开源（MIT / Apache-2.0）· 零遥测（约 15 MB）</td><td class="col-dowse">磁盘持久 Tantivy BM25 + 文内步进 + 自选编辑器直跳行号</td><td class="col-dowse">Windows.Data.Pdf + Windows.Media.Ocr（截图 + 扫描 PDF 前 25 页）</td><td class="col-dowse">jieba + 拼音 + GBK；<code>.gitignore</code>/<code>.dowseignore</code>、跳过云盘并阻断 <code>.env*</code> / 私钥</td><td class="col-dowse">CLI 自动进 PATH + 只读 <code>dowse mcp</code>（RRF <code>multi_search</code> / <code>recent_files</code> / 排除过滤与行号锚点）</td></tr>
         <tr><td>Everything 1.4 / 1.5α</td><td>闭源免费软件</td><td>1.4：<code>content:</code> 按需扫描<br>1.5α：可选内存索引（建议约 1 GB 范围）</td><td>无原生 OCR</td><td>字面 / 子串匹配；仅元数据索引，安全</td><td>有 <code>es</code> CLI，无内置 MCP</td></tr>
         <tr><td>AnyTXT Searcher</td><td>闭源（界面含统计说明）</td><td>磁盘持久全文索引，覆盖格式广</td><td>需单独的 OCR 构建版</td><td>支持中文；云盘行为取决于配置</td><td>无内置 MCP</td></tr>
         <tr><td>Windows Search</td><td>系统内置</td><td>依赖索引范围、IFilter 与系统版本</td><td>取决于系统版本与设备</td><td>中文支持有限；云盘由系统托管</td><td>无内置 MCP</td></tr>

@@ -6,6 +6,20 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace anti-pollution rules & 32 KB head-only text cap**: Added `.gitignore` and `.dowseignore` rule evaluation (`.dowseignore` always honored), `exclude_exts`, global `ignore_patterns`, separate `max_text_file_mb` cap, and `head_only_text_kb` (default `32 KB` prefix indexing for oversized text/data files) across full builds, incremental reconciliation, and live watching.
+- **Built-in & shareable JSON rule presets**: Added `dowse rules preset list|show|apply` (`code-workspace`, `docs-archive`, `hybrid`, `minimal-clean`) and `dowse rules export` / `dowse rules import` single-file JSON preset workflows.
+- **Dry-run preflight & per-root policy overrides**: Added `dowse inspect <DIR>` (`--gitignore`, `--ocr`, `--top`, `--json`) for zero-content pre-index sizing and top-contributor reporting, plus per-root `.gitignore` and offline OCR switches via `dowse add --gitignore --ocr` and `dowse roots list|set`.
+- **MCP exclusion filters & hit anchors**: Added `exclude_ext` and `exclude_path` filters plus 1-based `first_line` and `first_page` content hit anchors to `search` and `multi_search`.
+- **Configurable line-jump editor**: Added a **Line-jump editor** selector in Settings → General (`auto`, `VS Code`, `Antigravity IDE`, `Cursor`, `Windsurf`, `Trae`, `Zed`, `Sublime Text`, `Notepad++`, JetBrains IDEs, custom executable picker, or system default) with live preview pill synchronization and family-aware line-jump CLI arguments.
+- **Unified custom floating tooltips & refreshed twin-circle brand icons**: Unified hover tooltips across Pin (`Ctrl+D`), Maximize (`F11`), Settings (`Ctrl+,`), preview toolbar badges/steppers, and result pagination, and updated the app, tray, site, and MCPB icons.
+
+### Changed
+
+- **Multi-root desktop & tray UI polish**: Updated the idle view to show compact root quick-filter pills with an expandable `+N` drawer, bounded and added a filter box to the Settings folder list for large multi-root workspaces, added repo context badges on result rows, and capped the tray folder submenu at 10 entries with disambiguated basenames.
+- **Atomic search history & structured diagnostics**: Moved `search_history` persistence from WebView2 `localStorage` into atomic `config.json` writes so cleared/updated queries survive abrupt termination, introduced unified `dowse::diag` millisecond-precision local timestamps with single-line structured output across core and desktop logs, and isolated spawned child `stdio` from `dowse.log`.
+
 ## [1.4.0] - 2026-12-14
 
 ### Added

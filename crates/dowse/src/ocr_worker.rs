@@ -87,7 +87,10 @@ impl OcrPipeline {
         on_progress: impl Fn(usize) + Send + Sync + 'static,
     ) -> Option<Self> {
         if !ocr::is_available() {
-            eprintln!("未检测到可用的 OCR 语言包，OCR 管线已停用（截图/图片文字不会被索引）");
+            crate::diag::log_info(
+                "ocr",
+                "未检测到可用的 OCR 语言包，OCR 管线已停用（截图/图片文字不会被索引）",
+            );
             return None;
         }
 
@@ -138,7 +141,10 @@ fn worker_loop(
             // OcrPipeline::start 已经用 is_available() 探测过一次，这里理论上不该失败；
             // 真发生了（比如探测和创建之间语言包被卸载）就让这个 worker 直接退出，
             // 其余 worker 不受影响，不 panic 整个进程。
-            eprintln!("OCR worker 创建引擎失败，该 worker 退出: {err}");
+            crate::diag::log_error(
+                "ocr",
+                format!("OCR worker 创建引擎失败，该 worker 退出: {err:#}"),
+            );
             return;
         }
     };
@@ -153,9 +159,12 @@ fn worker_loop(
                 // 图片入队后、真正识别前若已被云盘释放空间脱水为云端占位文件，直接跳过，
                 // 绝不打开文件触发自动下载（Issue #81）。
                 if crate::cloud::should_skip_path(&path, &crate::rules::active_rules()) {
-                    eprintln!(
-                        "跳过云端占位图片（未下载到本地，不触发自动下载）: {}",
-                        path.display()
+                    crate::diag::log_info(
+                        "ocr",
+                        format!(
+                            "跳过云端占位图片（未下载到本地，不触发自动下载）: {}",
+                            crate::display_path(&path.to_string_lossy())
+                        ),
                     );
                     dirty_queue_since_save += 1;
                     if batch_started.is_none() {
@@ -186,9 +195,12 @@ fn worker_loop(
                             batch.push((path, mtime, size, content));
                         }
                         Err(err) => {
-                            eprintln!(
-                                "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err}",
-                                path.display()
+                            crate::diag::log_warn(
+                                "ocr",
+                                format!(
+                                    "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err:#}",
+                                    crate::display_path(&path.to_string_lossy())
+                                ),
                             );
                             queue.mark_failed(path, mtime, size);
                             counters.failed.fetch_add(1, Ordering::Relaxed);
@@ -212,7 +224,7 @@ fn worker_loop(
                     || (window_elapsed && dirty_queue_since_save > 0)
                 {
                     if let Err(err) = queue.save() {
-                        eprintln!("OCR 队列进度落盘失败: {err}");
+                        crate::diag::log_warn("ocr", format!("OCR 队列进度落盘失败: {err:#}"));
                     }
                     dirty_queue_since_save = 0;
                     batch_started = None;
@@ -227,7 +239,7 @@ fn worker_loop(
                     batch_started = None;
                 } else if dirty_queue_since_save > 0 {
                     if let Err(err) = queue.save() {
-                        eprintln!("OCR 队列进度落盘失败: {err}");
+                        crate::diag::log_warn("ocr", format!("OCR 队列进度落盘失败: {err:#}"));
                     }
                     dirty_queue_since_save = 0;
                     batch_started = None;
@@ -247,7 +259,7 @@ fn worker_loop(
             } else if dirty_queue_since_save > 0
                 && let Err(err) = queue.save()
             {
-                eprintln!("OCR 队列进度落盘失败: {err}");
+                crate::diag::log_warn("ocr", format!("OCR 队列进度落盘失败: {err:#}"));
             }
             return;
         }
@@ -288,9 +300,12 @@ fn flush_batch(
             counters.succeeded.fetch_add(count, Ordering::Relaxed);
         }
         Err(err) => {
-            eprintln!(
-                "OCR 批量结果写入索引失败，{} 张退回队列下次重试: {err}",
-                items.len()
+            crate::diag::log_warn(
+                "ocr",
+                format!(
+                    "OCR 批量结果写入索引失败，{} 张退回队列下次重试: {err:#}",
+                    items.len()
+                ),
             );
             for (path, mtime, size, _content) in items {
                 queue.enqueue(path, mtime, size);
@@ -299,7 +314,7 @@ fn flush_batch(
     }
 
     if let Err(err) = queue.save() {
-        eprintln!("OCR 队列进度落盘失败: {err}");
+        crate::diag::log_warn("ocr", format!("OCR 队列进度落盘失败: {err:#}"));
     }
 
     on_progress(queue.pending_len());

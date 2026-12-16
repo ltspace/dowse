@@ -2,22 +2,27 @@
 	import { onMount, tick } from 'svelte';
 	import { animate, stagger } from 'motion';
 	import type { SearchHit } from '../types';
+	import { buildRootLabels } from '../rootDisplay';
 	import ResultRow from './ResultRow.svelte';
 	import { t } from '../i18n';
 
 	let {
 		hits,
 		selectedIndex,
+		roots = [],
 		onhover,
 		onselect,
 		oncontextmenu
 	}: {
 		hits: SearchHit[];
 		selectedIndex: number;
+		roots?: string[];
 		onhover: (i: number) => void;
 		onselect: (i: number) => void;
 		oncontextmenu: (i: number) => void;
 	} = $props();
+
+	let labeledRoots = $derived(buildRootLabels(roots));
 
 	let listEl: HTMLDivElement | undefined = $state();
 	let gliderTop = $state(0);
@@ -91,6 +96,7 @@
 			<ResultRow
 				{hit}
 				selected={i === selectedIndex}
+				{labeledRoots}
 				onhover={() => onhover(i)}
 				onselect={() => onselect(i)}
 				oncontextmenu={() => oncontextmenu(i)}

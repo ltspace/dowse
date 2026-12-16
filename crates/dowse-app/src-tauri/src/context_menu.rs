@@ -107,17 +107,17 @@ pub fn handle_context_menu_event(window: &tauri::Window, event: MenuEvent) {
     match id {
         ITEM_OPEN => {
             if let Err(err) = crate::commands::open_file(app.clone(), path) {
-                eprintln!("右键菜单打开文件失败: {err}");
+                crate::logging::log_warn("menu", &format!("右键菜单打开文件失败: {err}"));
             }
         }
         ITEM_REVEAL => {
             if let Err(err) = crate::commands::reveal_in_folder(path) {
-                eprintln!("右键菜单定位文件夹失败: {err}");
+                crate::logging::log_warn("menu", &format!("右键菜单定位文件夹失败: {err}"));
             }
         }
         ITEM_COPY_PATH => {
             if let Err(err) = app.clipboard().write_text(path) {
-                eprintln!("右键菜单复制路径失败: {err}");
+                crate::logging::log_warn("menu", &format!("右键菜单复制路径失败: {err}"));
             }
         }
         ITEM_COPY_NAME => {
@@ -126,7 +126,7 @@ pub fn handle_context_menu_event(window: &tauri::Window, event: MenuEvent) {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or(path);
             if let Err(err) = app.clipboard().write_text(name) {
-                eprintln!("右键菜单复制文件名失败: {err}");
+                crate::logging::log_warn("menu", &format!("右键菜单复制文件名失败: {err}"));
             }
         }
         _ => unreachable!("已在函数开头按白名单过滤过"),

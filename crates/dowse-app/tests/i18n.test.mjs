@@ -25,6 +25,17 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.mcpPillSecurity, '只读快照 · 敏感凭据隔离 (.env / .ssh / 私钥)');
 		assert.equal(dictionary.t.mcpCopyToml, '复制 TOML');
 		assert.equal(dictionary.t.esQuickDesktop, '桌面');
+		assert.equal(dictionary.t.esIndexSummary('9,902', 27), '已索引 9,902 篇内容 · 27 个文件夹');
+		assert.equal(dictionary.t.esManageFolders, '管理目录');
+		assert.equal(dictionary.t.setFoldersFilterCount(4, 27), '4 / 27');
+		assert.equal(dictionary.t.setEditorLabel, '直达行号编辑器');
+		assert.equal(dictionary.t.setEditorAuto('Antigravity IDE'), '自动检测（Antigravity IDE）');
+		assert.equal(dictionary.t.setEditorAuto(null), '自动检测（未找到）');
+		assert.equal(
+			dictionary.t.esSearchHelp,
+			'可搜文件名、正文与截图文字，空格或逗号分隔多词取交集，text:词 仅搜正文。'
+		);
+		assert.equal(dictionary.t.previewPrevMatchHint, '上一处命中 · Alt+↑');
 		dictionary.initializeLanguage('en');
 		assert.equal(dictionary.t.setTabGeneral, 'General');
 		assert.equal(dictionary.t.setTabRules, 'Index & Rules');
@@ -32,8 +43,15 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.mcpPillSecurity, 'Read-only snapshot · Secret Firewall (.env / .ssh / keys)');
 		assert.equal(dictionary.t.mcpCopyToml, 'Copy TOML');
 		assert.equal(dictionary.t.esQuickDesktop, 'Desktop');
+		assert.equal(dictionary.t.esIndexSummary('9,902', 27), '9,902 indexed items · 27 folders');
+		assert.equal(dictionary.t.esIndexSummary('12', 1), '12 indexed items · 1 folder');
+		assert.equal(dictionary.t.esManageFolders, 'Manage folders');
 		assert.equal(dictionary.t.mcpCopied, 'Copied ✓');
 		assert.equal(dictionary.t.scHide, 'Hide');
+		assert.equal(dictionary.t.setEditorLabel, 'Line-jump editor');
+		assert.equal(dictionary.t.setEditorAuto('VS Code'), 'Auto (VS Code)');
+		assert.equal(dictionary.t.setEditorCustomNamed('Notepad++'), 'Custom (Notepad++)');
+		assert.equal(dictionary.t.previewPrevMatchHint, 'Previous match · Alt+↑');
 		assert.equal(cached, 'en');
 		dictionary.initializeLanguage('zh');
 		assert.equal(dictionary.t.setTabGeneral, '通用');

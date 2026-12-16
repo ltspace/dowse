@@ -11,6 +11,7 @@ import type {
 	IndexStats,
 	IndexStatus,
 	LangOption,
+	LineEditorSettings,
 	McpInfo,
 	MigrateStorageResult,
 	PreviewResult,
@@ -49,6 +50,19 @@ export function preview(path: string, query: string): Promise<PreviewResult | nu
 
 export function detectLineEditor(): Promise<string | null> {
 	return invoke('detect_line_editor');
+}
+
+/// 读取当前行号跳转编辑器配置与本机探测到的编辑器列表。
+export function getLineEditorSettings(): Promise<LineEditorSettings | null> {
+	return invoke('get_line_editor_settings');
+}
+
+/// 保存并生效行号跳转编辑器选择（'auto' / 'system' / 'custom' / 预设 ID）。
+export function setLineEditor(
+	editor: string,
+	customPath: string | null = null
+): Promise<LineEditorSettings> {
+	return invoke('set_line_editor', { editor, customPath });
 }
 
 export function openFileAtLine(path: string, line: number | null): Promise<void> {
@@ -133,21 +147,37 @@ export function getRules(): Promise<IndexRules> {
 /// 规范化逻辑。返回规范化之后的最终值，用来回填表单，让展示的就是落盘的样子。
 export function setRules(
 	excludeDirs: string[],
+	excludeExts: string[],
 	extraTextExts: string[],
 	maxFileMb: number,
-	skipCloudPlaceholders: boolean
+	maxTextFileMb: number | null,
+	skipCloudPlaceholders: boolean,
+	respectGitignore: boolean
 ): Promise<IndexRules> {
 	return invoke('set_rules', {
 		excludeDirs,
+		excludeExts,
 		extraTextExts,
 		maxFileMb,
-		skipCloudPlaceholders
+		maxTextFileMb,
+		skipCloudPlaceholders,
+		respectGitignore
 	});
 }
 
 /// 设置面板打开时拉一次通用区（改键/自启/语言）的全部初值。
 export function getConfig(): Promise<AppSettings> {
 	return invoke('get_config');
+}
+
+/// 读取后端 `config.json` 中原子持久化的最近搜索历史（最新在前）。
+export function getSearchHistory(): Promise<string[]> {
+	return invoke('get_search_history');
+}
+
+/// 将最近搜索历史原子落盘到后端 `config.json`。
+export function setSearchHistory(entries: string[]): Promise<string[]> {
+	return invoke('set_search_history', { entries });
 }
 
 /// 设置面板"改键"：`hotkey` 是 `tauri-plugin-global-shortcut` 认的格式

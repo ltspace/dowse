@@ -50,7 +50,10 @@ fn default_shortcut() -> Shortcut {
 /// 就回退到默认值，不能让整个应用起不来。
 fn parse_shortcut(hotkey: &str) -> Shortcut {
     hotkey.parse().unwrap_or_else(|err| {
-        eprintln!("解析快捷键配置 \"{hotkey}\" 失败，回退到默认值: {err}");
+        logging::log_warn(
+            "startup",
+            &format!("解析快捷键配置 \"{hotkey}\" 失败，回退到默认值: {err}"),
+        );
         default_shortcut()
     })
 }
@@ -126,6 +129,8 @@ pub fn run() {
             commands::search,
             commands::preview,
             commands::detect_line_editor,
+            commands::get_line_editor_settings,
+            commands::set_line_editor,
             commands::open_file_at_line,
             commands::open_file,
             commands::reveal_in_folder,
@@ -140,6 +145,8 @@ pub fn run() {
             commands::get_rules,
             commands::set_rules,
             commands::get_config,
+            commands::get_search_history,
+            commands::set_search_history,
             commands::set_hotkey,
             commands::set_autostart,
             commands::set_lang,
@@ -164,8 +171,8 @@ pub fn run() {
             // 快捷键抢注册失败（常见原因：被输入法或别的常驻工具占用了）
             // 不该让整个应用起不来——托盘的"呼出"菜单项还能用，把错误打到日志就行。
             match app.global_shortcut().register(toggle) {
-                Ok(()) => logging::log_line("startup", &format!("已注册全局呼出快捷键: {toggle}")),
-                Err(err) => logging::log_line(
+                Ok(()) => logging::log_info("startup", &format!("已注册全局呼出快捷键: {toggle}")),
+                Err(err) => logging::log_warn(
                     "startup",
                     &format!("注册 {toggle} 全局快捷键失败，可能被别的程序占用了: {err}"),
                 ),
@@ -200,7 +207,7 @@ pub fn run() {
                 if !mgr.is_enabled().unwrap_or(true)
                     && let Err(err) = mgr.enable()
                 {
-                    eprintln!("默认开启开机自启失败: {err}");
+                    logging::log_warn("startup", &format!("默认开启开机自启失败: {err}"));
                 }
             }
 

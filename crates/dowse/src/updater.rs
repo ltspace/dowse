@@ -17,8 +17,8 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Te
 use crate::events::{PendingChange, PendingOp};
 use crate::indexer::PROGRESS_INTERVAL;
 use crate::indexer::{
-    AddOutcome, add_file_document, add_ocr_document_with_content, commit_index_tail,
-    is_transient_writer_killed, walk_index_files,
+    AddOutcome, add_file_document_with_options, add_ocr_document_with_content, commit_index_tail,
+    is_transient_writer_killed,
 };
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
@@ -119,7 +119,28 @@ impl IndexUpdater {
                 .iter()
                 .map(|root| crate::meta::best_effort_normalize(root))
                 .collect::<Vec<_>>();
-            let rules = crate::rules::active_rules();
+            let root_opts_map = crate::meta::all_root_options(&this.index_dir).unwrap_or_default();
+            let rules = std::sync::Arc::new(crate::rules::load_rules(&this.index_dir));
+            let mut ignore_matchers: Vec<(
+                PathBuf,
+                crate::ignore_rules::IgnoreMatcher,
+                crate::meta::RootOptions,
+            )> = roots
+                .iter()
+                .map(|root| {
+                    let opts = root_opts_map
+                        .iter()
+                        .find(|(k, _)| crate::meta::same_root_path(k, root))
+                        .map(|(_, v)| *v)
+                        .unwrap_or_default();
+                    let matcher = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
+                        root,
+                        opts.effective_respect_gitignore(&rules),
+                        &rules.ignore_patterns,
+                    );
+                    (root.clone(), matcher, opts)
+                })
+                .collect();
             let mut outcome = BatchOutcome::default();
             let mut touched_ocr_queue = false;
             let mut processed = 0usize;
@@ -129,7 +150,7 @@ impl IndexUpdater {
                         Self::tally_upsert(
                             this.upsert_one_from_event(
                                 &change.path,
-                                &roots,
+                                &mut ignore_matchers,
                                 &rules,
                                 &mut touched_ocr_queue,
                             )?,
@@ -138,23 +159,49 @@ impl IndexUpdater {
                     }
                     PendingOp::UpsertTree => {
                         if crate::storage::is_storage_artifact(&change.path, &this.index_dir)
-                            || Self::event_path_is_excluded(&change.path, &roots, &rules, true)
+                            || Self::event_path_is_excluded(
+                                &change.path,
+                                &mut ignore_matchers,
+                                &rules,
+                                true,
+                            )
                             || crate::cloud::should_skip_path(&change.path, &rules)
                         {
                             outcome.removed += this.delete_tree(&change.path)?;
                             outcome.skipped += 1;
                             continue;
                         }
+                        let normalized_dir = crate::meta::best_effort_normalize(&change.path);
+                        let matched_root = ignore_matchers
+                            .iter()
+                            .filter(|(r, _, _)| normalized_dir.starts_with(r))
+                            .max_by_key(|(r, _, _)| r.as_os_str().len());
+                        let scope_root = matched_root
+                            .map(|(r, _, _)| r.as_path())
+                            .unwrap_or(change.path.as_path());
+                        let scope_opts = matched_root.map(|(_, _, opts)| *opts).unwrap_or_default();
+                        let respect_gitignore = scope_opts.effective_respect_gitignore(&rules);
+                        let ocr_enabled = scope_opts.effective_ocr_enabled();
                         // 目录整体新建/移入：真正"这个目录下有哪些文件"的完整 walk
                         // 在这里做（消费侧线程），不在 notify 回调线程里做——大目录
                         // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
                         // `watch.rs::emit_upsert` 的说明。展开后逐个文件走跟普通
                         // `Upsert` 完全一样的先删后加逻辑。
-                        for file in walk_index_files(&change.path)
-                            .filter(|p| !crate::storage::is_storage_artifact(p, &this.index_dir))
+                        for file in crate::indexer::walk_index_files_under_root_with_ignore(
+                            &change.path,
+                            scope_root,
+                            rules.clone(),
+                            respect_gitignore,
+                        )
+                        .filter(|p| !crate::storage::is_storage_artifact(p, &this.index_dir))
                         {
                             Self::tally_upsert(
-                                this.upsert_one(&file, &mut touched_ocr_queue)?,
+                                this.upsert_one_with_ocr(
+                                    &file,
+                                    &rules,
+                                    ocr_enabled,
+                                    &mut touched_ocr_queue,
+                                )?,
                                 &mut outcome,
                             );
                             processed += 1;
@@ -218,14 +265,29 @@ impl IndexUpdater {
     /// 索引、判定的逻辑完全一致。**怎么计数**（超限要不要单列）交给各调用方，
     /// 因为口径不一样：监听/对账的 [`BatchOutcome`] 把超限并进 skip，增量补扫要跟
     /// 全量重建的 [`crate::IndexStats`] 一样把超限单拎一份明细。
-    fn upsert_one(&self, path: &Path, touched_ocr_queue: &mut bool) -> Result<AddOutcome> {
+    fn upsert_one_with_ocr(
+        &self,
+        path: &Path,
+        rules: &crate::IndexRules,
+        ocr_enabled: bool,
+        touched_ocr_queue: &mut bool,
+    ) -> Result<AddOutcome> {
         // 先删后加，天然幂等：同一 path 无论之前有没有、内容变没变，
         // 结果都是"索引里恰好有这一篇的最新版本"。
         self.delete_exact(path);
-        if is_image(path) || is_pdf(path) {
+        if (is_image(path) || is_pdf(path))
+            && (ocr_enabled || OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path))
+        {
             *touched_ocr_queue = true;
         }
-        add_file_document(&self.writer, &self.fields, path, &self.index_dir)
+        add_file_document_with_options(
+            &self.writer,
+            &self.fields,
+            path,
+            &self.index_dir,
+            rules,
+            ocr_enabled,
+        )
     }
 
     /// notify/对账产生的单文件事件不像目录 walk 那样天然经过排除规则，写入前补齐
@@ -233,33 +295,59 @@ impl IndexUpdater {
     fn upsert_one_from_event(
         &self,
         path: &Path,
-        roots: &[PathBuf],
+        ignore_matchers: &mut [(
+            PathBuf,
+            crate::ignore_rules::IgnoreMatcher,
+            crate::meta::RootOptions,
+        )],
         rules: &crate::IndexRules,
         touched_ocr_queue: &mut bool,
     ) -> Result<AddOutcome> {
         if crate::storage::is_storage_artifact(path, &self.index_dir)
-            || Self::event_path_is_excluded(path, roots, rules, false)
+            || Self::event_path_is_excluded(path, ignore_matchers, rules, false)
             || crate::cloud::should_skip_path(path, rules)
+            || rules.is_path_ext_excluded(path)
         {
             self.delete_exact(path);
+            if (is_image(path) || is_pdf(path))
+                && OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path)
+            {
+                *touched_ocr_queue = true;
+            }
             return Ok(AddOutcome::Skipped);
         }
-        self.upsert_one(path, touched_ocr_queue)
+        let normalized = crate::meta::best_effort_normalize(path);
+        let ocr_enabled = ignore_matchers
+            .iter()
+            .filter(|(root, _, _)| normalized.starts_with(root))
+            .max_by_key(|(root, _, _)| root.as_os_str().len())
+            .map(|(_, _, opts)| opts.effective_ocr_enabled())
+            .unwrap_or(true);
+        self.upsert_one_with_ocr(path, rules, ocr_enabled, touched_ocr_queue)
     }
 
     fn event_path_is_excluded(
         path: &Path,
-        roots: &[PathBuf],
+        ignore_matchers: &mut [(
+            PathBuf,
+            crate::ignore_rules::IgnoreMatcher,
+            crate::meta::RootOptions,
+        )],
         rules: &crate::IndexRules,
         path_is_dir: bool,
     ) -> bool {
         let normalized_path = crate::meta::best_effort_normalize(path);
-        roots.iter().any(|root| {
-            if path_is_dir {
+        ignore_matchers.iter_mut().any(|(root, matcher, _)| {
+            let root = root.as_path();
+            if !normalized_path.starts_with(root) {
+                return false;
+            }
+            let dir_excluded = if path_is_dir {
                 rules.dir_under_excluded_dir(&normalized_path, root)
             } else {
                 rules.path_under_excluded_dir(&normalized_path, root)
-            }
+            };
+            dir_excluded || matcher.is_ignored(&normalized_path, path_is_dir)
         })
     }
 
@@ -288,12 +376,14 @@ impl IndexUpdater {
     ///
     /// 撞上杀软扫描瞬时冲突时整批重做（同 [`apply_with_progress`](Self::apply_with_progress)），
     /// `upsert_one` 全是先删后加，重做无害；进度计数在重做时从头重新累计。
-    pub(crate) fn upsert_files_with_progress(
+    pub(crate) fn upsert_files_with_options_and_progress(
         &mut self,
         files: &[PathBuf],
+        ocr_enabled: bool,
         mut on_progress: impl FnMut(IndexProgress),
     ) -> Result<(usize, usize, usize)> {
         self.commit_with_retry(|this| {
+            let rules = crate::rules::load_rules(&this.index_dir);
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut skipped_oversize = 0usize;
@@ -306,7 +396,7 @@ impl IndexUpdater {
                 path: files.first().cloned().unwrap_or_default(),
             });
             for (i, path) in files.iter().enumerate() {
-                match this.upsert_one(path, &mut touched_ocr_queue)? {
+                match this.upsert_one_with_ocr(path, &rules, ocr_enabled, &mut touched_ocr_queue)? {
                     AddOutcome::Indexed => indexed += 1,
                     // 超限跳过既计入总跳过数，也单独累加一份明细——跟
                     // `rebuild_index_attempt` 的收录循环同一口径。
@@ -394,9 +484,12 @@ impl IndexUpdater {
             match op(self) {
                 Ok(value) => return Ok(value),
                 Err(err) if attempt < WRITER_RETRIES && is_transient_writer_killed(&err) => {
-                    eprintln!(
-                        "索引写入端撞上瞬时的杀软扫描冲突（第 {attempt}/{WRITER_RETRIES} 次，\
-                         等待 {delay:?} 后重开写入端重试）: {err}"
+                    crate::diag::log_warn(
+                        "updater",
+                        format!(
+                            "索引写入端撞上瞬时的杀软扫描冲突（第 {attempt}/{WRITER_RETRIES} 次，\
+                             等待 {delay:?} 后重开写入端重试）: {err:#}"
+                        ),
                     );
                     std::thread::sleep(delay);
                     // 重开失败就直接把这次 `commit_with_retry` 判失败，不再把它
@@ -642,6 +735,56 @@ mod tests {
 
         let searcher = crate::Searcher::open(index_dir.path())?;
         assert_eq!(searcher.search("cloud_live_sync_token", 10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn live_apply_skips_ignored_and_excluded_ext_and_purges_stale_entries() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-upd-ig-").tempdir()?;
+        let kept = root.path().join("kept.md");
+        let csv_file = root.path().join("dump.csv");
+        let ignored_file = root.path().join("temp.txt");
+        std::fs::write(&kept, "updater_kept_marker")?;
+        std::fs::write(&csv_file, "updater_csv_marker")?;
+        std::fs::write(&ignored_file, "updater_ignored_marker")?;
+
+        rebuild_index(index_dir.path(), root.path())?;
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.search("updater_csv_marker", 10)?.len(), 1);
+            assert_eq!(searcher.search("updater_ignored_marker", 10)?.len(), 1);
+        }
+
+        // 收紧规则并添加 .dowseignore，随后收到变更事件时应跳过并清掉旧索引条目。
+        crate::rules::save_rules(
+            index_dir.path(),
+            &crate::rules::IndexRules {
+                exclude_exts: vec!["csv".into()],
+                ..crate::rules::IndexRules::default()
+            },
+        )?;
+        std::fs::write(root.path().join(".dowseignore"), "temp.txt\n")?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let outcome = updater.apply(&[
+            PendingChange {
+                path: csv_file,
+                op: PendingOp::Upsert,
+            },
+            PendingChange {
+                path: ignored_file,
+                op: PendingOp::Upsert,
+            },
+        ])?;
+        assert_eq!(outcome.upserted, 0);
+        assert_eq!(outcome.skipped, 2);
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("updater_kept_marker", 10)?.len(), 1);
+        assert!(searcher.search("updater_csv_marker", 10)?.is_empty());
+        assert!(searcher.search("updater_ignored_marker", 10)?.is_empty());
         Ok(())
     }
 }

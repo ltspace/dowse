@@ -31,6 +31,10 @@ const DEFAULT_EXCLUDE_DIRS: &[&str] = &["node_modules", "target", ".git", ".venv
 /// 等于抽出前 `extract.rs` 里硬编码的 `MAX_FILE_BYTES`（20MB）。
 const DEFAULT_MAX_FILE_MB: u64 = 20;
 
+/// 超过纯文本上限的文本/代码/数据文件（如十几 MB 的 CSV/JSON/Log）默认只截取开头
+/// 多少 KB 纳入索引（保证文件名与表头/字段名可搜，同时避免正文索引膨胀）。`0` 表示关闭。
+const DEFAULT_HEAD_ONLY_TEXT_KB: u64 = 32;
+
 /// 可配置的索引规则。三个字段分别对应抽出前散落在两个模块里的三处硬编码，
 /// 默认值逐字节等于原行为（见 [`IndexRules::default`]）。
 ///
@@ -42,6 +46,14 @@ pub struct IndexRules {
     /// 被跳过（内建结构规则，不受这个列表增删影响，见 [`IndexRules::is_dir_excluded`]）。
     #[serde(default = "default_exclude_dirs")]
     pub exclude_dirs: Vec<String>,
+    /// 明确排除的文件扩展名列表（不含点、小写），优先级高于内建白名单、Office/PDF/
+    /// Jupyter、图片 OCR 与 `extra_text_exts`——例如排除 `csv`, `tsv`, `log`。
+    #[serde(default)]
+    pub exclude_exts: Vec<String>,
+    /// 全局路径/文件名忽略模式（兼容 `.gitignore` 语法，如 `*.min.js`、`Cargo.lock`、`dist/`）。
+    /// 先于各目录的 `.gitignore` 与 `.dowseignore` 作为基础层生效，可被局部 `.dowseignore` 的 `!` 取反放行。
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
     /// 在内建文本扩展名白名单之外**追加**认定为纯文本的扩展名（不含点、小写）。
     /// 只追加、不覆盖内建白名单，命中的文件按纯文本读（自动探测编码）。
     #[serde(default)]
@@ -49,11 +61,24 @@ pub struct IndexRules {
     /// 单文件体积上限（MB）。超过上限的文件不抽取、跳过。
     #[serde(default = "default_max_file_mb")]
     pub max_file_mb: u64,
+    /// 纯文本/代码/数据类文件的独立体积上限（MB，含内建 `TEXT_EXTS`、无扩展名文本与
+    /// `extra_text_exts`）。设为 `None`（或 `0`）表示跟随 `max_file_mb`；设置较小值
+    /// （如 `2` MB）可挡住代码仓里巨大的临时 CSV/JSON/HTML/日志，同时不影响大 PDF。
+    #[serde(default)]
+    pub max_text_file_mb: Option<u64>,
+    /// 超出 `max_text_file_mb`（或 `max_file_mb`）的纯文本/代码/数据文件（如巨型 CSV/JSON/日志），
+    /// 改为只读取开头多少 KB 写入索引（保留文件名与表头/前几十行样本）；设为 `0` 则直接跳过。
+    #[serde(default = "default_head_only_text_kb")]
+    pub head_only_text_kb: u64,
     /// 是否跳过尚未下载到本地的云盘占位文件/目录（OneDrive、iCloud、群晖 NAS Drive 等
     /// 带 `OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS` 属性的占位项）。
     /// 默认开启，避免建索引或后台监听时触发云盘自动批量下载（Issue #81）。
     #[serde(default = "default_skip_cloud_placeholders")]
     pub skip_cloud_placeholders: bool,
+    /// 是否尊重目录树中的 `.gitignore`（含所在 Git 仓根的 `.gitignore`）规则。
+    /// `.dowseignore` 始终生效（无论此开关开启与否），且在同目录内优先级高于 `.gitignore`。
+    #[serde(default = "default_respect_gitignore")]
+    pub respect_gitignore: bool,
 }
 
 fn default_exclude_dirs() -> Vec<String> {
@@ -64,30 +89,57 @@ fn default_max_file_mb() -> u64 {
     DEFAULT_MAX_FILE_MB
 }
 
+fn default_head_only_text_kb() -> u64 {
+    DEFAULT_HEAD_ONLY_TEXT_KB
+}
+
 fn default_skip_cloud_placeholders() -> bool {
     true
 }
 
+fn default_respect_gitignore() -> bool {
+    true
+}
+
 impl Default for IndexRules {
-    /// 默认规则：排除 node_modules/target/.git/.venv/__pycache__、不追加扩展名、
-    /// 单文件上限 20MB、跳过未下载的云端占位文件。
+    /// 默认规则：排除 node_modules/target/.git/.venv/__pycache__、不排除/追加扩展名、
+    /// 单文件上限 20MB（纯文本跟随该上限，超限纯文本只索前 32 KB）、跳过未下载的云端占位文件、
+    /// 尊重 .gitignore/.dowseignore。
     fn default() -> Self {
         Self {
             exclude_dirs: default_exclude_dirs(),
+            exclude_exts: Vec::new(),
+            ignore_patterns: Vec::new(),
             extra_text_exts: Vec::new(),
             max_file_mb: DEFAULT_MAX_FILE_MB,
+            max_text_file_mb: None,
+            head_only_text_kb: DEFAULT_HEAD_ONLY_TEXT_KB,
             skip_cloud_placeholders: default_skip_cloud_placeholders(),
+            respect_gitignore: default_respect_gitignore(),
         }
     }
 }
 
 impl IndexRules {
     /// 把用户/文件里可能不规整的写法拉直：目录名去空白、去空项、去重（保序）；
-    /// 追加扩展名去空白、剥掉可能带的前导点、统一小写、去空项、去重（保序）。
+    /// 排除/追加扩展名去空白、剥掉可能带的前导点、统一小写、去空项、去重（保序）；
+    /// `max_text_file_mb` 为 `Some(0)` 时归一为 `None`（代表跟随 `max_file_mb`）。
     /// 加载和保存两头都过一遍，索引期比对时不用再关心大小写/带不带点这些差异。
     pub fn normalize(&mut self) {
         self.exclude_dirs = dedup_preserving_order(
             self.exclude_dirs
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        );
+        self.exclude_exts = dedup_preserving_order(
+            self.exclude_exts
+                .iter()
+                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+        );
+        self.ignore_patterns = dedup_preserving_order(
+            self.ignore_patterns
                 .iter()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
@@ -98,6 +150,9 @@ impl IndexRules {
                 .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
                 .filter(|s| !s.is_empty()),
         );
+        if self.max_text_file_mb == Some(0) {
+            self.max_text_file_mb = None;
+        }
     }
 
     /// 单文件体积上限换算成字节。`max_file_mb` 超大时用饱和乘法兜底，不 panic
@@ -106,11 +161,40 @@ impl IndexRules {
         self.max_file_mb.saturating_mul(1024 * 1024)
     }
 
+    /// 纯文本/代码/数据文件的有效体积上限（字节）：若配了 `max_text_file_mb`，
+    /// 取它与 `max_file_mb` 的较小值（防止配得比总上限还大）；未配置则跟随 `max_file_mb`。
+    pub(crate) fn effective_max_text_file_bytes(&self) -> u64 {
+        let mb = self
+            .max_text_file_mb
+            .unwrap_or(self.max_file_mb)
+            .min(self.max_file_mb);
+        mb.saturating_mul(1024 * 1024)
+    }
+
+    /// 超限纯文本文件只索引头部的字节预算（`0` 表示关闭头部截取、超限直接跳过）。
+    pub(crate) fn head_only_text_bytes(&self) -> u64 {
+        self.head_only_text_kb.saturating_mul(1024)
+    }
+
     /// 这个目录名是否该整棵跳过：命中排除列表，或者以 `.` 开头（隐藏目录）。
     /// 后者是内建结构规则，等于抽出前 `walk_index_files` 里 `name.starts_with('.')`
     /// 那一条，跟可配置的排除列表叠加生效。
     pub(crate) fn is_dir_excluded(&self, name: &str) -> bool {
         name.starts_with('.') || self.exclude_dirs.iter().any(|d| d == name)
+    }
+
+    /// 这个扩展名是否在排除列表里（调用方保证传进来的是小写、不含点）。
+    pub(crate) fn is_ext_excluded(&self, ext: &str) -> bool {
+        self.exclude_exts.iter().any(|e| e == ext)
+    }
+
+    /// 给定路径的扩展名是否在排除列表里（大小写不敏感；无扩展名返回 `false`）。
+    pub(crate) fn is_path_ext_excluded(&self, path: &Path) -> bool {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        let ext = ext.to_ascii_lowercase();
+        self.is_ext_excluded(&ext)
     }
 
     /// 这个扩展名是否在追加白名单里（调用方保证传进来的是小写、不含点）。
@@ -208,9 +292,12 @@ pub fn load_rules(index_dir: &Path) -> IndexRules {
             rules
         }
         Err(err) => {
-            eprintln!(
-                "规则文件 {} 解析失败，本次回落到默认规则: {err}",
-                path.display()
+            crate::diag::log_warn(
+                "rules",
+                format!(
+                    "规则文件 {} 解析失败，本次回落到默认规则: {err}",
+                    crate::display_path(&path.to_string_lossy())
+                ),
             );
             IndexRules::default()
         }
@@ -303,11 +390,18 @@ mod tests {
             rules.exclude_dirs,
             vec!["node_modules", "target", ".git", ".venv", "__pycache__"]
         );
+        assert!(rules.exclude_exts.is_empty());
+        assert!(rules.ignore_patterns.is_empty());
         assert!(rules.extra_text_exts.is_empty());
         assert_eq!(rules.max_file_mb, 20);
+        assert_eq!(rules.max_text_file_mb, None);
+        assert_eq!(rules.head_only_text_kb, 32);
         assert!(rules.skip_cloud_placeholders);
+        assert!(rules.respect_gitignore);
         // 逐字节等于抽出前 extract.rs 的 MAX_FILE_BYTES。
         assert_eq!(rules.max_file_bytes(), 20 * 1024 * 1024);
+        assert_eq!(rules.effective_max_text_file_bytes(), 20 * 1024 * 1024);
+        assert_eq!(rules.head_only_text_bytes(), 32 * 1024);
     }
 
     #[test]
@@ -323,9 +417,14 @@ mod tests {
         let index_dir = dir.path().join("index");
         let rules = IndexRules {
             exclude_dirs: vec!["node_modules".into(), "dist".into()],
+            exclude_exts: vec!["csv".into(), "log".into()],
+            ignore_patterns: vec!["*.min.js".into(), "Cargo.lock".into()],
             extra_text_exts: vec!["rst".into(), "adoc".into()],
             max_file_mb: 64,
+            max_text_file_mb: Some(2),
+            head_only_text_kb: 16,
             skip_cloud_placeholders: false,
+            respect_gitignore: false,
         };
         save_rules(&index_dir, &rules).unwrap();
         assert_eq!(load_rules(&index_dir), rules);
@@ -343,10 +442,18 @@ mod tests {
         let rules = load_rules(&index_dir);
         assert_eq!(rules.max_file_mb, 7);
         assert_eq!(rules.exclude_dirs, default_exclude_dirs());
+        assert!(rules.exclude_exts.is_empty());
+        assert!(rules.ignore_patterns.is_empty());
         assert!(rules.extra_text_exts.is_empty());
+        assert_eq!(rules.max_text_file_mb, None);
+        assert_eq!(rules.head_only_text_kb, 32);
         assert!(
             rules.skip_cloud_placeholders,
             "旧版 rules.json 缺省 skip_cloud_placeholders 时应默认开启保护"
+        );
+        assert!(
+            rules.respect_gitignore,
+            "旧版 rules.json 缺省 respect_gitignore 时应默认尊重 .gitignore"
         );
     }
 
@@ -369,22 +476,69 @@ mod tests {
                 "dist".into(),
                 "".into(),
             ],
+            exclude_exts: vec![" .CSV ".into(), "log".into(), "LOG".into(), "".into()],
+            ignore_patterns: vec![
+                " *.min.js ".into(),
+                "Cargo.lock".into(),
+                "Cargo.lock".into(),
+                "".into(),
+            ],
             extra_text_exts: vec![".RST".into(), "adoc".into(), "ADOC".into(), " ".into()],
             max_file_mb: 10,
+            max_text_file_mb: Some(0),
+            head_only_text_kb: 32,
             skip_cloud_placeholders: true,
+            respect_gitignore: true,
         };
         rules.normalize();
         assert_eq!(rules.exclude_dirs, vec!["node_modules", "dist"]);
+        assert_eq!(rules.exclude_exts, vec!["csv", "log"]);
+        assert_eq!(rules.ignore_patterns, vec!["*.min.js", "Cargo.lock"]);
         assert_eq!(rules.extra_text_exts, vec!["rst", "adoc"]);
+        assert_eq!(rules.max_text_file_mb, None);
+    }
+
+    #[test]
+    fn effective_max_text_file_bytes_respects_cap_and_clamping() {
+        let inherited = IndexRules {
+            max_file_mb: 20,
+            max_text_file_mb: None,
+            ..IndexRules::default()
+        };
+        assert_eq!(inherited.effective_max_text_file_bytes(), 20 * 1024 * 1024);
+
+        let tighter = IndexRules {
+            max_file_mb: 20,
+            max_text_file_mb: Some(2),
+            ..IndexRules::default()
+        };
+        assert_eq!(tighter.effective_max_text_file_bytes(), 2 * 1024 * 1024);
+
+        let clamped = IndexRules {
+            max_file_mb: 5,
+            max_text_file_mb: Some(50),
+            ..IndexRules::default()
+        };
+        assert_eq!(clamped.effective_max_text_file_bytes(), 5 * 1024 * 1024);
+    }
+
+    #[test]
+    fn is_path_ext_excluded_matches_case_insensitively() {
+        let rules = IndexRules {
+            exclude_exts: vec!["csv".into(), "log".into()],
+            ..IndexRules::default()
+        };
+        assert!(rules.is_path_ext_excluded(Path::new("/proj/DATA.CSV")));
+        assert!(rules.is_path_ext_excluded(Path::new("/proj/run.log")));
+        assert!(!rules.is_path_ext_excluded(Path::new("/proj/README.md")));
+        assert!(!rules.is_path_ext_excluded(Path::new("/proj/Makefile")));
     }
 
     #[test]
     fn is_dir_excluded_covers_list_and_dot_prefix() {
         let rules = IndexRules {
             exclude_dirs: vec!["build".into()],
-            extra_text_exts: vec![],
-            max_file_mb: 20,
-            skip_cloud_placeholders: true,
+            ..IndexRules::default()
         };
         assert!(rules.is_dir_excluded("build"));
         assert!(rules.is_dir_excluded(".git"), "点开头的隐藏目录始终排除");
@@ -397,9 +551,7 @@ mod tests {
     fn path_under_excluded_dir_checks_intermediate_dirs_only() {
         let rules = IndexRules {
             exclude_dirs: vec!["node_modules".into()],
-            extra_text_exts: vec![],
-            max_file_mb: 20,
-            skip_cloud_placeholders: true,
+            ..IndexRules::default()
         };
         let root = Path::new("/proj");
         assert!(rules.path_under_excluded_dir(Path::new("/proj/node_modules/x/a.js"), root));

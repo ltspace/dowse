@@ -75,11 +75,14 @@
 
 mod cloud;
 mod cursor;
+pub mod diag;
 mod events;
 mod ext_groups;
 mod extract;
 mod frn_table;
+mod ignore_rules;
 mod indexer;
+mod inspect;
 mod meta;
 #[cfg(windows)]
 mod mft;
@@ -88,6 +91,7 @@ mod ocr;
 mod ocr_queue;
 mod ocr_worker;
 mod pinyin;
+mod presets;
 mod query;
 mod reconcile;
 mod roots;
@@ -109,11 +113,15 @@ pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};
 pub use indexer::{
-    IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_progress,
-    remove_dir_all_retrying,
+    IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_options_and_progress,
+    rebuild_index_with_progress, remove_dir_all_retrying,
+};
+pub use inspect::{
+    DirBucketStat, ExtBreakdownStat, FileSizeStat, InspectOptions, InspectReport, inspect_dir,
 };
 pub use meta::{
-    IndexMetaState, cleanup_stale_generations, inspect_index_meta, registered_roots, same_root_path,
+    IndexMetaState, RootOptions, all_root_options, cleanup_stale_generations, inspect_index_meta,
+    registered_roots, root_options_for, same_root_path, set_root_options,
 };
 pub use multi_search::{
     MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, MultiSearchResult, QueryHitStat, RRF_K,
@@ -122,15 +130,20 @@ pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
 pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};
 pub use pinyin::pinyin_match_char_ranges;
+pub use presets::{
+    RulePreset, builtin_presets, export_preset_to_file, find_builtin_preset, load_preset_from_file,
+    merge_rules,
+};
 pub use reconcile::{ReconcileStats, reconcile, reconcile_orphans};
 pub use roots::{
     AddRootStats, RemoveRootStats, add_root, add_root_with_progress, index_root_incremental,
-    index_root_incremental_with_progress, rebuild_root, rebuild_root_with_progress, remove_root,
+    index_root_incremental_with_options_and_progress, index_root_incremental_with_progress,
+    rebuild_root, rebuild_root_with_progress, remove_root,
 };
 pub use rules::{IndexRules, load_rules, reload_active_rules, save_rules};
 pub use searcher::{
-    IndexedContentChunk, PreviewDetail, PreviewHit, PreviewWindow, SearchHit, SearchPage, Searcher,
-    SortMode, normalize_ranges,
+    IndexedContentChunk, PreviewDetail, PreviewHit, PreviewWindow, SearchFilters, SearchHit,
+    SearchPage, Searcher, SortMode, normalize_ranges,
 };
 pub use secret_guard::is_sensitive_path;
 pub use status::{IndexStatus, index_status};

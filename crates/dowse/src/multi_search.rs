@@ -12,7 +12,7 @@ use std::ops::Range;
 use anyhow::{Result, bail};
 
 use crate::Searcher;
-use crate::searcher::SortMode;
+use crate::searcher::{SearchFilters, SortMode};
 
 /// 标准倒数排名融合（Reciprocal Rank Fusion）平滑常数 `k = 60.0`（Cormack et al., SIGIR 2009）。
 pub const RRF_K: f32 = 60.0;
@@ -46,6 +46,10 @@ pub struct MultiSearchHit {
     pub snippet: String,
     /// `snippet` 内命中词的 UTF-8 字节高亮区间（有序且互不重叠）。
     pub highlighted: Vec<Range<usize>>,
+    /// 来自代表那一路命中文档的 1-based 首处命中行号（文本/代码文件）。
+    pub first_line: Option<usize>,
+    /// 来自代表那一路命中文档的 1-based 首处命中页码（分页 PDF）。
+    pub first_page: Option<usize>,
 }
 
 /// 多路同义词 RRF 融合检索结果。
@@ -68,6 +72,8 @@ struct CandidateAcc {
     matched_queries: Vec<String>,
     snippet: String,
     highlighted: Vec<Range<usize>>,
+    first_line: Option<usize>,
+    first_page: Option<usize>,
 }
 
 impl Searcher {
@@ -87,6 +93,25 @@ impl Searcher {
         limit: usize,
         ext_group: Option<&[&str]>,
         path_prefix: Option<&str>,
+    ) -> Result<MultiSearchResult> {
+        self.multi_search_rrf_with_filters(
+            queries,
+            limit,
+            SearchFilters {
+                ext_group,
+                path_prefix,
+                ..SearchFilters::default()
+            },
+        )
+    }
+
+    /// 带完整正/反过滤条件（`ext_group` / `exclude_exts` / `path_prefix` / `exclude_paths`）
+    /// 的多路同义词 RRF 融合检索入口。
+    pub fn multi_search_rrf_with_filters(
+        &self,
+        queries: &[String],
+        limit: usize,
+        filters: SearchFilters<'_>,
     ) -> Result<MultiSearchResult> {
         if queries.len() > MAX_MULTI_SEARCH_QUERIES {
             bail!(
@@ -117,13 +142,12 @@ impl Searcher {
         let mut fused: HashMap<String, CandidateAcc> = HashMap::new();
 
         for q in &deduped {
-            let page = self.search_paged_with_prefix(
+            let page = self.search_paged_with_filters(
                 q,
                 per_query_depth,
                 0,
-                ext_group,
                 SortMode::Relevance,
-                path_prefix,
+                filters,
             )?;
             per_query_totals.push(QueryHitStat {
                 query: q.clone(),
@@ -151,6 +175,16 @@ impl Searcher {
                             acc.ext = hit.ext;
                             acc.snippet = hit.snippet;
                             acc.highlighted = hit.highlighted;
+                            if hit.first_line.is_some() || hit.first_page.is_some() {
+                                acc.first_line = hit.first_line;
+                                acc.first_page = hit.first_page;
+                            }
+                        } else if acc.first_line.is_none()
+                            && acc.first_page.is_none()
+                            && (hit.first_line.is_some() || hit.first_page.is_some())
+                        {
+                            acc.first_line = hit.first_line;
+                            acc.first_page = hit.first_page;
                         }
                     }
                     None => {
@@ -166,6 +200,8 @@ impl Searcher {
                                 matched_queries: vec![q.clone()],
                                 snippet: hit.snippet,
                                 highlighted: hit.highlighted,
+                                first_line: hit.first_line,
+                                first_page: hit.first_page,
                             },
                         );
                     }
@@ -184,6 +220,8 @@ impl Searcher {
                 matched_queries: acc.matched_queries,
                 snippet: acc.snippet,
                 highlighted: acc.highlighted,
+                first_line: acc.first_line,
+                first_page: acc.first_page,
             })
             .collect();
 
@@ -330,6 +368,33 @@ mod tests {
         assert_eq!(scoped.hits.len(), 1);
         assert!(scoped.hits[0].path.ends_with("guide.md"));
         assert_eq!(scoped.hits[0].ext, "md");
+
+        // exclude_exts + exclude_paths + first_line 验证
+        std::fs::write(finance.join("noisy.csv"), "col\n报销 reimbursement\n")?;
+        std::fs::write(
+            finance.join("policy_lines.md"),
+            "第一行标题\n第二行概述\n第三行 差旅报销 reimbursement 条款",
+        )?;
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+        let fin_archive_str = finance_old.to_string_lossy();
+        let filtered = searcher.multi_search_rrf_with_filters(
+            &["报销".to_string(), "reimbursement".to_string()],
+            10,
+            SearchFilters {
+                exclude_exts: Some(&["csv", "txt"]),
+                exclude_paths: Some(&[fin_archive_str.as_ref()]),
+                ..SearchFilters::default()
+            },
+        )?;
+        assert_eq!(filtered.hits.len(), 2);
+        assert!(filtered.hits.iter().all(|h| h.ext == "md"));
+        let line_hit = filtered
+            .hits
+            .iter()
+            .find(|h| h.path.ends_with("policy_lines.md"))
+            .expect("应命中 policy_lines.md");
+        assert_eq!(line_hit.first_line, Some(3));
         Ok(())
     }
 }

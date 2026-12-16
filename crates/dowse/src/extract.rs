@@ -184,19 +184,14 @@ fn is_extensionless_text_file(path: &Path) -> bool {
     EXTENSIONLESS_TEXT_FILES.contains(&lower.as_str())
 }
 
-/// 这个文件是否属于能抽取文本的类型（只看文件名/扩展名，不读文件，很便宜）。
-/// 启动对账用它过滤：非文本类型的文件从来不会进索引，没必要参与三态比对——
-/// 否则每次对账都把它们当"新增"白跑一趟、还把对账统计数字撑虚。
-///
-/// 读进程级当前生效规则：追加扩展名（`extra_text_exts`）里的类型也算可抽取。
-pub(crate) fn is_extractable(path: &Path) -> bool {
-    is_extractable_with(path, &crate::rules::active_rules())
-}
-
-/// [`is_extractable`] 的纯函数版：判定逻辑接收显式规则，不碰进程级全局，便于
-/// 单测。零参的 `is_extractable` 只是用当前生效规则调它。
+/// [`is_extractable_with`]：判定文件是否属于能抽取文本的类型（只看文件名/扩展名，
+/// 不读文件，很便宜）。启动对账用它过滤：非文本类型的文件从来不会进索引，
+/// 没必要参与三态比对——否则每次对账都把它们当"新增"白跑一趟、还把对账统计数字撑虚。
 pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
     if crate::secret_guard::is_sensitive_path(path) {
+        return false;
+    }
+    if rules.is_path_ext_excluded(path) {
         return false;
     }
     if crate::secret_guard::is_safe_dotenv_template(path) {
@@ -211,6 +206,41 @@ pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
         || TEXT_EXTS.contains(&ext.as_str())
         || OFFICE_EXTS.contains(&ext.as_str())
         || rules.is_extra_text_ext(&ext)
+}
+
+/// 判断路径是否按纯文本（内建 `TEXT_EXTS`、无扩展名开发文件、安全 `.env.*` 模板或
+/// `extra_text_exts`）抽取，用以决定是受限于 `max_text_file_mb` 还是 `max_file_mb`。
+pub(crate) fn is_plain_text_path_with(path: &Path, rules: &IndexRules) -> bool {
+    if crate::secret_guard::is_safe_dotenv_template(path) {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return is_extensionless_text_file(path);
+    };
+    let ext = ext.to_ascii_lowercase();
+    TEXT_EXTS.contains(&ext.as_str()) || rules.is_extra_text_ext(&ext)
+}
+
+/// 返回该路径在当前规则下适用的单文件体积上限（字节）：
+/// 纯文本/代码/数据类走 `effective_max_text_file_bytes()`，PDF/Office/Notebook 等走 `max_file_bytes()`。
+pub(crate) fn max_bytes_for_path(path: &Path, rules: &IndexRules) -> u64 {
+    if is_plain_text_path_with(path, rules) {
+        rules.effective_max_text_file_bytes()
+    } else {
+        rules.max_file_bytes()
+    }
+}
+
+/// 判定给定路径是否属于"超过纯文本上限但应改为只索引头部（前 `head_only_text_kb` KB）"的候选文件。
+///
+/// 仅针对非敏感、未被 `exclude_exts` 拦截、且按纯文本解析的文件（排除 PDF/Office/Notebook 等
+/// 必须整包/整文档解析的格式）。
+pub(crate) fn is_head_only_text_candidate(path: &Path, size: u64, rules: &IndexRules) -> bool {
+    rules.head_only_text_kb > 0
+        && !crate::secret_guard::is_sensitive_path(path)
+        && !rules.is_path_ext_excluded(path)
+        && is_plain_text_path_with(path, rules)
+        && size > max_bytes_for_path(path, rules)
 }
 
 /// 从文件里抽出可索引的纯文本。
@@ -232,6 +262,9 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     if crate::cloud::should_skip_path(path, rules) {
         return None;
     }
+    if rules.is_path_ext_excluded(path) {
+        return None;
+    }
     let safe_dotenv_template = crate::secret_guard::is_safe_dotenv_template(path);
     let ext = path
         .extension()
@@ -242,8 +275,12 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     }
 
     let meta = fs::metadata(path).ok()?;
-    let max_bytes = rules.max_file_bytes();
+    let max_bytes = max_bytes_for_path(path, rules);
     if meta.len() > max_bytes {
+        if is_head_only_text_candidate(path, meta.len(), rules) {
+            let head_limit = rules.head_only_text_bytes();
+            return run_caught_extract(|| read_text_head_smart(path, head_limit));
+        }
         return None;
     }
 
@@ -541,18 +578,51 @@ fn extract_tagged_text(xml: &[u8], text_tag: &[u8], para_tag: Option<&[u8]>) -> 
 /// 所以先用 chardetng 猜编码，再用 encoding_rs 解码成 UTF-8。
 fn read_text_smart(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
+    decode_text_smart(&bytes)
+}
+
+/// 仅读取文件开头的至多 `max_head_bytes` 字节并智能探测编码（绝不整文件读入内存），
+/// 用于超大 CSV/JSON/日志等纯文本文件的"仅索引文件名 + 头部样本"模式。
+fn read_text_head_smart(path: &Path, max_head_bytes: u64) -> Option<String> {
+    if max_head_bytes == 0 {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(max_head_bytes.min(64 * 1024) as usize);
+    file.take(max_head_bytes).read_to_end(&mut bytes).ok()?;
+
+    // 如果末尾正好把多字节 UTF-8/GBK 字符从中间腰斩，decode_text_smart 末尾最多产生
+    // 1 个替换符或截断在行尾；若后半段存在换行符，优先裁到最后一个完整行边界，
+    // 保证 CSV/日志不会出现半截残行，同时保留单行压缩 JSON 的完整前缀。
+    let has_utf16_bom = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if !has_utf16_bom && bytes.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut text = decode_text_smart(&bytes)?;
+    if let Some(pos) = text.rfind('\n')
+        && pos >= text.len() / 2
+    {
+        text.truncate(pos);
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(text)
+}
+
+fn decode_text_smart(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
 
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
-    detector.feed(&bytes, true);
+    detector.feed(bytes, true);
     let encoding = detector.guess(None, chardetng::Utf8Detection::Allow);
 
-    let (text, _, had_errors) = encoding.decode(&bytes);
+    let (text, _, had_errors) = encoding.decode(bytes);
     if had_errors && encoding != encoding_rs::UTF_8 {
         // 猜错编码时宁可退回 UTF-8 有损解码，也不索引一堆乱码词条
-        return Some(String::from_utf8_lossy(&bytes).into_owned());
+        return Some(String::from_utf8_lossy(bytes).into_owned());
     }
     Some(text.into_owned())
 }
@@ -763,6 +833,110 @@ mod tests {
         );
         let text = extract_text_with(&path, &with_custom).expect("追加 customext 后应能抽出文本");
         assert!(text.contains("extra-ext-marker"));
+    }
+
+    #[test]
+    fn exclude_exts_blocks_builtin_and_extra_text_exts() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("dump.CSV");
+        let log_path = dir.path().join("app.log");
+        let custom_path = dir.path().join("note.custom");
+        let md_path = dir.path().join("keep.md");
+        fs::write(&csv_path, "col1,col2\n1,2\n").unwrap();
+        fs::write(&log_path, "INFO started\n").unwrap();
+        fs::write(&custom_path, "custom content\n").unwrap();
+        fs::write(&md_path, "# keep me\n").unwrap();
+
+        let rules = IndexRules {
+            exclude_exts: vec!["csv".into(), "log".into(), "custom".into()],
+            extra_text_exts: vec!["custom".into()],
+            ..IndexRules::default()
+        };
+
+        assert!(!is_extractable_with(&csv_path, &rules));
+        assert!(extract_text_with(&csv_path, &rules).is_none());
+        assert!(!is_extractable_with(&log_path, &rules));
+        assert!(extract_text_with(&log_path, &rules).is_none());
+        // exclude_exts 优先级高于 extra_text_exts
+        assert!(!is_extractable_with(&custom_path, &rules));
+        assert!(extract_text_with(&custom_path, &rules).is_none());
+        assert!(is_extractable_with(&md_path, &rules));
+        assert!(extract_text_with(&md_path, &rules).is_some());
+    }
+
+    #[test]
+    fn max_text_file_mb_caps_plain_text_without_affecting_ipynb() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("big.csv");
+        let f = fs::File::create(&csv_path).unwrap();
+        f.set_len(2 * 1024 * 1024).unwrap();
+        drop(f);
+
+        // 造一个 >1 MB 但 <20 MB 的 .ipynb：非纯文本格式应走 max_file_mb 而非 max_text_file_mb。
+        let ipynb_path = dir.path().join("large_notebook.ipynb");
+        let padding = "x".repeat(1_200_000);
+        let nb = format!(
+            r#"{{"cells":[{{"cell_type":"markdown","source":["notebook-ok-marker"],"outputs":[]}},{{"cell_type":"code","source":["keep"],"outputs":[{{"text":["{padding}"]}}]}}],"nbformat":4}}"#
+        );
+        fs::write(&ipynb_path, nb).unwrap();
+        assert!(fs::metadata(&ipynb_path).unwrap().len() > 1024 * 1024);
+
+        let rules = IndexRules {
+            max_file_mb: 20,
+            max_text_file_mb: Some(1),
+            ..IndexRules::default()
+        };
+
+        assert_eq!(max_bytes_for_path(&csv_path, &rules), 1024 * 1024);
+        assert_eq!(max_bytes_for_path(&ipynb_path, &rules), 20 * 1024 * 1024);
+        assert!(extract_text_with(&csv_path, &rules).is_none());
+        let extracted = extract_text_with(&ipynb_path, &rules)
+            .expect("大于 1MB 但小于 20MB 的 ipynb 不应被 max_text_file_mb 拦截");
+        assert!(extracted.contains("notebook-ok-marker"));
+    }
+
+    #[test]
+    fn oversized_plain_text_indexes_only_head_when_enabled_and_skips_when_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("huge_export.csv");
+        let mut payload = String::from("user_id,account_email,header_sentinel\n");
+        for i in 0..40_000 {
+            payload.push_str(&format!("{i},user{i}@example.com,row_payload_padding\n"));
+        }
+        payload.push_str("99999,tail@example.com,TAIL_ONLY_MARKER_SHOULD_NOT_APPEAR\n");
+        fs::write(&csv_path, &payload).unwrap();
+        assert!(fs::metadata(&csv_path).unwrap().len() > 1024 * 1024);
+
+        let head_rules = IndexRules {
+            max_file_mb: 20,
+            max_text_file_mb: Some(1),
+            head_only_text_kb: 32,
+            ..IndexRules::default()
+        };
+        assert!(is_head_only_text_candidate(
+            &csv_path,
+            fs::metadata(&csv_path).unwrap().len(),
+            &head_rules
+        ));
+        let head = extract_text_with(&csv_path, &head_rules)
+            .expect("开启 head_only_text_kb 后超大 CSV 应仅抽取头部样本");
+        assert!(head.len() <= 32 * 1024);
+        assert!(head.contains("header_sentinel"));
+        assert!(!head.contains("TAIL_ONLY_MARKER_SHOULD_NOT_APPEAR"));
+
+        let skip_rules = IndexRules {
+            head_only_text_kb: 0,
+            ..head_rules
+        };
+        assert!(!is_head_only_text_candidate(
+            &csv_path,
+            fs::metadata(&csv_path).unwrap().len(),
+            &skip_rules
+        ));
+        assert!(
+            extract_text_with(&csv_path, &skip_rules).is_none(),
+            "head_only_text_kb = 0 时超限纯文本应直接跳过"
+        );
     }
 
     #[test]

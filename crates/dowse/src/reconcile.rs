@@ -14,8 +14,8 @@ use tantivy::schema::Value;
 use tantivy::{ReloadPolicy, TantivyDocument};
 
 use crate::events::{PendingChange, PendingOp};
-use crate::extract::is_extractable;
-use crate::indexer::{file_stat, walk_index_files};
+use crate::extract::is_extractable_with;
+use crate::indexer::{file_stat, walk_index_files_under_root_with_ignore};
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
 use crate::updater::IndexUpdater;
@@ -55,18 +55,33 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     // `OcrQueue::pending` / `processed(Ok)` 中（例如升级自旧版抽到空字符串的扫描件 PDF、
     // 或队列文件丢失），顺手静默补排进 OCR 队列，既不误删也不死循环重复重建。
     let index_dir = updater.index_dir().to_path_buf();
+    let rules = std::sync::Arc::new(crate::rules::load_rules(&index_dir));
+    let root_opts = crate::meta::root_options_for(&index_dir, root).unwrap_or_default();
+    let respect_gitignore = root_opts.effective_respect_gitignore(&rules);
+    let ocr_enabled = root_opts.effective_ocr_enabled();
     let mut requeued_ocr = false;
-    for path in walk_index_files(root)
-        .filter(|p| !crate::storage::is_storage_artifact(p, &index_dir))
-        .filter(|p| !crate::secret_guard::is_sensitive_path(p))
-        .filter(|p| is_extractable(p) || is_image(p))
+    for path in
+        walk_index_files_under_root_with_ignore(root, root, rules.clone(), respect_gitignore)
+            .filter(|p| !crate::storage::is_storage_artifact(p, &index_dir))
+            .filter(|p| !crate::secret_guard::is_sensitive_path(p))
+            .filter(|p| !rules.is_path_ext_excluded(p))
+            .filter(|p| is_extractable_with(p, &rules) || (ocr_enabled && is_image(p)))
     {
         let Some((mtime, size)) = file_stat(&path) else {
             continue;
         };
-        seen.insert(path.clone());
+        let max_bytes = if is_image(&path) {
+            crate::ocr::MAX_IMAGE_BYTES
+        } else {
+            crate::extract::max_bytes_for_path(&path, &rules)
+        };
+        if size > max_bytes && !crate::extract::is_head_only_text_candidate(&path, size, &rules) {
+            continue;
+        }
         match indexed.get(&path) {
             None => {
+                // 关闭 OCR 时不把纯图片扫描件 PDF 占坑入索引或排入 OCR 队列（先试轻量过滤，若真有文本层仍会收录）。
+                seen.insert(path.clone());
                 batch.push(PendingChange {
                     path,
                     op: PendingOp::Upsert,
@@ -74,13 +89,18 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 stats.added += 1;
             }
             Some(&snap) => {
+                if !ocr_enabled && snap.content_blank && is_pdf(&path) {
+                    // 以前开启 OCR 时占位入库的无文本层扫描件 PDF：关闭 OCR 后从索引与待识别队列移除。
+                    continue;
+                }
+                seen.insert(path.clone());
                 if snap.mtime != mtime || snap.size != size {
                     batch.push(PendingChange {
                         path,
                         op: PendingOp::Upsert,
                     });
                     stats.modified += 1;
-                } else if snap.content_blank && (is_image(&path) || is_pdf(&path)) {
+                } else if ocr_enabled && snap.content_blank && (is_image(&path) || is_pdf(&path)) {
                     let queue = OcrQueue::for_index_dir(&index_dir);
                     if !queue.is_pending(&path, mtime, size)
                         && queue.cached_content(&path, mtime, size).is_none()
@@ -93,7 +113,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
         }
     }
 
-    // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙拦截的旧遗留条目） → 删除
+    // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙/新排除规则/ignore 文件拦截的旧遗留条目） → 删除
     for path in indexed.keys() {
         if !seen.contains(path) {
             batch.push(PendingChange {
@@ -101,7 +121,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 op: PendingOp::Remove,
             });
             stats.removed += 1;
-            if crate::secret_guard::is_sensitive_path(path)
+            if (is_image(path) || is_pdf(path))
                 && OcrQueue::for_index_dir(&index_dir).cancel_pending(path)
             {
                 requeued_ocr = true;
@@ -298,6 +318,107 @@ mod tests {
             "对账后敏感文档不应再被检索到"
         );
         assert_eq!(searcher.search("normaldocmarker", 10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_purges_newly_excluded_oversize_and_dowseignored_files() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-rules-")
+            .tempdir()?;
+
+        let keep = root.path().join("keep.md");
+        let csv = root.path().join("report.csv");
+        let big_log = root.path().join("large.log");
+        let ignored = root.path().join("scratch.txt");
+        std::fs::write(&keep, "reconcile_keep_marker")?;
+        std::fs::write(&csv, "reconcile_csv_marker")?;
+        std::fs::write(&ignored, "reconcile_ignored_marker")?;
+        // 写一个超过 1MB 但小于 20MB 的 log 文件
+        std::fs::write(
+            &big_log,
+            format!("reconcile_biglog_marker {}", "a".repeat(1_200_000)),
+        )?;
+
+        let canonical_root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.num_docs(), 4);
+        }
+
+        // 收紧规则：排除 csv，限制纯文本 1MB（关闭头部截取以验证超限清除），并添加 .dowseignore 排除 scratch.txt
+        crate::rules::save_rules(
+            index_dir.path(),
+            &crate::rules::IndexRules {
+                exclude_exts: vec!["csv".into()],
+                max_file_mb: 20,
+                max_text_file_mb: Some(1),
+                head_only_text_kb: 0,
+                ..crate::rules::IndexRules::default()
+            },
+        )?;
+        std::fs::write(canonical_root.join(".dowseignore"), "scratch.txt\n")?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let stats = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(
+            stats.removed, 3,
+            "csv / 超限 log / dowseignored 均应在启动对账时清理"
+        );
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("reconcile_keep_marker", 10)?.len(), 1);
+        assert!(searcher.search("reconcile_csv_marker", 10)?.is_empty());
+        assert!(searcher.search("reconcile_biglog_marker", 10)?.is_empty());
+        assert!(searcher.search("reconcile_ignored_marker", 10)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_purges_stale_images_when_root_ocr_disabled_and_overrides_gitignore() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-root-opts-")
+            .tempdir()?;
+        let canonical_root = root.path().canonicalize()?;
+
+        std::fs::write(canonical_root.join(".gitignore"), "gen.md\n")?;
+        std::fs::write(canonical_root.join("main.rs"), "fn main_ok() {}")?;
+        std::fs::write(canonical_root.join("gen.md"), "gitignored_gen_marker")?;
+        std::fs::write(canonical_root.join("shot.png"), b"fake-png-bytes")?;
+
+        // 初始默认建库：respect_gitignore=true, ocr_enabled=true -> 收录 .gitignore、main.rs 与 shot.png 占位。
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+        {
+            let searcher = crate::Searcher::open(index_dir.path())?;
+            assert_eq!(searcher.num_docs(), 3);
+            assert!(searcher.search("gitignored_gen_marker", 10)?.is_empty());
+        }
+
+        // 对该根单独关闭 OCR 与 .gitignore，并对账：应清理 shot.png 并补入 gen.md。
+        crate::meta::set_root_options(
+            index_dir.path(),
+            &canonical_root,
+            crate::meta::RootOptions {
+                respect_gitignore: Some(false),
+                ocr_enabled: Some(false),
+            },
+        )?;
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let stats = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(stats.added, 1);
+        assert_eq!(stats.removed, 1);
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.num_docs(), 3);
+        assert_eq!(searcher.search("gitignored_gen_marker", 10)?.len(), 1);
+        assert!(searcher.search("shot.png", 10)?.is_empty());
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 0);
         Ok(())
     }
 }

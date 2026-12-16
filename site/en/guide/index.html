@@ -59,14 +59,14 @@
     <div class="callout"><p><strong>Start with working folders.</strong> Add the folders that actually hold your docs, code, and screenshots rather than an entire system drive. You can add, rebuild, or remove folders anytime inside <code>Ctrl+,</code> Settings → Index &amp; Rules or from the tray menu.</p></div>
 
     <h3>Manage multiple folders</h3>
-    <p>Open <code>Ctrl+,</code> Settings → “Index &amp; Rules” (or right-click the tray icon → “Indexed folders”) to see every registered root alongside its indexed document count, add new roots incrementally, or rebuild/remove individual roots.</p>
+    <p>The idle view offers quick-filter folder pills (collapsing into a <code>+N</code> drawer when many roots are registered). Open <code>Ctrl+,</code> Settings → “Index &amp; Rules” (or right-click the tray icon → “Indexed folders”) to filter and inspect every registered root alongside its indexed document count, add new roots incrementally, or rebuild/remove individual roots. In the CLI, run <code>dowse inspect &lt;dir&gt;</code> to dry-run index scope before adding and configure per-root <code>.gitignore</code> / OCR toggles via <code>dowse roots set</code>.</p>
 
     <h2 id="search">Search, match stepping, and editor line-jump</h2>
     <p>Press <code>Alt+`</code> and start typing. Match part of a filename (including Chinese full pinyin like <code>baoxiao</code>, initials like <code>bxgf</code>, and common heteronyms like <code>yinhang</code> / <code>xingdong</code>) or text inside PDFs (including image-only scans), DOCX/XLSX/PPTX, <code>.ipynb</code> notebooks, 75+ code/shader/config formats, extensionless <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code>, and screenshots.</p>
     <p>The left pane lists filenames, paths, and snippets; the right pane renders a live preview. Drag the divider to resize panes. Results paginate in groups of 50, and pressing <code>↓</code> / <code>↑</code> crosses page boundaries seamlessly.</p>
 
-    <h3>In-file match stepper &amp; direct editor line-jump</h3>
-    <p>When a document or source file contains multiple hits, the preview toolbar displays a <code>1 / N</code> match stepper—click the arrows or press <code>Alt+↑</code> / <code>Alt+↓</code> to step between hits. PDFs show exact <strong>Page N</strong> badges, while code and config previews render syntax coloring alongside a <strong>Line N</strong> pill. With <strong>Cursor</strong> or <strong>VS Code</strong> installed, press <code>Ctrl+Shift+Enter</code> (or click the line pill) to open your editor straight at <code>file:line</code>.</p>
+    <h3>In-file match stepper &amp; configurable editor line-jump</h3>
+    <p>When a document or source file contains multiple hits, the preview toolbar displays a <code>1 / N</code> match stepper—click the arrows or press <code>Alt+↑</code> / <code>Alt+↓</code> to step between hits. PDFs show exact <strong>Page N</strong> badges, while code and config previews render syntax coloring alongside a <strong>Line N</strong> pill. Press <code>Ctrl+Shift+Enter</code> (or click the line pill) to jump straight to <code>file:line</code> in the editor selected under Settings → General → <strong>Line-jump editor</strong> (<strong>VS Code</strong>, <strong>Antigravity IDE</strong>, <strong>Cursor</strong>, <strong>Windsurf</strong>, <strong>Trae</strong>, <strong>Zed</strong>, <strong>Sublime Text</strong>, <strong>Notepad++</strong>, <strong>JetBrains IDEs</strong>, any custom executable, or system default).</p>
 
     <h3>Filter and sort</h3>
     <p>Use the controls beside the search bar (or press <code>Ctrl+P</code> / <code>Ctrl+S</code>) to filter by All, Docs, Code, or Images and sort by Relevance, Newest, Oldest, or Largest.</p>
@@ -74,7 +74,7 @@
     <h3>Open, reveal, pin, and window memory</h3>
     <ul>
       <li>Double-click a result, or press <code>Enter</code>, to open it in its default application.</li>
-      <li>Press <code>Ctrl+Shift+Enter</code> (or click the preview line badge) to jump to <code>file:line</code> in Cursor or VS Code.</li>
+      <li>Press <code>Ctrl+Shift+Enter</code> (or click the preview line badge) to jump to <code>file:line</code> in your chosen line-jump editor.</li>
       <li>Press <code>Ctrl+Enter</code> to reveal the file in File Explorer, or <code>Ctrl+C</code> to copy its full path.</li>
       <li>Right-click any row to open the context menu (open, reveal folder, copy path, copy filename).</li>
     </ul>
@@ -84,7 +84,7 @@
     <p>Selecting an image displays an inline preview alongside a collapsible OCR text drawer with matched terms highlighted. Click to enlarge into the <strong>1%–800% Image Zoom &amp; Pan Viewer</strong>, supporting Fit window, Fit width, 100% zoom, and drag-to-pan. Press <code>Esc</code> to close the zoom viewer back to the preview without hiding the main window.</p>
 
     <h3>Recent searches</h3>
-    <p>Clear the search box to see the last ten queries. Select one with the arrow keys and press <code>Enter</code> to run it again, or press <code>Delete</code> to remove the selected entry. This history is stored only on your computer.</p>
+    <p>Clear the search box to see the last ten queries. Select one with the arrow keys and press <code>Enter</code> to run it again, press <code>Delete</code> to remove a single entry, or click “Clear.” History persists atomically in local <code>config.json</code> so updates never revert after crashes.</p>
 
     <h2 id="syntax">Search syntax and pinyin recall</h2>
     <p>Plain keywords—or full pinyin / initials for Chinese filenames (indexed strictly on filename prefix tokens with zero body-index bloat)—cover most lookups. Combine these operators in the same query when you want tighter bounds:</p>
@@ -113,7 +113,7 @@
         <tr><td><code>↑</code> / <code>↓</code></td><td>Move through results and cross page boundaries</td></tr>
         <tr><td><code>Alt+↑</code> / <code>Alt+↓</code></td><td>Step across multiple matches (<code>1 / N</code>) inside the active file</td></tr>
         <tr><td><code>Enter</code></td><td>Open the selected file</td></tr>
-        <tr><td><code>Ctrl+Shift+Enter</code></td><td>Open Cursor or VS Code straight at the matched <code>file:line</code></td></tr>
+        <tr><td><code>Ctrl+Shift+Enter</code></td><td>Open your configured editor straight at the matched <code>file:line</code></td></tr>
         <tr><td><code>Ctrl+Enter</code></td><td>Reveal the selected file in File Explorer</td></tr>
         <tr><td><code>Ctrl+C</code></td><td>Copy the selected file's full path</td></tr>
         <tr><td><code>Delete</code></td><td>Remove the selected entry from Recent Searches</td></tr>
@@ -133,6 +133,7 @@
     <ul>
       <li><strong>Appearance:</strong> switch live between <strong>Framed Sheet</strong> (light), <strong>Smoked Mica</strong> (dark), or <strong>System</strong> without summon flicker; the window stays opaque so text and code previews remain razor-sharp.</li>
       <li><strong>Toggle shortcut &amp; startup:</strong> rebind the global hotkey (any Ctrl / Alt / Shift / Win modifier + main key) and toggle launch at Windows sign-in.</li>
+      <li><strong>Line-jump editor:</strong> choose Auto, any detected editor (VS Code, Antigravity IDE, Cursor, PyCharm, etc.), a custom executable, or System default (disables line-jump pill); changes apply live without restarting.</li>
       <li><strong>Language &amp; window position:</strong> follow system or pin English / 中文 (restart required); reset custom dragged window coordinates back to the default center-top position in one click.</li>
       <li><strong>Index storage:</strong> inspect disk usage and free space, and migrate storage across drives safely via <code>copy → verify → switch</code> (synced automatically across Desktop, CLI, and <code>dowse mcp</code>, or overridden via <code>DOWSE_INDEX_DIR</code>).</li>
     </ul>
@@ -141,6 +142,7 @@
     <ul>
       <li><strong>Indexed folders manager:</strong> view per-folder document counts, add folders, rebuild or remove individual roots, or click “Save &amp; rebuild” to refresh all registered roots after editing rules.</li>
       <li><strong>Skip cloud-only placeholders:</strong> enabled by default so OneDrive, iCloud, and Synology Drive dehydrated files are never downloaded silently (also configurable via <code>dowse rules set --skip-cloud true|false</code>).</li>
+      <li><strong>Workspace anti-pollution &amp; JSON presets:</strong> honors <code>.gitignore</code> / <code>.dowseignore</code> by default, lets you exclude noisy extensions (e.g. <code>csv, tsv, log</code>) and set a separate plain-text size limit (oversized text defaults to <code>32 KB</code> head-only indexing), and pairs with 4 built-in presets (<code>code-workspace</code>, <code>docs-archive</code>, <code>hybrid</code>, <code>minimal-clean</code>) or shareable JSON files via <code>dowse rules preset</code> / <code>export</code> / <code>import</code>.</li>
       <li><strong>Excluded folders &amp; Secret Firewall:</strong> skips <code>node_modules</code>, <code>target</code>, <code>.git</code>, <code>.venv</code>, <code>__pycache__</code>, and dot-folders, plus an index-time Secret Firewall keeping <code>.env*</code> (while allowing <code>.env.example</code>), <code>.ssh</code>, <code>.aws</code>, <code>.kube</code>, <code>.npmrc</code>, <code>terraform.tfstate</code>, and private keys (<code>*.pem</code>, <code>*.key</code>, <code>id_rsa</code>) out of the index.</li>
       <li><strong>Format coverage &amp; size limits:</strong> indexes PDFs, DOCX/XLSX/PPTX (32 MB entry / 96 MB archive zip-bomb caps), <code>.ipynb</code> code &amp; markdown cells (skipping base64 image output noise), 75+ code/shader/config extensions, and extensionless <code>Dockerfile</code> / <code>Makefile</code> / <code>Justfile</code>, plus custom <code>extra_text_exts</code> up to 20 MB per file (configurable).</li>
     </ul>
@@ -148,7 +150,7 @@
     <h3>AI / MCP (Connect coding agents)</h3>
     <p>Open the <code>AI / MCP</code> tab for 1-click copyable configurations for <strong>Claude Code</strong>, <strong>Cursor</strong>, <strong>Claude Desktop</strong>, and <strong>Codex</strong>. Instead of running a 1 GB local vector model or exposing raw filesystem access, <code>dowse mcp</code> serves your read-only Tantivy snapshot over <code>stdio</code>:</p>
     <ul>
-      <li><code>multi_search</code>: executes 3–8 LLM-expanded bilingual/synonym query angles in <code>&lt;10 ms</code> and fuses rankings with Reciprocal Rank Fusion (<code>RRF, k=60</code>).</li>
+      <li><code>multi_search</code> &amp; <code>search</code>: <code>multi_search</code> fuses 1–10 expanded queries via <code>RRF (k=60)</code> in <code>&lt;10 ms</code>; both support <code>exclude_ext</code> and <code>exclude_path</code> exclusion filters and return <code>first_line</code> / <code>first_page</code> hit anchors.</li>
       <li><code>recent_files</code>: zero-keyword timeline across <code>"30m"</code>, <code>"24h"</code>, or <code>"7d"</code> (filterable by <code>kind="image"</code>, <code>ext</code>, or <code>path_prefix</code>) with inline OCR/text excerpts for fresh screenshots and weekly summaries.</li>
       <li><code>preview</code> + <code>read_file_chunk</code>: <code>preview</code> returns all matched windows with exact <code>page</code>, <code>line</code>, and Unicode <code>char_offset</code> so agents jump straight to Page 94 of a PDF via <code>offset_chars</code>, cutting ~90% of wasted context tokens.</li>
       <li>Ships with 3 ready-to-run MCP prompts: <code>inspect-latest-screenshot</code>, <code>weekly-work-digest</code>, and <code>deep-doc-research</code>.</li>

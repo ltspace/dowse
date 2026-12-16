@@ -123,12 +123,18 @@ pub(crate) fn probe_root_capability(root: &Path) -> RootCapability {
 fn log_capability(root: &Path, capability: &RootCapability) {
     match capability {
         RootCapability::Fast { volume } => {
-            eprintln!("{volume}: NTFS + 管理员权限，启用 MFT/USN 快速路径");
+            crate::diag::log_info(
+                "volume",
+                format!("{volume}: NTFS + 管理员权限，启用 MFT/USN 快速路径"),
+            );
         }
         RootCapability::Fallback { reason } => {
-            eprintln!(
-                "{}: 走现有 walkdir + notify 路径（{reason}）",
-                root.display()
+            crate::diag::log_info(
+                "volume",
+                format!(
+                    "{}: 走现有 walkdir + notify 路径（{reason}）",
+                    crate::display_path(&root.to_string_lossy())
+                ),
             );
         }
     }

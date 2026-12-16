@@ -1,49 +1,30 @@
 ---
 name: dowse
-description: Search the user's local files with dowse, a Windows full-text search index (Chinese + English, PDF/txt/md/code). Use this when the user asks you to find something on their disk — a note, a doc, a config, "that file about X" — instead of grepping the whole filesystem.
+description: Search the user's local files with dowse, a Windows full-text, scanned-PDF & screenshot OCR search index (Chinese + English, PDF/Office/ipynb/78+ code formats). Use this when the user asks to find a note, doc, config, screenshot, or "that file about X" on disk instead of grepping the whole filesystem.
 ---
 
-# dowse：本地全盘搜索
+# dowse：本地全盘多模态搜索（只读 MCP）
 
-dowse 是一个常驻 Windows 的本地全文搜索索引（tantivy + jieba 分词），浮窗应用
-负责建索引、增量更新；这个 MCP server 是它的只读查询接口，不提供任何会修改
-索引的工具。用户问"我硬盘上关于 XXX 的笔记/文档/配置在哪"这类问题时，优先用
-这里的工具而不是让 agent 自己去遍历文件系统或调用 grep 类工具。dowse 的索引
-覆盖了用户机器上所有已收录的目录，一次查询就能跨全盘命中，比现场扫描快得多、
-也不会漏掉不在当前工作目录下的文件。
+`dowse` 是一个常驻 Windows 的本地全文与离线 OCR 索引（Tantivy BM25 + jieba 分词 + 文件名中文拼音 + `Windows.Data.Pdf`/`Windows.Media.Ocr`）。浮窗应用和 `dowse watch` 负责建库与增量更新；`dowse mcp` 是严格只读的查询接口，内置**索引期密钥防火墙**（自动拦截 `.env*`、`.ssh`、`.aws`、`.kube`、`terraform.tfstate` 与私钥，放行 `.env.example`），每次调用自动重载最新分代快照。
 
-## 四个工具怎么组合用
+当用户问“我硬盘上关于 XXX 的文档/代码/截图在哪”“帮我看看刚截的报错图”“总结这周写过的文档”时，优先调用这里的工具，避免让 agent 自己全盘递归或盲目 grep。
 
-1. **search**：先用它定位候选文件。查询支持多词 AND、`"短语"`、大写 `OR`、
-   `NOT`/`-词`，以及 `path:`、`mtime:`、`size:` 操作符；还可按多个扩展名过滤、
-   按相关度/修改时间/体积排序，并用 `limit`/`offset` 翻页。返回中的 `total_hits`
-   是总命中数，`path` 是后续工具使用的精确路径。
+## 六个只读工具与内置 Prompts
 
-2. **preview**：从 search 结果里挑一条，把它的 `path` 和当时用的 `query` 传
-   给 preview，拿到一段长得多的上下文（约 1500 字，也带 `«»` 高亮），外加
-   文件大小、修改时间。search 的 snippet 只有 160 字左右，判断"是不是这篇"
-   经常不够，需要看更多上下文时用 preview，不用自己去读整个文件。
+1. **`multi_search`（语义/同义词探索首选）**：一次性传入 1–10 组中英双语、同义词、域名词或拼音缩写（如 `["报销 差旅", "reimbursement", "bxgf"]`），`<10 ms` 并行检索并以倒数排名融合（`RRF, k=60`）汇总。支持 `ext`（白名单，逗号分隔）、`exclude_ext`（排除扩展名，如 `"csv,log,json"`）、`path_prefix`（严格目录边界）、`exclude_path`（排除目录路径列表）与 `limit`，返回含 `first_line` / `first_page` 锚点。
+2. **`recent_files`（零关键词时间线）**：无需查询词，按最近修改时间（`since` / `until`，如 `"30m"`、`"2h"`、`"24h"`、`"7d"` 或 `"YYYY-MM-DD"`）列出近期文件；可用 `kind="image"` 只看近期截图并直接拿回内联 OCR 文本摘录（`include_excerpt` 默认 `true`），也支持 `ext`、`path_prefix`、`limit` / `offset`。
+3. **`search`（确定性单路 BM25 检索）**：支持多词/逗号 AND、`"精确短语"`、`text:` / `content:`（仅搜正文与 OCR）、`path:`、`mtime:`、`size:`、大写 `OR`、`-词`/`NOT 词` 及中文文件名全拼/首字母；支持 `ext`、`exclude_ext`、`path_prefix`、`exclude_path`、`sort`（`relevance` / `mtime` / `size`）与 `limit` / `offset`。返回中的 `total_hits` 是总命中数，`path` 与首处命中行号/页码（`first_line` / `first_page`）可直接用于后续定位。
+4. **`preview`（多窗口上下文与锚点定位）**：传入 `path` 与 `query`（可配 `max_windows` 最多 24 个不重叠窗口），一次返回全文所有高相关片段（`«»` 高亮），并标注每个窗口的精确 PDF `page`、代码 `line` 与 Unicode `char_offset`。
+5. **`read_file_chunk`（按锚点定量读正文）**：传入 `path`、`offset_chars`（可直接填 `preview` 返回的 `char_offset` 直跳目标页/段落）与 `max_chars`（默认 4000，上限 8000），严格只读已索引快照，**绝不打开任意未索引磁盘路径**；若 `next_offset_chars` 非空则可继续向后翻读。
+6. **`index_status`（健康与规则诊断）**：无参数，返回已索引文档数、已注册根目录 `roots`、磁盘占用、最后更新时间以及当前生效的排除/密钥防火墙规则。
 
-3. **read_file_chunk**：preview 仍不够时，用 search 返回的 `path` 分页读取已索引
-   正文。默认 4000 字，单页最多 8000 字；如果 `next_offset_chars` 非空，把它作为
-   下一次的 `offset_chars`。内容来自索引快照，不要把它描述为刚从原文件读取。
+内置工作流 Prompts：`inspect-latest-screenshot`、`weekly-work-digest`、`deep-doc-research`。
 
-4. **index_status**：不需要参数。想知道索引里有多少文档、覆盖了哪些根目录、
-   索引落盘多大、最近一次更新是什么时候，调这个。比如 search 一直没命中时，
-   可以先查一下 index_status 确认索引没坏、确实收录过东西。
+典型调用链：**`multi_search` / `search` / `recent_files` → `preview`（拿精确 `page`/`line`/`char_offset`）→ `read_file_chunk(offset_chars=...)`（仅按需读取对应片段）**。
 
-典型顺序：**search → preview → read_file_chunk（仅在需要更多正文时）**。如果要用
-别的工具进一步处理原文件，直接使用返回的 `path`，不需要转换或拼接。
+## 边界与注意事项
 
-## 用不到的时候
-
-- 索引里没有的目录（用户从没让 dowse-app 收录过）搜不到，这不是 bug，是
-  dowse 的设计边界，它只覆盖用户主动收录的目录。index_status 的 `roots`
-  字段能看到当前覆盖了哪些目录。
-- 索引不存在或损坏时，工具会返回结构化错误加一句建库指引（`dowse index <目录>`），
-  不会崩溃；看到这个提示时告诉用户去 dowse-app 浮窗或命令行建一次索引，
-  不要自己瞎猜路径重试。
-- 这里没有任何写操作：建索引、重建索引、增删收录目录都不在这个工具集里，
-  需要用户自己在 dowse-app 浮窗或 `dowse index` 命令行里做。
-- read_file_chunk 只能返回已经写入索引的正文，不是通用文件读取器；路径不在索引里
-  会返回结构化的 `path_not_found`。
+- **覆盖范围**：只覆盖用户已注册进 dowse 的目录（可用 `index_status` 的 `roots` 字段核对）。`.git`、`node_modules`、`target`、`.gitignore` 忽略产物以及 `.env*`/私钥等敏感凭据默认不会入库。
+- **未建库或索引异常**：工具会返回结构化错误与 CLI 指引（`dowse index <目录>`），不要自己猜路径重试，请提示用户先在浮窗或命令行建库。
+- **只读原则**：MCP 层不提供任何写索引、改规则或删除文件工具；增量管理与规则调整由用户在桌面端或 `dowse` CLI 中完成。
+- **快照语义**：`read_file_chunk` 返回的是已索引文本快照；路径未入索引时返回 `path_not_found`。

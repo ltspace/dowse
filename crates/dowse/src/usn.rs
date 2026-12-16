@@ -343,20 +343,26 @@ pub(crate) fn bootstrap_fast_roots(
             Some(cursor) => {
                 let (mut table, _files, stats) = crate::mft::enumerate(&vol, &vol_roots)
                     .with_context(|| format!("游标补账前的 MFT 枚举失败: {vol}"))?;
-                eprintln!(
-                    "{vol}: 游标有效，MFT 重建路径表（{} 条）后按游标回放补账",
-                    stats.matched
+                crate::diag::log_info(
+                    "usn",
+                    format!(
+                        "{vol}: 游标有效，MFT 重建路径表（{} 条）后按游标回放补账",
+                        stats.matched
+                    ),
                 );
                 let (catchup_stats, new_cursor) = {
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
                     catchup(&vol, &vol_roots, &mut table, cursor, &mut guard)?
                 };
-                eprintln!(
-                    "{vol}: 游标补账完成，读 {} 条记录，收录 {} / 删除 {} / 跳过 {}",
-                    catchup_stats.records_read,
-                    catchup_stats.upserted,
-                    catchup_stats.removed,
-                    catchup_stats.skipped
+                crate::diag::log_info(
+                    "usn",
+                    format!(
+                        "{vol}: 游标补账完成，读 {} 条记录，收录 {} / 删除 {} / 跳过 {}",
+                        catchup_stats.records_read,
+                        catchup_stats.upserted,
+                        catchup_stats.removed,
+                        catchup_stats.skipped
+                    ),
                 );
                 crate::meta::save_usn_cursor(index_dir, &vol, new_cursor);
                 VolumeStart {
@@ -366,11 +372,20 @@ pub(crate) fn bootstrap_fast_roots(
                 }
             }
             None => {
-                eprintln!("{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账");
+                crate::diag::log_info(
+                    "usn",
+                    format!("{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账"),
+                );
                 for root in &vol_roots {
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                        eprintln!("启动对账 {} 失败: {err}", root.display());
+                        crate::diag::log_warn(
+                            "usn",
+                            format!(
+                                "启动对账 {} 失败: {err:#}",
+                                crate::display_path(&root.to_string_lossy())
+                            ),
+                        );
                     }
                 }
                 let (table, _files, stats) = crate::mft::enumerate(&vol, &vol_roots)
@@ -379,9 +394,12 @@ pub(crate) fn bootstrap_fast_roots(
                     journal_id: live.UsnJournalID,
                     next_usn: live.NextUsn,
                 };
-                eprintln!(
-                    "{vol}: 已建立新的 USN 游标基线（MFT 重建路径表 {} 条）",
-                    stats.matched
+                crate::diag::log_info(
+                    "usn",
+                    format!(
+                        "{vol}: 已建立新的 USN 游标基线（MFT 重建路径表 {} 条）",
+                        stats.matched
+                    ),
                 );
                 crate::meta::save_usn_cursor(index_dir, &vol, fresh_cursor);
                 VolumeStart {
@@ -473,7 +491,12 @@ impl EventSource for UsnEventSource {
 
         for (vol, vol_roots) in by_volume {
             let Some(start) = starts.remove(&vol) else {
-                eprintln!("USN 事件源：{vol} 没有可用的起始状态（未做过 MFT 枚举/游标补账），跳过");
+                crate::diag::log_warn(
+                    "usn",
+                    format!(
+                        "USN 事件源：{vol} 没有可用的起始状态（未做过 MFT 枚举/游标补账），跳过"
+                    ),
+                );
                 continue;
             };
             let handle = SendHandle(
@@ -518,8 +541,11 @@ fn run_reader_loop(
         {
             Ok(b) => b,
             Err(err) => {
-                eprintln!(
-                    "USN Journal 读取出错（{vol}）：{err}，该卷监听退出，靠下次启动补账/对账兜底"
+                crate::diag::log_warn(
+                    "usn",
+                    format!(
+                        "USN Journal 读取出错（{vol}）：{err:#}，该卷监听退出，靠下次启动补账/对账兜底"
+                    ),
                 );
                 break;
             }

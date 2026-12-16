@@ -100,6 +100,8 @@ fn decode_rgba_png(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
 const MENU_SHOW: &str = "show";
 const MENU_SETTINGS: &str = "settings";
 const MENU_FOLDERS_ADD: &str = "folders_add";
+const MENU_FOLDERS_MANAGE: &str = "folders_manage";
+const TRAY_MAX_VISIBLE_ROOTS: usize = 10;
 const MENU_AUTOSTART: &str = "autostart";
 const MENU_HELP_GUIDE: &str = "help_guide";
 const MENU_HELP_FEEDBACK: &str = "help_feedback";
@@ -192,7 +194,7 @@ pub fn refresh_menu(app: &AppHandle) {
         Ok(menu) => {
             let _ = handles.icon.set_menu(Some(menu));
         }
-        Err(err) => eprintln!("重建托盘菜单失败: {err}"),
+        Err(err) => crate::logging::log_warn("tray", &format!("重建托盘菜单失败: {err}")),
     }
 }
 
@@ -230,12 +232,111 @@ fn build_menu(app: &AppHandle, busy: bool) -> tauri::Result<Menu<tauri::Wry>> {
     )
 }
 
-/// "索引文件夹"子菜单：每个已注册根一项（本身是个嵌套子菜单，标题是
-/// "路径 · N 篇"，子项"重建"/"移除"），末尾"添加文件夹…"。索引还没建过、
-/// 或者 schema 需要重建（`registered_roots` 读不出来）时没有根可列，
-/// 子菜单只剩"添加文件夹…"一项——点它会走全量重建的引导流程（等价于
-/// 浮窗空态"选择目录并建索引"），这也是升级后"旧索引读不到根"时唯一
-/// 需要用户手动干预的路径。
+fn split_tray_root_segments(display: &str) -> (String, Vec<String>) {
+    let clean = display.trim_end_matches(['\\', '/']);
+    if clean.is_empty() {
+        return (display.to_string(), Vec::new());
+    }
+    let sep = if clean.contains('\\') || clean.as_bytes().get(1) == Some(&b':') {
+        '\\'
+    } else {
+        '/'
+    };
+    let mut parts: Vec<String> = clean
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if parts.is_empty() {
+        return (display.to_string(), Vec::new());
+    }
+    // 裸盘符如 "C:" 视作无目录段，直接保留盘符展示。
+    if parts.len() == 1 && parts[0].ends_with(':') {
+        return (format!("{}{sep}", parts.remove(0)), Vec::new());
+    }
+    (display.to_string(), parts)
+}
+
+/// 为托盘子菜单中的多个根目录生成简短展示名；仅同名目录向上补齐父级段以消歧。
+pub(crate) fn tray_root_labels(roots: &[PathBuf]) -> Vec<String> {
+    struct Entry {
+        full_display: String,
+        segments: Vec<String>,
+        sep: char,
+        depth: usize,
+        label: String,
+        exhausted: bool,
+    }
+
+    let mut entries: Vec<Entry> = roots
+        .iter()
+        .map(|root| {
+            let display = dowse::display_path(&root.to_string_lossy());
+            let sep = if display.contains('\\') || display.as_bytes().get(1) == Some(&b':') {
+                '\\'
+            } else {
+                '/'
+            };
+            let (full_display, segments) = split_tray_root_segments(&display);
+            let (label, exhausted) = if let Some(last) = segments.last() {
+                (last.clone(), false)
+            } else {
+                (full_display.clone(), true)
+            };
+            Entry {
+                full_display,
+                segments,
+                sep,
+                depth: 1,
+                label,
+                exhausted,
+            }
+        })
+        .collect();
+
+    for _ in 0..32 {
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        for entry in &entries {
+            *counts.entry(entry.label.to_lowercase()).or_insert(0) += 1;
+        }
+        let mut changed = false;
+        for entry in &mut entries {
+            if entry.exhausted {
+                continue;
+            }
+            if counts
+                .get(&entry.label.to_lowercase())
+                .copied()
+                .unwrap_or(0)
+                <= 1
+            {
+                continue;
+            }
+            entry.depth += 1;
+            let next_label = if entry.depth <= entry.segments.len() {
+                let start = entry.segments.len() - entry.depth;
+                entry.segments[start..].join(&entry.sep.to_string())
+            } else {
+                entry.exhausted = true;
+                entry.full_display.clone()
+            };
+            if next_label != entry.label {
+                entry.label = next_label;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    entries.into_iter().map(|e| e.label).collect()
+}
+
+/// "索引文件夹"子菜单：最多展示前 10 个已注册根（每项标题为"简短目录名 · N 篇"，
+/// 子项"重建"/"移除"），超过 10 个时附带"管理全部 N 个文件夹…"直跳设置页，
+/// 末尾"添加文件夹…"。索引还没建过、或者 schema 需要重建（`registered_roots`
+/// 读不出来）时没有根可列，子菜单只剩"添加文件夹…"一项。
 fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<tauri::Wry>> {
     let roots = crate::config::index_dir()
         .ok()
@@ -243,12 +344,13 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
         .unwrap_or_default();
 
     let s = crate::i18n::strings();
+    let labels = tray_root_labels(&roots);
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::new();
-    for (idx, root) in roots.iter().enumerate() {
+    for (idx, root) in roots.iter().take(TRAY_MAX_VISIBLE_ROOTS).enumerate() {
         let docs = root_doc_count(app, root);
         let label = format!(
             "{} · {} {}",
-            dowse::display_path(&root.to_string_lossy()),
+            labels[idx],
             crate::rebuild::format_count(docs),
             s.root_docs_unit
         );
@@ -264,6 +366,18 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
         items.push(Box::new(root_submenu));
     }
 
+    if roots.len() > TRAY_MAX_VISIBLE_ROOTS {
+        items.push(Box::new(PredefinedMenuItem::separator(app)?));
+        let manage_label = format!(
+            "{}{}{}",
+            s.manage_all_folders_prefix,
+            crate::rebuild::format_count(roots.len() as u64),
+            s.manage_all_folders_suffix
+        );
+        let manage_item = MenuItemBuilder::with_id(MENU_FOLDERS_MANAGE, manage_label).build(app)?;
+        items.push(Box::new(manage_item));
+    }
+
     if !roots.is_empty() {
         items.push(Box::new(PredefinedMenuItem::separator(app)?));
     }
@@ -272,8 +386,13 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
         .build(app)?;
     items.push(Box::new(add_item));
 
+    let submenu_title = if roots.is_empty() {
+        s.folders_submenu.to_string()
+    } else {
+        format!("{} ({})", s.folders_submenu, roots.len())
+    };
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items.iter().map(|b| b.as_ref()).collect();
-    Submenu::with_items(app, s.folders_submenu, true, &refs)
+    Submenu::with_items(app, submenu_title, true, &refs)
 }
 
 pub(crate) fn root_doc_count(app: &AppHandle, root: &std::path::Path) -> u64 {
@@ -371,7 +490,7 @@ pub fn apply_autostart(app: &AppHandle, enable: bool) -> Result<(), String> {
             Ok(())
         }
         Err(err) => {
-            eprintln!("切换开机自启失败: {err}");
+            crate::logging::log_warn("tray", &format!("切换开机自启失败: {err}"));
             Err(format!("{err}"))
         }
     };
@@ -394,6 +513,12 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             }
         }
         MENU_FOLDERS_ADD => add_folder(app),
+        MENU_FOLDERS_MANAGE => {
+            if let Some(window) = app.get_webview_window("main") {
+                window_fx::show_window(&window);
+                let _ = window.emit("dowse://open-settings", "rules");
+            }
+        }
         MENU_AUTOSTART => {
             // 托盘是 toggle 语义：读当前态、取反，交给共用实现落地。
             let enabled = app.autolaunch().is_enabled().unwrap_or(false);
@@ -405,12 +530,12 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 crate::i18n::Lang::En => GUIDE_EN_URL,
             };
             if let Err(err) = app.opener().open_url(url, None::<&str>) {
-                eprintln!("打开使用指南失败: {err}");
+                crate::logging::log_warn("tray", &format!("打开使用指南失败: {err}"));
             }
         }
         MENU_HELP_FEEDBACK => {
             if let Err(err) = app.opener().open_url(FEEDBACK_URL, None::<&str>) {
-                eprintln!("打开反馈页面失败: {err}");
+                crate::logging::log_warn("tray", &format!("打开反馈页面失败: {err}"));
             }
         }
         MENU_QUIT => app.exit(0),
@@ -582,5 +707,16 @@ mod tests {
         );
         assert!(!ran_before_pump);
         assert!(ui_ran.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn tray_root_labels_use_basename_and_disambiguate_duplicates() {
+        let labels = tray_root_labels(&[
+            PathBuf::from(r"\\?\C:\Users\lut\blog"),
+            PathBuf::from(r"C:\Users\lut\work\api"),
+            PathBuf::from(r"C:\Users\lut\personal\Api"),
+            PathBuf::from(r"D:\"),
+        ]);
+        assert_eq!(labels, vec!["blog", r"work\api", r"personal\Api", r"D:\"]);
     }
 }

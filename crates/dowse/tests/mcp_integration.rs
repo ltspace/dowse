@@ -770,5 +770,32 @@ async fn stdio_multi_search_rrf_preview_char_offset_recent_files_and_prompts_e2e
         other => panic!("预期文本 PromptMessage，实际: {other:?}"),
     }
 
+    // ── F. search / multi_search 反向过滤（exclude_ext / exclude_path）与 first_page ──
+    assert_eq!(
+        pdf_search["hits"][0]["first_page"], 1,
+        "PDF 命中结果应直接附带 first_page=1: {pdf_search:#?}"
+    );
+    let excl_res = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "reimbursement",
+                    "exclude_ext": "md"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .expect("exclude_ext 调用失败");
+    assert_ne!(excl_res.is_error, Some(true));
+    let excl_json = excl_res.structured_content.unwrap();
+    let excl_hits = excl_json["hits"].as_array().unwrap();
+    assert!(
+        excl_hits.iter().all(|h| h["kind"] != "md"),
+        "exclude_ext=md 后不应返回 md 文档: {excl_hits:#?}"
+    );
+
     client.cancel().await.expect("关闭 MCP client 失败");
 }

@@ -81,7 +81,7 @@
 			<span class="name"><Segments segments={hit.name_segments} /></span>
 		</div>
 		<div class="meta-block">
-			<div class="path">{middleEllipsis(hit.display_path)}</div>
+			<div class="path" title={hit.display_path}>{middleEllipsis(hit.display_path)}</div>
 			{#if showToolbar}
 				<div class="preview-toolbar">
 					{#if activePage !== null}
@@ -91,11 +91,14 @@
 							<button
 								type="button"
 								class="loc-badge loc-jump"
-								title={t.previewOpenAtLineHint(lineEditor, activeLine)}
+								aria-label={t.previewOpenAtLineHint(lineEditor, activeLine)}
 								onmousedown={(e) => e.preventDefault()}
 								onclick={() => hit && onopenatline?.(hit.path, activeLine)}
 							>
-								{t.previewLineJumpBadge(activeLine, lineEditor)}
+								<span>{t.previewLineJumpBadge(activeLine, lineEditor)}</span>
+								<span class="tooltip tooltip-left" aria-hidden="true">
+									{t.previewOpenAtLineHint(lineEditor, activeLine)}
+								</span>
 							</button>
 						{:else}
 							<span class="loc-badge">{t.previewLineBadge(activeLine)}</span>
@@ -112,26 +115,30 @@
 								type="button"
 								class="step-btn"
 								aria-label={t.previewPrevMatch}
-								title={t.previewPrevMatchHint}
 								onmousedown={(e) => e.preventDefault()}
 								onclick={stepPrev}
 							>
 								<svg viewBox="0 0 12 12" aria-hidden="true">
 									<path d="M7.5 2.5 4 6l3.5 3.5" />
 								</svg>
+								<span class="tooltip tooltip-right" aria-hidden="true">
+									{t.previewPrevMatchHint}
+								</span>
 							</button>
 							<span class="step-count" aria-live="polite">{clampedIdx + 1} / {windowCount}</span>
 							<button
 								type="button"
 								class="step-btn"
 								aria-label={t.previewNextMatch}
-								title={t.previewNextMatchHint}
 								onmousedown={(e) => e.preventDefault()}
 								onclick={stepNext}
 							>
 								<svg viewBox="0 0 12 12" aria-hidden="true">
 									<path d="M4.5 2.5 8 6l-3.5 3.5" />
 								</svg>
+								<span class="tooltip tooltip-right" aria-hidden="true">
+									{t.previewNextMatchHint}
+								</span>
 							</button>
 						</div>
 					{/if}
@@ -230,6 +237,8 @@
 	}
 
 	.meta-block {
+		position: relative;
+		z-index: 10;
 		display: flex;
 		flex-direction: column;
 		gap: 7px;
@@ -273,6 +282,7 @@
 	}
 
 	.loc-jump {
+		position: relative;
 		cursor: pointer;
 		color: var(--fg-primary);
 		background: var(--shortcut-chip-bg);
@@ -315,6 +325,7 @@
 	}
 
 	.step-btn {
+		position: relative;
 		display: grid;
 		place-items: center;
 		width: 19px;
@@ -342,6 +353,47 @@
 	.step-btn:focus-visible {
 		outline: 1px solid var(--accent-border);
 		outline-offset: -1px;
+	}
+
+	.tooltip {
+		position: absolute;
+		top: calc(100% + 7px);
+		z-index: 40;
+		padding: 5px 8px;
+		border: 1px solid var(--panel-border);
+		border-radius: var(--radius-chip);
+		background: var(--surface-elevated);
+		backdrop-filter: var(--surface-backdrop);
+		-webkit-backdrop-filter: var(--surface-backdrop);
+		box-shadow: var(--panel-shadow);
+		color: var(--fg-secondary);
+		font-family: var(--font-ui);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1;
+		white-space: nowrap;
+		opacity: 0;
+		transform: translateY(-2px);
+		pointer-events: none;
+		transition:
+			opacity 0.12s ease-out,
+			transform 0.12s ease-out;
+	}
+
+	.tooltip-left {
+		left: 0;
+	}
+
+	.tooltip-right {
+		right: 0;
+	}
+
+	.loc-jump:hover .tooltip,
+	.loc-jump:focus-visible .tooltip,
+	.step-btn:hover .tooltip,
+	.step-btn:focus-visible .tooltip {
+		opacity: 1;
+		transform: translateY(0);
 	}
 
 	.step-btn svg {

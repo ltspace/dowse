@@ -86,6 +86,19 @@ await withBrowser(async (client, baseUrl) => {
     await evaluate(client, `document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',ctrlKey:true,bubbles:true}))`);
     await new Promise(r=>setTimeout(r,100));
     await assert(`document.querySelectorAll('.tabs [role="tab"]').length === 3`, 'settings renders 3 tabs');
+    await evaluate(client, `(() => {
+        const sel = document.querySelector('#set-line-editor');
+        if (!sel) throw new Error('Missing #set-line-editor');
+        sel.value = 'antigravity-ide';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'set_line_editor' && x.args?.editor === 'antigravity-ide')`, 'selecting line editor invokes set_line_editor');
+    await evaluate(client, `(() => {
+        const sel = document.querySelector('#set-line-editor');
+        sel.value = 'vscode';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'set_line_editor' && x.args?.editor === 'vscode')`, 'restoring line editor invokes set_line_editor');
     await evaluate(client, `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Releases').click()`);
     await assert(`window.__screenshotCommands.some(x => x.command === 'open_external_url' && x.args?.url === 'https://github.com/ltspace/dowse/releases/latest')`, 'releases button opens allowlisted URL');
     await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('Index & Rules')).click()`);

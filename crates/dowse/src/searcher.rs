@@ -216,6 +216,23 @@ pub struct SearchHit {
     pub highlighted: Vec<Range<usize>>,
     /// 文件扩展名（不含点，小写），无扩展名时是空串。给 MCP 等消费方标注文件类型用。
     pub ext: String,
+    /// 文本/代码文件的 1-based 首处正文命中行号（仅文件名命中或分页文档时为 `None`）。
+    pub first_line: Option<usize>,
+    /// 分页文档（如带 `\x0C` 分页符的 PDF）的 1-based 首处正文命中页码。
+    pub first_page: Option<usize>,
+}
+
+/// 搜索过滤条件组合（正/反扩展名、目录前缀含/排）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SearchFilters<'a> {
+    /// 仅保留这些扩展名的文档（不含点、小写）；`None` 表示不限。
+    pub ext_group: Option<&'a [&'a str]>,
+    /// 排除这些扩展名的文档（不含点、小写）；`None` 表示不排除。
+    pub exclude_exts: Option<&'a [&'a str]>,
+    /// 仅保留位于该目录前缀（精确目录边界）内部的文档；`None` 表示不限。
+    pub path_prefix: Option<&'a str>,
+    /// 排除位于这些目录前缀（精确目录边界）内部的文档；`None` 表示不排除。
+    pub exclude_paths: Option<&'a [&'a str]>,
 }
 
 /// 按路径取的预览内容，字段契约和 SearchHit 的 snippet/highlighted 一致，
@@ -498,6 +515,29 @@ impl Searcher {
         sort: SortMode,
         path_prefix: Option<&str>,
     ) -> Result<SearchPage> {
+        self.search_paged_with_filters(
+            query_str,
+            limit,
+            offset,
+            sort,
+            SearchFilters {
+                ext_group,
+                path_prefix,
+                ..SearchFilters::default()
+            },
+        )
+    }
+
+    /// 带完整正/反过滤条件（`ext_group` / `exclude_exts` / `path_prefix` / `exclude_paths`）
+    /// 的分页搜索入口；同时为每条命中计算正文首处命中的 `first_line` / `first_page`。
+    pub fn search_paged_with_filters(
+        &self,
+        query_str: &str,
+        limit: usize,
+        offset: usize,
+        sort: SortMode,
+        filters: SearchFilters<'_>,
+    ) -> Result<SearchPage> {
         // 把查询串解析成（检索用查询, 只含内容词的高亮查询）：普通输入走稳定的
         // autocomplete 召回；查询语法和结构化操作符仍按原 QueryParser/规则拼。摘要只
         // 认内容词那份，path:/mtime:/size: 这些操作符不进高亮（它们的 term 落在别的
@@ -505,19 +545,36 @@ impl Searcher {
         // 再用纯内容查询喂它是双保险，也让意图更清楚）。
         let typeahead_prefix = typeahead_prefix_token(query_str);
         let (retrieval_query, snippet_query) = self.build_queries(query_str)?;
-        let mut musts: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
-        if let Some(exts) = ext_group
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
+        if let Some(exts) = filters.ext_group
             && let Some(ext_q) = self.build_ext_group_query(exts)
         {
-            musts.push((Occur::Must, ext_q));
+            clauses.push((Occur::Must, ext_q));
         }
-        if let Some(prefix) = path_prefix {
-            musts.push((Occur::Must, self.build_path_prefix_query(prefix)?));
+        if let Some(excl_exts) = filters.exclude_exts {
+            for ext in excl_exts {
+                let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                if !clean.is_empty() {
+                    let term = Term::from_field_text(self.fields.ext, &clean);
+                    clauses.push((
+                        Occur::MustNot,
+                        Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>,
+                    ));
+                }
+            }
         }
-        let query: Box<dyn Query> = if musts.len() == 1 {
-            musts.pop().expect("刚放入至少一项").1
+        if let Some(prefix) = filters.path_prefix {
+            clauses.push((Occur::Must, self.build_path_prefix_query(prefix)?));
+        }
+        if let Some(excl_paths) = filters.exclude_paths {
+            for excl in excl_paths {
+                clauses.push((Occur::MustNot, self.build_path_prefix_query(excl)?));
+            }
+        }
+        let query: Box<dyn Query> = if clauses.len() == 1 {
+            clauses.pop().expect("刚放入至少一项").1
         } else {
-            Box::new(BooleanQuery::new(musts))
+            Box::new(BooleanQuery::new(clauses))
         };
         let searcher = self.reader.searcher();
 
@@ -609,6 +666,29 @@ impl Searcher {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned();
+            let kind = doc
+                .get_first(self.fields.kind)
+                .and_then(|v| v.as_str())
+                .unwrap_or("text");
+            let ext_lower = ext.to_ascii_lowercase();
+            let is_paged_pdf = ext_lower == "pdf" && content.contains('\x0C');
+            let (first_line, first_page) = if !content.is_empty()
+                && (is_paged_pdf || is_line_oriented_file(&ext_lower, kind))
+            {
+                let prefix_slice = truncate_scan_window(content);
+                let mut ranges =
+                    collect_content_match_ranges(prefix_slice, query_str).unwrap_or_default();
+                if ranges.is_empty() && prefix_slice.len() < content.len() {
+                    ranges = collect_content_match_ranges(content, query_str).unwrap_or_default();
+                }
+                if let Some(first) = ranges.first() {
+                    location_at_offset(content, &ext_lower, kind, is_paged_pdf, first.start)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
 
             let (snippet, highlighted) = match typeahead_prefix.as_deref() {
                 Some(prefix) => {
@@ -622,6 +702,8 @@ impl Searcher {
                 snippet,
                 highlighted,
                 ext,
+                first_line,
+                first_page,
             });
         }
         Ok(SearchPage { hits, total })
@@ -3224,6 +3306,7 @@ mod tests {
                 roots: vec![std::path::PathBuf::from(r"D:\notes")],
                 usn_cursors: std::collections::HashMap::new(),
                 active_generation: None,
+                root_options: std::collections::HashMap::new(),
             },
         )?;
 
@@ -3720,6 +3803,76 @@ mod tests {
             );
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn search_paged_with_filters_computes_first_line_first_page_and_excludes() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-filt-").tempdir()?;
+        let src = root.path().join("src");
+        let tests_dir = root.path().join("tests");
+        std::fs::create_dir_all(&src)?;
+        std::fs::create_dir_all(&tests_dir)?;
+
+        std::fs::write(
+            src.join("lib.rs"),
+            "line1\nline2\nfn anchor_hit() {}\nline4\n",
+        )?;
+        std::fs::write(src.join("dump.csv"), "col\nanchor_hit\n")?;
+        std::fs::write(tests_dir.join("unit.rs"), "fn anchor_hit() {}")?;
+        // 构造一页含 \x0C 分页符的文本（直接模拟分页文档）检验 first_page=2。
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 20 * 1024 * 1024)?;
+        let pdf_body = "Page1 filler\n\x0C\nPage2 anchor_hit here";
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\docs\manual.pdf",
+            fields.name => "manual.pdf",
+            fields.ext => "pdf",
+            fields.content => pdf_body,
+            fields.mtime => 1_700_000_000_000i64,
+            fields.size => 128u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\docs\manual.pdf",
+            fields.name_chars => "manual.pdf",
+            fields.content_chars => pdf_body,
+            fields.name_prefixes => "manual.pdf",
+            fields.content_prefixes => pdf_body,
+        ))?;
+        writer.commit()?;
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let ram_searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+        };
+        let pdf_hits = ram_searcher.search("anchor_hit", 5)?;
+        assert_eq!(pdf_hits.len(), 1);
+        assert_eq!(pdf_hits[0].first_line, None);
+        assert_eq!(pdf_hits[0].first_page, Some(2));
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+        let tests_str = tests_dir.to_string_lossy();
+        let page = searcher.search_paged_with_filters(
+            "anchor_hit",
+            10,
+            0,
+            SortMode::Relevance,
+            SearchFilters {
+                exclude_exts: Some(&["csv"]),
+                exclude_paths: Some(&[tests_str.as_ref()]),
+                ..SearchFilters::default()
+            },
+        )?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.hits.len(), 1);
+        assert!(page.hits[0].path.ends_with("lib.rs"));
+        assert_eq!(page.hits[0].first_line, Some(3));
+        assert_eq!(page.hits[0].first_page, None);
         Ok(())
     }
 }
