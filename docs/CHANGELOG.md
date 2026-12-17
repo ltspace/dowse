@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
 ### Added
 
 - **Workspace anti-pollution rules & 32 KB head-only text cap**: Added `.gitignore` and `.dowseignore` rule evaluation (`.dowseignore` always honored), `exclude_exts`, global `ignore_patterns`, separate `max_text_file_mb` cap, and `head_only_text_kb` (default `32 KB` prefix indexing for oversized text/data files) across full builds, incremental reconciliation, and live watching.
@@ -586,7 +588,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/ltspace/dowse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ltspace/dowse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/ltspace/dowse/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ltspace/dowse/compare/v1.2.0...v1.2.1

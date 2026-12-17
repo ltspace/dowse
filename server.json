@@ -3,7 +3,7 @@
   "name": "io.github.ltspace/dowse",
   "title": "dowse",
   "description": "Offline Windows full-text, Office, scanned PDF & screenshot OCR search (Tantivy + RRF + timeline) over read-only MCP.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "websiteUrl": "https://lter.space/dowse/en/",
   "repository": {
     "url": "https://github.com/ltspace/dowse",
@@ -14,7 +14,7 @@
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "dowse",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "transport": {
         "type": "stdio"
       },

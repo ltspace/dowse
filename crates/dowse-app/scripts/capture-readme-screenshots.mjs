@@ -505,7 +505,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					];
 				case 'get_mcp_info':
 					return {
-						version: '1.4.0',
+						version: '1.5.0',
 						binary_path: 'C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe',
 						claude_code_command:
 							'claude mcp add --transport stdio dowse -- "C:\\Users\\dev\\AppData\\Local\\Programs\\dowse\\dowse.exe" mcp',

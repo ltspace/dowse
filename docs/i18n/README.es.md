@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Descargar v1.4.0 (~15 MB)</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Descargar v1.5.0 (~15 MB)</strong></a> ·
   <a href="https://lter.space/dowse/en/">Sitio web</a> ·
   <a href="https://lter.space/dowse/en/guide/">Guía de usuario</a> ·
   <a href="#inicio-rápido-en-30-segundos">Configuración MCP</a>
@@ -225,7 +225,7 @@ Prompts integrados (`Ctrl+,` → `AI / MCP`): `inspect-latest-screenshot`, `week
 
 | Métrica | Resultado | Notas |
 |---|---|---|
-| **Instalador Windows (`v1.4.0`)** | **~15 MB** (`0 B` en modelos) | Instalador NSIS (app + sidecar CLI/MCP) |
+| **Instalador Windows (`v1.5.0`)** | **~15 MB** (`0 B` en modelos) | Instalador NSIS (app + sidecar CLI/MCP) |
 | **Latencia en caliente** | **`<15 ms` búsqueda · `<10 ms` RRF** | Instantánea Tantivy local (`k=60`) |
 | **Construcción texto CLI (10k / 437.7 MB)** | **10.0–10.6 s** | Línea base `v0.7.0` (i7-13700K / 64 GB) |
 | **CLI texto + OCR (15.1k, 5.1k PNGs)** | **~46.6 s** (pico **~327 MB** RAM) | Una sola pasada previa al esquema `v6` |

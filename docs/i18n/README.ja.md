@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.4.0 をダウンロード (~15 MB)</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.5.0 をダウンロード (~15 MB)</strong></a> ·
   <a href="https://lter.space/dowse/en/">公式サイト</a> ·
   <a href="https://lter.space/dowse/en/guide/">ユーザーガイド</a> ·
   <a href="#30-秒クイックスタート">MCP 連携</a>
@@ -73,7 +73,7 @@ codex mcp add dowse -- dowse mcp
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*(注：`crates.io` は現在 `v0.10.0` です。`v1.4.0` 以降の機能には Git からのインストールをご利用ください。)*
+*(注：`crates.io` は現在 `v0.10.0` です。`v1.5.0` 以降の機能には Git からのインストールをご利用ください。)*
 
 **ソースからビルド（Rust 1.89+ & Node.js LTS）：**
 
@@ -225,7 +225,7 @@ dowse mcp                                           # 読み取り専用 stdio M
 
 | 指標 | 実測値 | 備考 |
 |---|---|---|
-| **Windows インストーラー（`v1.4.0`）** | **約 15 MB**（同梱モデル `0 B`） | NSIS（アプリ本体 + CLI/MCP 同梱） |
+| **Windows インストーラー（`v1.5.0`）** | **約 15 MB**（同梱モデル `0 B`） | NSIS（アプリ本体 + CLI/MCP 同梱） |
 | **対話検索 & MCP レイテンシ** | **語彙 `<15 ms`** · **RRF `<10 ms`** | ローカル Tantivy スナップショット（`k=60`） |
 | **CLI テキスト構築（10,000 件 / 437.7 MB）** | **10.0–10.6 s** | `v0.7.0` ベースライン（i7-13700K / 64 GB） |
 | **CLI テキスト + OCR（15,100 件・画像 5,100 枚）** | **約 46.6 s**（ピーク **~327 MB**） | schema `v6`・世代別再構築前の単一パス計測 |
