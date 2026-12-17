@@ -5,6 +5,19 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      msix_identity_name:
+        description: "Microsoft Store Package/Identity/Name (defaults to vars.MSIX_IDENTITY_NAME or ltspace.dowse)"
+        required: false
+        type: string
+      msix_publisher:
+        description: "Microsoft Store Package/Identity/Publisher CN=... (defaults to vars.MSIX_PUBLISHER or CN=ltspace)"
+        required: false
+        type: string
+      msix_publisher_display_name:
+        description: "Microsoft Store PublisherDisplayName (defaults to vars.MSIX_PUBLISHER_DISPLAY_NAME or ltspace)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -44,6 +57,24 @@ jobs:
       - name: Build Tauri bundle
         working-directory: crates/dowse-app
         run: npm run tauri build
+
+      - name: Build Microsoft Store MSIX package
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ inputs.msix_identity_name || vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ inputs.msix_publisher || vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.msix_publisher_display_name || vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: ./scripts/build-msix.ps1 -SkipBuild
+
+      - name: Upload Microsoft Store MSIX package
+        uses: actions/upload-artifact@v7
+        with:
+          name: dowse-msix-store-${{ github.ref_name }}-${{ github.sha }}
+          path: |
+            target/release/bundle/msix/*.msix
+            target/release/bundle/msix/*.msix.sha256
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Compute checksums
         shell: pwsh
@@ -88,7 +119,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $assets = @(Get-ChildItem -Recurse -Path target/release/bundle -Include *.exe,*.msi | ForEach-Object { $_.FullName })
+          $patterns = @(
+            "target/release/bundle/nsis/*-setup.exe",
+            "target/release/bundle/msi/*.msi"
+          )
+          $assets = @()
+          foreach ($pattern in $patterns) {
+            $assets += @(Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          }
           $assets += (Resolve-Path checksums.txt).Path
           gh release view $tag --json id --jq .id *> $null
           if ($LASTEXITCODE -eq 0) {

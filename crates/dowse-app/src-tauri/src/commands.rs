@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_opener::OpenerExt;
 
@@ -501,7 +500,7 @@ pub struct SettingsDto {
 #[tauri::command]
 pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
     let cfg = app.state::<ConfigState>().get();
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart_enabled = crate::msix::is_autostart_enabled(&app);
     SettingsDto {
         hotkey: cfg.hotkey,
         autostart_enabled,
@@ -668,8 +667,9 @@ pub fn open_storage_dir(app: tauri::AppHandle) -> Result<(), String> {
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建存储目录: {e}"))?;
     }
+    let explorer_dir = crate::msix::resolve_explorer_visible_dir(&dir);
     app.opener()
-        .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
+        .open_path(explorer_dir.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -924,8 +924,13 @@ fn build_mcp_info_for_binary(version: &str, binary_path: String) -> McpInfoDto {
 /// Antigravity / Claude Desktop / Codex CLI MCP 接入配置。
 #[tauri::command]
 pub fn get_mcp_info() -> McpInfoDto {
-    let exe = std::env::current_exe().ok();
-    let binary_path = resolve_cli_binary_near(exe.as_deref());
+    let binary_path = if crate::msix::is_packaged() {
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        crate::msix::resolve_packaged_cli_command(local_app_data.as_deref())
+    } else {
+        let exe = std::env::current_exe().ok();
+        resolve_cli_binary_near(exe.as_deref())
+    };
     build_mcp_info_for_binary(env!("CARGO_PKG_VERSION"), binary_path)
 }
 
