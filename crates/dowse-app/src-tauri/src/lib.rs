@@ -8,6 +8,7 @@ mod highlight;
 mod i18n;
 mod indexing_status;
 mod logging;
+mod msix;
 #[cfg(windows)]
 mod native_autohide;
 mod perf;
@@ -20,7 +21,6 @@ mod window_fx;
 use std::sync::Mutex;
 
 use tauri::{Manager, WindowEvent};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use autohide::AutoHideSuppressor;
@@ -202,13 +202,11 @@ pub fn run() {
             // 设计文档："开机自启（可在托盘菜单关掉）"——默认开。只在用户没有
             // 主动关过的前提下才去抢着开，不然每次启动都会把用户关掉的选项
             // 悄悄打开回去。
-            if !cfg.autostart_user_disabled {
-                let mgr = app.autolaunch();
-                if !mgr.is_enabled().unwrap_or(true)
-                    && let Err(err) = mgr.enable()
-                {
-                    logging::log_warn("startup", &format!("默认开启开机自启失败: {err}"));
-                }
+            if !cfg.autostart_user_disabled
+                && !msix::is_autostart_enabled(app.handle())
+                && let Err(err) = msix::set_autostart_enabled(app.handle(), true)
+            {
+                logging::log_warn("startup", &format!("默认开启开机自启失败: {err}"));
             }
 
             tray::build(app.handle())?;

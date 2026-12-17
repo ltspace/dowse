@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dowse 隐私政策 — 100% 本地离线与零遥测说明</title>
+  <meta name="description" content="Dowse 隐私政策：所有文件索引、扫描版 PDF 与截图 OCR 识别及本地 MCP 检索均 100% 在本机离线执行，零云端上传、零遥测与零账号收集。">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#07080a">
+  <link rel="canonical" href="https://lter.space/dowse/privacy/">
+  <link rel="alternate" hreflang="zh-CN" href="https://lter.space/dowse/privacy/">
+  <link rel="alternate" hreflang="en" href="https://lter.space/dowse/en/privacy/">
+  <link rel="alternate" hreflang="x-default" href="https://lter.space/dowse/en/privacy/">
+  <link rel="icon" href="../assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="../assets/content.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Dowse 隐私政策",
+    "url": "https://lter.space/dowse/privacy/",
+    "inLanguage": "zh-CN",
+    "description": "Dowse Windows 桌面版、命令行与本地只读 MCP 服务的隐私政策说明。"
+  }
+  </script>
+</head>
+<body>
+  <nav class="site-nav"><div class="wrap">
+    <a class="brand" href="../"><img class="brand-icon" src="../assets/icon.png" width="22" height="22" alt="">dowse</a>
+    <div class="nav-links">
+      <a href="../">首页</a>
+      <a href="../guide/">使用指南</a>
+      <a href="../en/privacy/" hreflang="en">English</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载</a>
+    </div>
+  </div></nav>
+
+  <header class="doc-header"><div class="doc-wrap">
+    <h1>Dowse 隐私政策</h1>
+    <p class="lead">Dowse 是一款纯本地离线运行的开源桌面软件。我们不收集、不传输、不存储您的任何文件内容、搜索记录、设备标识符或遥测数据。</p>
+    <p class="meta">最后更新：2026 年 12 月 17 日 · 适用范围：Dowse Windows 桌面版（含 Microsoft Store 版、NSIS 安装版）、<code>dowse</code> CLI 与本地 MCP 服务</p>
+  </div></header>
+
+  <main class="doc-main"><div class="doc-wrap"><article>
+    <h2>1. 零数据收集与零网络上传</h2>
+    <ul>
+      <li><strong>全程本机处理：</strong>Dowse 仅对您本人显式添加的本地文件夹建立全文索引。文档文本提取、扫描版 PDF 渲染（<code>Windows.Data.Pdf</code>）与图片离线文字识别（<code>Windows.Media.Ocr</code>）均由 Windows 操作系统本机接口执行，任何文件或截图都不会离开您的计算机。</li>
+      <li><strong>无遥测、无统计、无账号：</strong>应用不包含任何埋点统计 SDK、崩溃上报服务、广告组件或账号登录体系，运行时不向开发者或任何第三方发起后台网络请求。</li>
+    </ul>
+
+    <h2>2. 本地数据存储位置与清理</h2>
+    <ul>
+      <li><strong>索引与配置：</strong>全文索引、OCR 本地缓存、界面设置与最近 10 条本地搜索历史默认仅保存在您本机用户目录（<code>%LOCALAPPDATA%\dowse</code>；Microsoft Store MSIX 版本保存在系统隔离的应用本地缓存目录）或您自行指定的本地磁盘目录中。</li>
+      <li><strong>云盘占位符与敏感凭据保护：</strong>Dowse 默认跳过未下载到本地的 OneDrive / iCloud 云盘脱机占位文件以避免意外触发云端拉取，并内置敏感路径硬隔离规则，自动拒绝将 <code>.env</code>（保留 <code>.env.example</code> 等示例模板）、<code>.ssh</code>、<code>.gnupg</code>、<code>.aws</code>、<code>.kube</code>、<code>terraform.tfstate</code> 及私钥证书文件写入索引或暴露给本地 MCP 接口。</li>
+      <li><strong>随时删除：</strong>您可随时在应用设置中移除任意索引目录、清空搜索记录，或通过卸载软件彻底清除应用本地缓存数据。</li>
+    </ul>
+
+    <h2>3. 可选的本地 AI / MCP 接口</h2>
+    <p><code>dowse mcp</code> 仅通过本机标准输入输出（<code>stdio</code>）运行，不监听任何局域网或公网端口。仅当您主动在自己安装的 AI 客户端（如 Claude Code、Antigravity、Claude Desktop 或 Codex CLI）中配置启用时，该客户端才能以只读方式查询您的本地索引；之后您与所选第三方 AI 服务之间的数据交互受该第三方服务自身的隐私政策约束。</p>
+
+    <h2>4. 外部链接与开源透明性</h2>
+    <p>应用菜单中的“使用指南”与“反馈”按钮仅在您主动点击时通过系统默认浏览器打开官方静态文档站（<code>lter.space/dowse</code>）或 GitHub 仓库页面。Dowse 全部源代码均在 <a href="https://github.com/ltspace/dowse">github.com/ltspace/dowse</a> 以 MIT / Apache-2.0 许可证公开，任何人都可独立审计。</p>
+
+    <h2>5. 联系方式</h2>
+    <p>如对本隐私政策有任何疑问，请通过 GitHub Issues（<a href="https://github.com/ltspace/dowse/issues">github.com/ltspace/dowse/issues</a>）联系维护者。</p>
+  </article></div></main>
+
+  <footer><div class="doc-wrap footer-row">
+    <span>Dowse 隐私政策</span>
+    <div class="footer-links">
+      <a href="../en/privacy/" hreflang="en">English</a>
+      <a href="../">产品主页</a>
+      <a href="../guide/">使用指南</a>
+      <a href="https://github.com/ltspace/dowse">GitHub</a>
+    </div>
+  </div></footer>
+  <script src="../assets/site.js"></script>
+</body>
+</html>

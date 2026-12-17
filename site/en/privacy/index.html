@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dowse Privacy Policy — 100% Offline &amp; Zero Telemetry</title>
+  <meta name="description" content="Dowse Privacy Policy: all file indexing, scanned PDF and screenshot OCR, and read-only MCP queries run 100% offline on your Windows PC with zero telemetry.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#07080a">
+  <link rel="canonical" href="https://lter.space/dowse/en/privacy/">
+  <link rel="alternate" hreflang="zh-CN" href="https://lter.space/dowse/privacy/">
+  <link rel="alternate" hreflang="en" href="https://lter.space/dowse/en/privacy/">
+  <link rel="alternate" hreflang="x-default" href="https://lter.space/dowse/en/privacy/">
+  <link rel="icon" href="../../assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="../../assets/content.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Dowse Privacy Policy",
+    "url": "https://lter.space/dowse/en/privacy/",
+    "inLanguage": "en",
+    "description": "Privacy policy for the Dowse Windows desktop app, CLI, and local read-only MCP server."
+  }
+  </script>
+</head>
+<body>
+  <nav class="site-nav"><div class="wrap">
+    <a class="brand" href="../"><img class="brand-icon" src="../../assets/icon.png" width="22" height="22" alt="">dowse</a>
+    <div class="nav-links">
+      <a href="../">Home</a>
+      <a href="../guide/">Guide</a>
+      <a href="../../privacy/" hreflang="zh-CN">中文</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download</a>
+    </div>
+  </div></nav>
+
+  <header class="doc-header"><div class="doc-wrap">
+    <h1>Dowse Privacy Policy</h1>
+    <p class="lead">Dowse is an open-source, strictly offline desktop search engine. We do not collect, transmit, or store any of your files, search queries, personal information, or telemetry.</p>
+    <p class="meta">Last updated: December 17, 2026 · Applies to: Dowse for Windows (Microsoft Store MSIX &amp; NSIS installer), <code>dowse</code> CLI, and local MCP server</p>
+  </div></header>
+
+  <main class="doc-main"><div class="doc-wrap"><article>
+    <h2>1. Zero Data Collection &amp; Zero Network Transmission</h2>
+    <ul>
+      <li><strong>100% On-Device Processing:</strong> Dowse only indexes local folders that you explicitly add. Document text extraction, scanned PDF rendering (<code>Windows.Data.Pdf</code>), and image optical character recognition (<code>Windows.Media.Ocr</code>) run entirely on your device using built-in Windows APIs. No files, screenshots, or index contents ever leave your computer.</li>
+      <li><strong>No Telemetry, Analytics, or Accounts:</strong> Dowse contains no analytics SDKs, crash reporters, advertising identifiers, or user accounts, and makes zero background network requests.</li>
+    </ul>
+
+    <h2>2. Local Storage &amp; Credential Protection</h2>
+    <ul>
+      <li><strong>Local Index &amp; Preferences:</strong> Your Tantivy search index, OCR cache, preferences, and up to 10 recent search terms are stored solely on your machine under <code>%LOCALAPPDATA%\dowse</code> (or inside the isolated Windows package cache for the Microsoft Store MSIX edition, unless you select a custom local folder).</li>
+      <li><strong>Cloud Placeholder &amp; Secret Isolation:</strong> By default, Dowse skips dehydrated OneDrive and iCloud placeholder files so indexing never triggers unexpected cloud downloads. A built-in Secret Firewall automatically excludes sensitive credential paths—including <code>.env</code> files (allowing safe templates like <code>.env.example</code>), <code>.ssh</code>, <code>.gnupg</code>, <code>.aws</code>, <code>.kube</code>, <code>terraform.tfstate</code>, and private key files—from both the local index and MCP reads.</li>
+      <li><strong>Full User Control:</strong> You can remove indexed folders, clear recent searches, or uninstall Dowse at any time to delete its local application data.</li>
+    </ul>
+
+    <h2>3. Optional Local AI / MCP Integration</h2>
+    <p>The optional <code>dowse mcp</code> command communicates exclusively over local standard input/output (<code>stdio</code>) and never opens a network socket. Only local AI clients that you explicitly configure on your computer (such as Claude Code, Antigravity, Claude Desktop, or Codex CLI) can invoke its read-only search tools. Any data subsequently sent by your chosen AI client to a third-party model provider is governed by that provider's own privacy policy.</p>
+
+    <h2>4. External Links &amp; Open-Source Verifiability</h2>
+    <p>Help and Feedback links in the application open our static documentation site (<code>lter.space/dowse</code>) or GitHub repository in your default web browser only when clicked by you. The complete source code is publicly auditable under the MIT and Apache-2.0 licenses at <a href="https://github.com/ltspace/dowse">github.com/ltspace/dowse</a>.</p>
+
+    <h2>5. Contact</h2>
+    <p>If you have questions about this Privacy Policy, please open an issue at <a href="https://github.com/ltspace/dowse/issues">github.com/ltspace/dowse/issues</a>.</p>
+  </article></div></main>
+
+  <footer><div class="doc-wrap footer-row">
+    <span>Dowse Privacy Policy</span>
+    <div class="footer-links">
+      <a href="../../privacy/" hreflang="zh-CN">中文</a>
+      <a href="../">Product home</a>
+      <a href="../guide/">User guide</a>
+      <a href="https://github.com/ltspace/dowse">GitHub</a>
+    </div>
+  </div></footer>
+  <script src="../../assets/site.js"></script>
+</body>
+</html>

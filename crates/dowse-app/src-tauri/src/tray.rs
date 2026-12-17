@@ -7,7 +7,6 @@ use tauri::menu::{
 };
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -199,7 +198,7 @@ pub fn refresh_menu(app: &AppHandle) {
 }
 
 fn build_menu(app: &AppHandle, busy: bool) -> tauri::Result<Menu<tauri::Wry>> {
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart_enabled = crate::msix::is_autostart_enabled(app);
     let s = crate::i18n::strings();
 
     let show_item = MenuItemBuilder::with_id(MENU_SHOW, s.menu_show).build(app)?;
@@ -480,8 +479,7 @@ pub fn set_busy(app: &AppHandle, busy: bool) {
 /// 主动关过"时才生效，不能覆盖用户选择。成功/失败都 `refresh_menu` 让托盘
 /// 勾选态跟真实状态一致；失败把错误返回给调用方（命令据此报给前端）。
 pub fn apply_autostart(app: &AppHandle, enable: bool) -> Result<(), String> {
-    let mgr = app.autolaunch();
-    let res = if enable { mgr.enable() } else { mgr.disable() };
+    let res = crate::msix::set_autostart_enabled(app, enable);
     let out = match res {
         Ok(()) => {
             let _ = app
@@ -491,7 +489,7 @@ pub fn apply_autostart(app: &AppHandle, enable: bool) -> Result<(), String> {
         }
         Err(err) => {
             crate::logging::log_warn("tray", &format!("切换开机自启失败: {err}"));
-            Err(format!("{err}"))
+            Err(err)
         }
     };
     refresh_menu(app);
@@ -521,7 +519,7 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         }
         MENU_AUTOSTART => {
             // 托盘是 toggle 语义：读当前态、取反，交给共用实现落地。
-            let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+            let enabled = crate::msix::is_autostart_enabled(app);
             let _ = apply_autostart(app, !enabled);
         }
         MENU_HELP_GUIDE => {
