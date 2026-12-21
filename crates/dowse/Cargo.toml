@@ -30,7 +30,7 @@ required-features = ["cli"]
 anyhow.workspace = true
 chardetng = "1.0.0"
 encoding_rs = "0.8.35"
-notify = "8.2.0"
+notify = "9.0.0"
 pdf-extract = "0.12.0"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 quick-xml = "0.41.0"
