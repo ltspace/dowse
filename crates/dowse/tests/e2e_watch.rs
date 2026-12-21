@@ -161,3 +161,72 @@ fn end_to_end_watch_add_delete_rename_latency() -> Result<()> {
     common::close_tempdir_retrying(target);
     Ok(())
 }
+
+#[test]
+fn watch_skips_missing_root_and_continues_watching_healthy_roots() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let root_a = target_dir();
+    let root_b = target_dir();
+
+    std::fs::write(root_a.path().join("seed_a.md"), "healthy root a seed")?;
+    std::fs::write(root_b.path().join("seed_b.md"), "vanishing root b seed")?;
+
+    rebuild_index(index_dir.path(), root_a.path())?;
+    {
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        dowse::add_root(index_dir.path(), root_b.path(), &mut updater)?;
+    }
+
+    let a_canonical = root_a.path().canonicalize()?;
+    let b_canonical = root_b.path().canonicalize()?;
+    // 模拟已注册根目录在磁盘上被删除/重命名（例如 ops-billing -> ops-tools）
+    let b_path_for_delete = root_b.keep();
+    dowse::remove_dir_all_retrying(&b_path_for_delete)?;
+    assert!(!b_canonical.exists(), "前置条件：目录 b 应已从磁盘消失");
+
+    // 1) 多根监听中一个根失效，不能掀翻其余健康根的实时监听
+    let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path())?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let roots = vec![a_canonical.clone(), b_canonical.clone()];
+    let watch_handle = {
+        let updater = updater.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || run_watch(NotifyEventSource, &roots, updater, stop, |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+
+    std::fs::write(
+        root_a.path().join("live_after_missing_sibling.md"),
+        "健康目录继续增量更新 resilient_watch_token_991",
+    )?;
+    let elapsed = wait_until(index_dir.path(), "resilient_watch_token_991", |n| n == 1)
+        .expect("缺失兄弟根不应中断健康根的实时监听");
+    println!("缺失兄弟根容错监听耗时: {} ms", elapsed.as_millis());
+
+    stop.store(true, Ordering::Relaxed);
+    watch_handle
+        .join()
+        .expect("watch thread should not panic")?;
+
+    // 2) 当全部非空根目录都不可监听时，仍应返回明确错误
+    let stop_only_missing = Arc::new(AtomicBool::new(false));
+    let err = run_watch(
+        NotifyEventSource,
+        std::slice::from_ref(&b_canonical),
+        updater.clone(),
+        stop_only_missing,
+        |_| {},
+    )
+    .expect_err("全部根目录缺失时应返回错误");
+    assert!(
+        format!("{err:#}").contains("监听目录失败"),
+        "错误链应包含监听目录失败，实际: {err:#}"
+    );
+
+    drop(updater);
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(root_a);
+    Ok(())
+}

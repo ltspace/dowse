@@ -12,7 +12,8 @@ use dowse::{
     display_path, drain_ocr_queue, export_preset_to_file, find_builtin_preset,
     index_root_incremental_with_options_and_progress, index_status, inspect_dir,
     load_preset_from_file, load_rules, merge_rules, rebuild_index_with_options_and_progress,
-    reconcile, registered_roots, root_options_for, save_rules, set_root_options, watch_roots_auto,
+    reconcile, reconcile_orphans, registered_roots, remove_root, root_options_for, save_rules,
+    set_root_options, watch_roots_auto,
 };
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
@@ -128,6 +129,16 @@ enum RootsAction {
         /// 更新策略后立即对该根目录跑一次增量对账（清理被关停的 OCR 图片或补入新放行文件）
         #[arg(long)]
         reconcile: bool,
+    },
+    /// 从索引中移除指定的已注册根目录（清理其全部已收录文档与关联策略；目录已从磁盘删除时也可移除）
+    Remove {
+        /// 要移除的已注册根目录路径
+        dir: PathBuf,
+    },
+    /// 对指定根目录（省略时对全部已注册且仍存在的根目录）执行一次增量对账，追平离线期间的新增/修改/删除文件
+    Reconcile {
+        /// 可选：仅对账指定已注册根目录；省略则依次对账全部已注册根目录
+        dir: Option<PathBuf>,
     },
 }
 
@@ -741,6 +752,88 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 println!(
                     "提示: 可加 `--reconcile` 或重跑 `dowse add \"{}\"` 立刻同步存量文件。",
                     display_path(&matched.to_string_lossy())
+                );
+            }
+        }
+        RootsAction::Remove { dir: target } => {
+            let roots = registered_roots(&dir)
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+            let matched = roots
+                .into_iter()
+                .find(|r| dowse::same_root_path(r, &target))
+                .with_context(|| format!("目录 {} 不是已注册的索引根", target.display()))?;
+            let mut updater = IndexUpdater::open(&dir)?;
+            let stats = remove_root(&dir, &matched, &mut updater)?;
+            println!(
+                "已移除根目录: {}（清理文档 {} 篇）",
+                display_path(&matched.to_string_lossy()),
+                stats.removed
+            );
+        }
+        RootsAction::Reconcile { dir: target } => {
+            let roots = registered_roots(&dir)
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+            let mut updater = IndexUpdater::open(&dir)?;
+            if let Some(target) = target {
+                let matched = roots
+                    .into_iter()
+                    .find(|r| dowse::same_root_path(r, &target))
+                    .with_context(|| format!("目录 {} 不是已注册的索引根", target.display()))?;
+                let stats = reconcile(&matched, &mut updater)?;
+                println!(
+                    "对账完成: {}  [新增 {} / 更新 {} / 清理 {}]",
+                    display_path(&matched.to_string_lossy()),
+                    stats.added,
+                    stats.modified,
+                    stats.removed
+                );
+            } else {
+                if let Err(err) = reconcile_orphans(&roots, &mut updater) {
+                    eprintln!("警告: 孤儿文档清理失败: {err:#}");
+                }
+                let mut total_added = 0usize;
+                let mut total_modified = 0usize;
+                let mut total_removed = 0usize;
+                let mut skipped_missing = 0usize;
+                for root in &roots {
+                    if !root.exists() {
+                        skipped_missing += 1;
+                        eprintln!(
+                            "警告: 跳过不存在的根目录 {}（可用 `dowse roots remove` 移除）",
+                            display_path(&root.to_string_lossy())
+                        );
+                        continue;
+                    }
+                    match reconcile(root, &mut updater) {
+                        Ok(stats) => {
+                            total_added += stats.added;
+                            total_modified += stats.modified;
+                            total_removed += stats.removed;
+                            if stats.added > 0 || stats.modified > 0 || stats.removed > 0 {
+                                println!(
+                                    "  {}  [新增 {} / 更新 {} / 清理 {}]",
+                                    display_path(&root.to_string_lossy()),
+                                    stats.added,
+                                    stats.modified,
+                                    stats.removed
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "警告: 对账 {} 失败: {err:#}",
+                                display_path(&root.to_string_lossy())
+                            );
+                        }
+                    }
+                }
+                println!(
+                    "全量对账完成 ({} 个根目录，跳过缺失 {} 个): 合计 新增 {} / 更新 {} / 清理 {}",
+                    roots.len(),
+                    skipped_missing,
+                    total_added,
+                    total_modified,
+                    total_removed
                 );
             }
         }

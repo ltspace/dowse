@@ -140,15 +140,30 @@ impl Searcher {
         let per_query_depth = limit.saturating_mul(3).clamp(30, 120);
         let mut per_query_totals = Vec::with_capacity(deduped.len());
         let mut fused: HashMap<String, CandidateAcc> = HashMap::new();
+        let mut succeeded_count = 0usize;
+        let mut first_err: Option<anyhow::Error> = None;
 
         for q in &deduped {
-            let page = self.search_paged_with_filters(
+            let page = match self.search_paged_with_filters(
                 q,
                 per_query_depth,
                 0,
                 SortMode::Relevance,
                 filters,
-            )?;
+            ) {
+                Ok(page) => {
+                    succeeded_count += 1;
+                    page
+                }
+                Err(err) => {
+                    first_err.get_or_insert(err);
+                    per_query_totals.push(QueryHitStat {
+                        query: q.clone(),
+                        total_hits: 0,
+                    });
+                    continue;
+                }
+            };
             per_query_totals.push(QueryHitStat {
                 query: q.clone(),
                 total_hits: page.total,
@@ -207,6 +222,10 @@ impl Searcher {
                     }
                 }
             }
+        }
+
+        if succeeded_count == 0 {
+            return Err(first_err.expect("at least one deduped query failed"));
         }
 
         let unique_candidates = fused.len();
@@ -395,6 +414,38 @@ mod tests {
             .find(|h| h.path.ends_with("policy_lines.md"))
             .expect("应命中 policy_lines.md");
         assert_eq!(line_hit.first_line, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn multi_search_isolates_single_bad_subquery_and_fails_only_when_all_fail() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-rrf-isolate-")
+            .tempdir()?;
+        std::fs::write(root.path().join("guide.md"), "差旅报销 reimbursement 规范")?;
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 一路非法 mtime: 过滤器不应连坐正常子查询
+        let partial = searcher.multi_search_rrf(
+            &["mtime:>abc".to_string(), "reimbursement".to_string()],
+            10,
+            None,
+            None,
+        )?;
+        assert_eq!(partial.per_query_totals.len(), 2);
+        assert_eq!(partial.per_query_totals[0].total_hits, 0);
+        assert_eq!(partial.per_query_totals[1].total_hits, 1);
+        assert_eq!(partial.hits.len(), 1);
+        assert!(partial.hits[0].path.ends_with("guide.md"));
+
+        // 全部子查询都非法时才报错
+        assert!(
+            searcher
+                .multi_search_rrf(&["mtime:>abc".to_string()], 10, None, None)
+                .is_err()
+        );
         Ok(())
     }
 }
