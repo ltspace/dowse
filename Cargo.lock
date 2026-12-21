@@ -1319,7 +1319,7 @@ dependencies = [
  "unicode-script",
  "walkdir",
  "windows 0.62.2",
- "windows-future 0.3.2",
+ "windows-future 0.101.0",
  "zip",
 ]
 
