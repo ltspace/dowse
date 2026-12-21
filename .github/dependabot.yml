@@ -18,6 +18,21 @@ updates:
       - dependency-name: "quick-xml"
         versions:
           - ">= 0.42.0, < 0.43.0"
+      # Rust tauri 2.13 / tauri-plugin-dialog 2.9 require Rust 1.94 (via tauri-plugin-fs 2.8),
+      # which exceeds Cargo.toml workspace rust-version = "1.89". Keep Cargo Tauri minor
+      # versions aligned with npm @tauri-apps/* until workspace MSRV is raised.
+      - dependency-name: "tauri"
+        versions:
+          - ">= 2.13.0, < 3.0.0"
+      - dependency-name: "tauri-build"
+        versions:
+          - ">= 2.8.0, < 3.0.0"
+      - dependency-name: "tauri-plugin-dialog"
+        versions:
+          - ">= 2.9.0, < 3.0.0"
+      - dependency-name: "tauri-plugin-opener"
+        versions:
+          - ">= 2.8.0, < 3.0.0"
     groups:
       tauri-patch:
         patterns:

@@ -97,7 +97,7 @@ mod engine_impl {
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
     /// 用 pollster 驱动 WinRT 异步操作（`IAsyncOperation<T>`、`DataWriterStoreOperation` 等）。
-    /// `windows-future` 0.3 为这些异步句柄实现了 `IntoFuture`，可以直接喂给 `pollster::block_on`。
+    /// `windows` 0.101 (via `windows-future`) 为这些异步句柄实现了 `IntoFuture`，可以直接喂给 `pollster::block_on`。
     fn block_on<Op, T>(op: windows::core::Result<Op>) -> windows::core::Result<T>
     where
         Op: std::future::IntoFuture<Output = windows::core::Result<T>>,
@@ -188,7 +188,7 @@ mod engine_impl {
         let result = block_on(engine.0.RecognizeAsync(&bitmap));
         let _ = bitmap.Close();
         let result = result.map_err(|e| anyhow::anyhow!("OCR 识别失败 {}: {e}", path.display()))?;
-        Ok(result.Text()?.to_string())
+        Ok(result.Text()?.to_string_lossy())
     }
 
     fn recognize_pdf_page(
@@ -226,7 +226,7 @@ mod engine_impl {
             let bitmap = block_on(decoder.GetSoftwareBitmapAsync())?;
             let ocr_res = block_on(engine.0.RecognizeAsync(&bitmap));
             let _ = bitmap.Close();
-            let raw = ocr_res?.Text()?.to_string();
+            let raw = ocr_res?.Text()?.to_string_lossy();
             Ok(super::dual_form_content(&raw.replace('\x0C', "")))
         })();
         let _ = page_stream.Close();

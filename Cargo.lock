@@ -1318,8 +1318,7 @@ dependencies = [
  "tokio",
  "unicode-script",
  "walkdir",
- "windows 0.62.2",
- "windows-future 0.3.2",
+ "windows 0.101.0",
  "zip",
 ]
 
@@ -1342,7 +1341,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "windows 0.62.2",
+ "windows 0.101.0",
 ]
 
 [[package]]
