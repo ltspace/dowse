@@ -205,7 +205,7 @@ pub(crate) fn generation_dir(index_dir: &Path, gen_id: &str) -> PathBuf {
 /// 校验 schema 版本并返回当前激活代际的实际 tantivy 目录：
 /// - 若 `meta.active_generation` 有值，返回 `<index_dir>/generations/<gen_id>`；
 /// - 若为 `None`（旧版平铺索引），返回 `index_dir` 本身。
-pub(crate) fn active_tantivy_dir(index_dir: &Path) -> Result<PathBuf> {
+pub fn active_tantivy_dir(index_dir: &Path) -> Result<PathBuf> {
     let meta = ensure_schema_version(index_dir)?;
     match meta.active_generation.as_deref() {
         Some(gen_id) => {

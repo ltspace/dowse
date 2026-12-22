@@ -117,6 +117,22 @@ fn cjk_phrase_query(field: Field, chars: &[String]) -> Box<dyn Query> {
     }
 }
 
+/// 将 Tantivy QueryParser 无法解析的代码符号/特殊标点查询串清洗为安全的字面词序列
+/// （全部小写化以避开 Tantivy 大写保留字 `AND`/`OR`/`NOT`/`IN`/`TO`）。
+fn sanitize_literal_query(raw: &str) -> String {
+    let mut buf = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || crate::tokenizer::is_cjk(ch) {
+            for lower in ch.to_lowercase() {
+                buf.push(lower);
+            }
+        } else {
+            buf.push(' ');
+        }
+    }
+    buf.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// 常见前缀直接查索引期 edge-ngram 的精确 term；超过索引上限的极端长词改走
 /// Tantivy 的正则自动机。后者没有“最多展开 N 个词项”的截断，因此仍保持集合单调。
 fn word_prefix_query(prefix_field: Field, word_field: Field, text: &str) -> Result<Box<dyn Query>> {
@@ -344,7 +360,23 @@ impl Searcher {
     /// # Ok(())
     /// # }
     /// ```
+    /// 打开一个已有索引的只读句柄（默认使用 `ReloadPolicy::OnCommitWithDelay` 自动重载，
+    /// 适合常驻桌面端浮窗）。
     pub fn open(index_dir: &Path) -> Result<Self> {
+        Self::open_with_reload_policy(index_dir, tantivy::ReloadPolicy::OnCommitWithDelay)
+    }
+
+    /// 打开一个已有索引的只读句柄，使用 `ReloadPolicy::Manual`（不启动 tantivy
+    /// 后台监听线程），由调用方在每次请求前按需调用 [`Self::reload`] 刷到最新段。
+    /// 适合只读 MCP 服务复用缓存句柄，避免重复 mmap 与多余后台线程。
+    pub fn open_manual_reload(index_dir: &Path) -> Result<Self> {
+        Self::open_with_reload_policy(index_dir, tantivy::ReloadPolicy::Manual)
+    }
+
+    fn open_with_reload_policy(
+        index_dir: &Path,
+        reload_policy: tantivy::ReloadPolicy,
+    ) -> Result<Self> {
         // 先校验 schema 版本并解析当前激活代际目录（兼容旧版平铺与 #52 代际布局）。
         let data_dir = crate::meta::active_tantivy_dir(index_dir)?;
         let index = Index::open_in_dir(&data_dir)
@@ -358,7 +390,10 @@ impl Searcher {
         // 用户敲"限流 中间件"是想要同时含两个词的文档，不是含任意一个词都行。
         // 带引号的短语查询不受影响，QueryParser 会先切出短语再对词间加 AND。
         parser.set_conjunction_by_default();
-        let reader = index.reader()?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(reload_policy)
+            .try_into()?;
 
         Ok(Self {
             reader,
@@ -715,6 +750,27 @@ impl Searcher {
     /// 分叉在这里：没有操作符且只含普通输入字符时走 autocomplete 查询计划；引号等
     /// QueryParser 语法仍交回原解析器；`path:` / `mtime:` / `size:` / `OR` / `NOT`
     /// 等结构化操作符走下面的显式拼装。
+    /// 容错解析单段内容查询：正常查询直接走 tantivy `QueryParser`；
+    /// 遇到代码符号/Redis Key/IPv6（如 `billing:ledger`、`2605:52c0:2:872`、
+    /// `{billing}`、`NewFoo(nil`、`r.GET("/health"`）触发 `QueryParser` 语法错误或
+    /// 未知字段错误时，自动降级为小写清洗后的安全字面词合取查询，不再整次报错。
+    fn parse_query_resilient(&self, raw: &str) -> Result<Box<dyn Query>> {
+        match self.parser.parse_query(raw) {
+            Ok(q) => Ok(q),
+            Err(_) => {
+                let sanitized = sanitize_literal_query(raw);
+                if sanitized.is_empty() {
+                    Ok(Box::new(BooleanQuery::new(Vec::new())))
+                } else {
+                    Ok(self
+                        .parser
+                        .parse_query(&sanitized)
+                        .unwrap_or_else(|_| Box::new(BooleanQuery::new(Vec::new()))))
+                }
+            }
+        }
+    }
+
     fn build_queries(&self, query_str: &str) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
         let parsed = query::parse(query_str)?;
         if !parsed.has_operators {
@@ -724,8 +780,8 @@ impl Searcher {
                 return self.build_typeahead_queries(&normalized, &parts, prefix_last);
             }
             return Ok((
-                self.parser.parse_query(&normalized)?,
-                self.parser.parse_query(&normalized)?,
+                self.parse_query_resilient(&normalized)?,
+                self.parse_query_resilient(&normalized)?,
             ));
         }
         self.build_from_parsed(&parsed)
@@ -773,7 +829,7 @@ impl Searcher {
         }
 
         let stable_recall = Box::new(BooleanQuery::new(recall)) as Box<dyn Query>;
-        let relevance_boost = BoostQuery::new(self.parser.parse_query(query_str)?, 2.0);
+        let relevance_boost = BoostQuery::new(self.parse_query_resilient(query_str)?, 2.0);
         Ok((
             Box::new(BooleanQuery::new(vec![
                 (Occur::Must, stable_recall),
@@ -801,10 +857,11 @@ impl Searcher {
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
             for term in &group.content {
-                // 内容词原样交给主 QueryParser（同时查 name+content，短语/子词都由它处理）。
-                clauses.push((Occur::Must, self.parser.parse_query(term)?));
+                // 内容词原样交给主 QueryParser（同时查 name+content，短语/子词都由它处理），
+                // 遇到代码标点/未知字段前缀时自动降级为字面分词查询。
+                clauses.push((Occur::Must, self.parse_query_resilient(term)?));
                 // 再解析一份进高亮集合——Box<dyn Query> 不能克隆，只能重解析一次。
-                content_only.push((Occur::Should, self.parser.parse_query(term)?));
+                content_only.push((Occur::Should, self.parse_query_resilient(term)?));
             }
             for text in &group.texts {
                 let (retrieval_q, snippet_q) = self.build_text_query(text)?;
@@ -812,7 +869,7 @@ impl Searcher {
                 content_only.push((Occur::Should, snippet_q));
             }
             for term in &group.excluded {
-                clauses.push((Occur::MustNot, self.parser.parse_query(term)?));
+                clauses.push((Occur::MustNot, self.parse_query_resilient(term)?));
             }
             for path in &group.paths {
                 clauses.push((Occur::Must, self.build_path_query(path)?));
@@ -3873,6 +3930,47 @@ mod tests {
         assert!(page.hits[0].path.ends_with("lib.rs"));
         assert_eq!(page.hits[0].first_line, Some(3));
         assert_eq!(page.hits[0].first_page, None);
+        Ok(())
+    }
+
+    #[test]
+    fn resilient_query_handles_code_symbols_ipv6_and_redis_keys() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-resilient-")
+            .tempdir()?;
+        std::fs::write(
+            root.path().join("ops.go"),
+            r#"package ops
+// XADD {billing}:ledger transport switch
+// envoy ipv6 2605:52c0:2:872::1
+func wire() {
+    _ = NewSSUserAuthHandler(nil, cfg)
+    r.GET("/health", healthHandler)
+}
+"#,
+        )?;
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open_manual_reload(index_dir.path())?;
+
+        for q in [
+            "billing:ledger",
+            "2605:52c0:2:872",
+            "{billing} ledger",
+            "NewSSUserAuthHandler(nil",
+            "r.GET(\"/health\"",
+        ] {
+            let hits = searcher.search(q, 5)?;
+            assert_eq!(hits.len(), 1, "查询 {q:?} 应容错命中 ops.go");
+            assert!(hits[0].path.ends_with("ops.go"));
+        }
+
+        // 纯标点应安全返回 0 命中而非报错
+        assert!(searcher.search(":::", 5)?.is_empty());
+
+        // 显式内联过滤器语法错误仍必须严格报错
+        assert!(searcher.search("mtime:>abc", 5).is_err());
+        assert!(searcher.search("size:>10tb", 5).is_err());
         Ok(())
     }
 }

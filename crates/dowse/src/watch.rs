@@ -42,10 +42,30 @@ impl EventSource for NotifyEventSource {
             })
             .context("创建文件监听器失败")?;
 
+        let mut watched_count = 0usize;
+        let mut first_err: Option<anyhow::Error> = None;
         for root in roots {
-            watcher
+            match watcher
                 .watch(root, RecursiveMode::Recursive)
-                .with_context(|| format!("监听目录失败: {}", root.display()))?;
+                .with_context(|| format!("监听目录失败: {}", root.display()))
+            {
+                Ok(()) => watched_count += 1,
+                Err(err) => {
+                    crate::diag::log_warn(
+                        "watch",
+                        format!(
+                            "跳过无法监听的根目录 {}: {err:#}",
+                            crate::display_path(&root.to_string_lossy())
+                        ),
+                    );
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if !roots.is_empty() && watched_count == 0 {
+            return Err(first_err.expect("watched_count == 0 implies at least one error"));
         }
 
         Ok(Box::new(NotifyGuard { _watcher: watcher }))

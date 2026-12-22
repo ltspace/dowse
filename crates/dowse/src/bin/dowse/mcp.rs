@@ -6,7 +6,8 @@
 //! - 索引不存在/损坏时返回结构化的工具级错误（`isError: true` + 建库指引），不 panic。
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dowse::{
@@ -61,6 +62,64 @@ const MS_PER_WEEK: i64 = 7 * MS_PER_DAY;
 
 // ---------- 工具参数 ----------
 
+/// 兼容 LLM 传入逗号分隔字符串（`"md,pdf"`）或字符串数组（`["md", "pdf"]`）的扩展名反序列化器。
+/// 字段 Rust 类型仍保持 `Option<String>`，不改变生成的 MCP JSON Schema。
+fn deserialize_opt_csv_or_seq<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct CsvOrSeqVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CsvOrSeqVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a comma-separated string, an array of strings, or null")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, d: D2) -> std::result::Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            d.deserialize_any(self)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_owned()))
+        }
+
+        fn visit_string<E: serde::de::Error>(
+            self,
+            v: String,
+        ) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut items = Vec::new();
+            while let Some(elem) = seq.next_element::<String>()? {
+                items.push(elem);
+            }
+            Ok(Some(items.join(",")))
+        }
+    }
+
+    deserializer.deserialize_any(CsvOrSeqVisitor)
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchParams {
     /// 查询词，支持空格/逗号分隔多标签（AND 语义，如 `"dog", "cat"`）和 "短语查询"。
@@ -79,8 +138,10 @@ pub struct SearchParams {
     pub offset: Option<usize>,
     /// 只保留这些扩展名的结果（不含点）。逗号分隔可给多个，如 "md" 或 "md,pdf,txt"；
     /// 不需要按扩展名过滤就整个字段别传（传空串或纯逗号会报参数错误）
+    #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub ext: Option<String>,
     /// 排除这些扩展名的结果（不含点，逗号分隔，如 `"csv,log,json"`）；不需要排除请省略
+    #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub exclude_ext: Option<String>,
     /// 将搜索结果严格限定在该目录路径（含子目录）内部的文件，如 `"D:\\projects\\api"` 或 `"D:/projects/api"`。
     /// 自动兼容正反斜杠、大小写与 Windows `\\?\` 前缀，并强制要求精确目录分隔符边界（例如 `"D:\\docs"`
@@ -106,8 +167,10 @@ pub struct MultiSearchParams {
     #[schemars(range(min = 1, max = MAX_SEARCH_LIMIT))]
     pub limit: Option<usize>,
     /// 只保留这些扩展名的结果（不含点，逗号分隔，如 `"md,pdf,docx"`）；不需要过滤请省略
+    #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub ext: Option<String>,
     /// 排除这些扩展名的结果（不含点，逗号分隔，如 `"csv,log,json"`）；不需要排除请省略
+    #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub exclude_ext: Option<String>,
     /// 将所有子查询严格限定在该目录（含子目录）内部，如 `"D:/projects/api"`；不需要限定请省略
     pub path_prefix: Option<String>,
@@ -125,6 +188,7 @@ pub struct RecentFilesParams {
     /// 修改时间终点（含边界）：格式同 `since`；若传 `"YYYY-MM-DD"` 或 `"YYYY-MM"` 则包含该日/该月完整结束时刻。
     pub until: Option<String>,
     /// 只保留这些扩展名（不含点，逗号分隔，如 `"png,jpg,webp"` 或 `"md,pdf,docx,xlsx"`）；不需要过滤请省略
+    #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub ext: Option<String>,
     /// 按索引记录种类过滤：`"image"` 仅看截图与图片（含离线 OCR 文字摘录），`"text"` 仅看文档/代码/PDF/Office，
     /// 省略或传 `"all"` 表示全部
@@ -882,19 +946,14 @@ fn index_unavailable_result(err: &anyhow::Error) -> CallToolResult {
     }))
 }
 
-/// 打开 searcher 并 reload 到最新提交的段。读取类工具的公共开场：
-/// 每次请求都重新打开+reload，不缓存 Searcher 实例——浮窗侧随时可能提交新的段，
-/// 常驻一个 Searcher 会读到过期数据（见 docs/DESIGN-M5-MCP.md 第二节的并发约束）。
-///
-/// 返回 `Err(CallToolResult)` 而不是 `Err(McpError)`：索引不可用是工具级错误，
-/// 调用方直接 `return Ok(e)` 短路成功分支即可，
-/// 见上面 index_unavailable_result 的说明。
-fn open_and_reload(index_dir: &std::path::Path) -> Result<Searcher, CallToolResult> {
-    let searcher = Searcher::open(index_dir).map_err(|e| index_unavailable_result(&e))?;
-    searcher
-        .reload()
-        .map_err(|e| index_unavailable_result(&e))?;
-    Ok(searcher)
+/// 缓存的只读 `Searcher` 条目：绑定 `(index_dir, active_dir)`。
+/// - 同一激活代际内的增量提交只需调轻量 `searcher.reload()`，无需重复 mmap 整个索引；
+/// - 发生全量代际重建（`active_generation` 切换）或桌面端存储目录迁移（`index_dir` 变化）时，
+///   立即丢弃旧句柄并打开新代际，释放旧代际 mmap 锁以便后续清理。
+struct CachedSearcher {
+    index_dir: PathBuf,
+    active_dir: PathBuf,
+    searcher: Arc<Searcher>,
 }
 
 /// rmcp 3 为 MRTR 引入了 `CallToolResponse`，`Json<T>` 的转换结果也因此
@@ -925,6 +984,7 @@ enum IndexDirSource {
 #[derive(Clone)]
 pub struct DowseMcpServer {
     source: IndexDirSource,
+    searcher_cache: Arc<Mutex<Option<CachedSearcher>>>,
     prompt_router: PromptRouter<Self>,
 }
 
@@ -932,6 +992,7 @@ impl DowseMcpServer {
     pub fn new(index_dir: PathBuf) -> Self {
         Self {
             source: IndexDirSource::Pinned(index_dir),
+            searcher_cache: Arc::new(Mutex::new(None)),
             prompt_router: Self::prompt_router(),
         }
     }
@@ -939,6 +1000,7 @@ impl DowseMcpServer {
     pub fn from_data_dir(data_dir: PathBuf) -> Self {
         Self {
             source: IndexDirSource::ConfigDataDir(data_dir),
+            searcher_cache: Arc::new(Mutex::new(None)),
             prompt_router: Self::prompt_router(),
         }
     }
@@ -948,6 +1010,57 @@ impl DowseMcpServer {
             IndexDirSource::Pinned(path) => path.clone(),
             IndexDirSource::ConfigDataDir(data_dir) => dowse::resolve_index_dir(data_dir),
         }
+    }
+
+    fn clear_cache(&self) {
+        *self
+            .searcher_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// 按 `(index_dir, active_tantivy_dir)` 复用缓存的 `Arc<Searcher>` 并执行轻量 `reload()`；
+    /// 锁只在查/写缓存的微秒级临界区内持有，查询全程无锁并发。
+    fn acquire_searcher(&self, index_dir: &Path) -> Result<Arc<Searcher>, CallToolResult> {
+        let active_dir = match dowse::active_tantivy_dir(index_dir) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.clear_cache();
+                return Err(index_unavailable_result(&e));
+            }
+        };
+
+        let cached = {
+            let guard = self
+                .searcher_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .as_ref()
+                .filter(|entry| entry.index_dir == index_dir && entry.active_dir == active_dir)
+                .map(|entry| Arc::clone(&entry.searcher))
+        };
+
+        if let Some(searcher) = cached
+            && searcher.reload().is_ok()
+        {
+            return Ok(searcher);
+        }
+
+        let fresh = Arc::new(Searcher::open_manual_reload(index_dir).map_err(|e| {
+            self.clear_cache();
+            index_unavailable_result(&e)
+        })?);
+        let mut guard = self
+            .searcher_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some(CachedSearcher {
+            index_dir: index_dir.to_path_buf(),
+            active_dir,
+            searcher: Arc::clone(&fresh),
+        });
+        Ok(fresh)
     }
 }
 
@@ -990,48 +1103,58 @@ impl DowseMcpServer {
         }
         let sort_mode = parse_sort(sort.as_deref())?;
         let ext_tokens = parse_ext_tokens(ext.as_deref())?;
-        let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
-        let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
         let exclude_ext_tokens = parse_ext_tokens_named(exclude_ext.as_deref(), "exclude_ext")?;
-        let exclude_ext_refs: Vec<&str> = exclude_ext_tokens.iter().map(String::as_str).collect();
-        let exclude_exts = (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
-        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?.map(str::to_owned);
         let exclude_path_tokens = parse_exclude_paths(exclude_path.as_deref())?;
-        let exclude_path_refs: Vec<&str> = exclude_path_tokens.iter().map(String::as_str).collect();
-        let exclude_paths = (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-        let index_dir = self.resolve_index_dir();
-        let searcher = match open_and_reload(&index_dir) {
-            Ok(s) => s,
-            Err(tool_error) => return Ok(tool_error),
-        };
-        let page = searcher
-            .search_paged_with_filters(
-                &query,
-                limit,
-                offset,
-                sort_mode,
-                SearchFilters {
-                    ext_group,
-                    exclude_exts,
-                    path_prefix: clean_path_prefix,
-                    exclude_paths,
-                },
-            )
-            .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
+            let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+            let exclude_ext_refs: Vec<&str> =
+                exclude_ext_tokens.iter().map(String::as_str).collect();
+            let exclude_exts =
+                (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
+            let exclude_path_refs: Vec<&str> =
+                exclude_path_tokens.iter().map(String::as_str).collect();
+            let exclude_paths =
+                (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-        // 只有相关性排序下 BM25 分数才有意义；mtime/size 排序时不带 score。
-        let include_score = sort_mode == SortMode::Relevance;
-        json_tool_result(SearchOutput {
-            hits: page
-                .hits
-                .into_iter()
-                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                .map(|hit| to_search_hit_out(hit, include_score))
-                .collect(),
-            total_hits: page.total,
-            total_docs: searcher.num_docs(),
+            let index_dir = this.resolve_index_dir();
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let page = searcher
+                .search_paged_with_filters(
+                    &query,
+                    limit,
+                    offset,
+                    sort_mode,
+                    SearchFilters {
+                        ext_group,
+                        exclude_exts,
+                        path_prefix: clean_path_prefix.as_deref(),
+                        exclude_paths,
+                    },
+                )
+                .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
+
+            // 只有相关性排序下 BM25 分数才有意义；mtime/size 排序时不带 score。
+            let include_score = sort_mode == SortMode::Relevance;
+            json_tool_result(SearchOutput {
+                hits: page
+                    .hits
+                    .into_iter()
+                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
+                    .map(|hit| to_search_hit_out(hit, include_score))
+                    .collect(),
+                total_hits: page.total,
+                total_docs: searcher.num_docs(),
+            })
         })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 
     #[tool(
@@ -1073,49 +1196,59 @@ impl DowseMcpServer {
             ));
         }
         let ext_tokens = parse_ext_tokens(ext.as_deref())?;
-        let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
-        let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
         let exclude_ext_tokens = parse_ext_tokens_named(exclude_ext.as_deref(), "exclude_ext")?;
-        let exclude_ext_refs: Vec<&str> = exclude_ext_tokens.iter().map(String::as_str).collect();
-        let exclude_exts = (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
-        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?.map(str::to_owned);
         let exclude_path_tokens = parse_exclude_paths(exclude_path.as_deref())?;
-        let exclude_path_refs: Vec<&str> = exclude_path_tokens.iter().map(String::as_str).collect();
-        let exclude_paths = (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-        let index_dir = self.resolve_index_dir();
-        let searcher = match open_and_reload(&index_dir) {
-            Ok(s) => s,
-            Err(tool_error) => return Ok(tool_error),
-        };
-        let fused = searcher
-            .multi_search_rrf_with_filters(
-                &queries,
-                limit,
-                SearchFilters {
-                    ext_group,
-                    exclude_exts,
-                    path_prefix: clean_path_prefix,
-                    exclude_paths,
-                },
-            )
-            .map_err(|e| McpError::invalid_params(format!("多路查询失败：{e}"), None))?;
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
+            let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
+            let exclude_ext_refs: Vec<&str> =
+                exclude_ext_tokens.iter().map(String::as_str).collect();
+            let exclude_exts =
+                (!exclude_ext_refs.is_empty()).then_some(exclude_ext_refs.as_slice());
+            let exclude_path_refs: Vec<&str> =
+                exclude_path_tokens.iter().map(String::as_str).collect();
+            let exclude_paths =
+                (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-        json_tool_result(MultiSearchOutput {
-            hits: fused
-                .hits
-                .into_iter()
-                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                .map(to_multi_search_hit_out)
-                .collect(),
-            per_query_totals: fused
-                .per_query_totals
-                .into_iter()
-                .map(to_query_hit_stat_out)
-                .collect(),
-            unique_candidates: fused.unique_candidates,
-            total_docs: searcher.num_docs(),
+            let index_dir = this.resolve_index_dir();
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let fused = searcher
+                .multi_search_rrf_with_filters(
+                    &queries,
+                    limit,
+                    SearchFilters {
+                        ext_group,
+                        exclude_exts,
+                        path_prefix: clean_path_prefix.as_deref(),
+                        exclude_paths,
+                    },
+                )
+                .map_err(|e| McpError::invalid_params(format!("多路查询失败：{e}"), None))?;
+
+            json_tool_result(MultiSearchOutput {
+                hits: fused
+                    .hits
+                    .into_iter()
+                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
+                    .map(to_multi_search_hit_out)
+                    .collect(),
+                per_query_totals: fused
+                    .per_query_totals
+                    .into_iter()
+                    .map(to_query_hit_stat_out)
+                    .collect(),
+                unique_candidates: fused.unique_candidates,
+                total_docs: searcher.num_docs(),
+            })
         })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 
     #[tool(
@@ -1189,43 +1322,49 @@ impl DowseMcpServer {
         };
 
         let ext_tokens = parse_ext_tokens(ext.as_deref())?;
-        let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
-        let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
-        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?;
+        let clean_path_prefix = parse_clean_path_prefix(path_prefix.as_deref())?.map(str::to_owned);
         let excerpt_chars = if include_excerpt.unwrap_or(true) {
             DEFAULT_RECENT_EXCERPT_CHARS
         } else {
             0
         };
 
-        let index_dir = self.resolve_index_dir();
-        let searcher = match open_and_reload(&index_dir) {
-            Ok(s) => s,
-            Err(tool_error) => return Ok(tool_error),
-        };
-        let page = searcher
-            .recent_files(&RecentFilesOptions {
-                since_unix_ms,
-                until_unix_ms,
-                ext_group,
-                kind: normalized_kind.as_deref(),
-                path_prefix: clean_path_prefix,
-                limit,
-                offset,
-                excerpt_chars,
-            })
-            .map_err(|e| McpError::invalid_params(format!("时间线查询参数错误：{e}"), None))?;
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
+            let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
 
-        json_tool_result(RecentFilesOutput {
-            hits: page
-                .hits
-                .into_iter()
-                .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                .map(to_recent_file_hit_out)
-                .collect(),
-            total_hits: page.total,
-            total_docs: searcher.num_docs(),
+            let index_dir = this.resolve_index_dir();
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let page = searcher
+                .recent_files(&RecentFilesOptions {
+                    since_unix_ms,
+                    until_unix_ms,
+                    ext_group,
+                    kind: normalized_kind.as_deref(),
+                    path_prefix: clean_path_prefix.as_deref(),
+                    limit,
+                    offset,
+                    excerpt_chars,
+                })
+                .map_err(|e| McpError::invalid_params(format!("时间线查询参数错误：{e}"), None))?;
+
+            json_tool_result(RecentFilesOutput {
+                hits: page
+                    .hits
+                    .into_iter()
+                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
+                    .map(to_recent_file_hit_out)
+                    .collect(),
+                total_hits: page.total,
+                total_docs: searcher.num_docs(),
+            })
         })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 
     #[tool(
@@ -1262,26 +1401,31 @@ impl DowseMcpServer {
             ));
         }
 
-        let index_dir = self.resolve_index_dir();
-        let searcher = match open_and_reload(&index_dir) {
-            Ok(s) => s,
-            Err(tool_error) => return Ok(tool_error),
-        };
-        let detail = searcher
-            .preview_windows(&path, &query, max_windows)
-            .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let index_dir = this.resolve_index_dir();
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let detail = searcher
+                .preview_windows(&path, &query, max_windows)
+                .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
 
-        match detail {
-            Some(detail) => json_tool_result(to_preview_output(detail)),
-            // 路径本身没问题（不是参数错误），是索引里当下就是找不到这篇——
-            // 文件可能已被删除、或改名后索引还没重新收录。跟"索引不可用"一样，
-            // 是运行时状态问题，agent 应该看得到，所以也是工具级错误。
-            None => Ok(CallToolResult::structured_error(json!({
-                "error": "path_not_found",
-                "message": format!("索引里找不到这个路径：{path}"),
-                "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
-            }))),
-        }
+            match detail {
+                Some(detail) => json_tool_result(to_preview_output(detail)),
+                // 路径本身没问题（不是参数错误），是索引里当下就是找不到这篇——
+                // 文件可能已被删除、或改名后索引还没重新收录。跟"索引不可用"一样，
+                // 是运行时状态问题，agent 应该看得到，所以也是工具级错误。
+                None => Ok(CallToolResult::structured_error(json!({
+                    "error": "path_not_found",
+                    "message": format!("索引里找不到这个路径：{path}"),
+                    "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
+                }))),
+            }
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 
     #[tool(
@@ -1315,27 +1459,32 @@ impl DowseMcpServer {
             ));
         }
 
-        let index_dir = self.resolve_index_dir();
-        let searcher = match open_and_reload(&index_dir) {
-            Ok(s) => s,
-            Err(tool_error) => return Ok(tool_error),
-        };
-        match searcher
-            .read_indexed_content_chunk(&path, offset_chars.unwrap_or(0), max_chars)
-            .map_err(|e| McpError::internal_error(format!("读取索引正文失败：{e}"), None))?
-        {
-            Some(chunk) => json_tool_result(ReadFileChunkOutput {
-                content: chunk.content,
-                offset_chars: chunk.offset_chars,
-                returned_chars: chunk.returned_chars,
-                next_offset_chars: chunk.next_offset_chars,
-            }),
-            None => Ok(CallToolResult::structured_error(json!({
-                "error": "path_not_found",
-                "message": format!("索引里找不到这个路径：{path}"),
-                "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
-            }))),
-        }
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let index_dir = this.resolve_index_dir();
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            match searcher
+                .read_indexed_content_chunk(&path, offset_chars.unwrap_or(0), max_chars)
+                .map_err(|e| McpError::internal_error(format!("读取索引正文失败：{e}"), None))?
+            {
+                Some(chunk) => json_tool_result(ReadFileChunkOutput {
+                    content: chunk.content,
+                    offset_chars: chunk.offset_chars,
+                    returned_chars: chunk.returned_chars,
+                    next_offset_chars: chunk.next_offset_chars,
+                }),
+                None => Ok(CallToolResult::structured_error(json!({
+                    "error": "path_not_found",
+                    "message": format!("索引里找不到这个路径：{path}"),
+                    "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
+                }))),
+            }
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 
     #[tool(
@@ -1344,11 +1493,16 @@ impl DowseMcpServer {
         annotations(title = "索引状态", read_only_hint = true)
     )]
     async fn index_status(&self) -> Result<CallToolResult, McpError> {
-        let index_dir = self.resolve_index_dir();
-        match core_index_status(&index_dir) {
-            Ok(status) => json_tool_result(to_index_status_output(status)),
-            Err(e) => Ok(index_unavailable_result(&e)),
-        }
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
+            let index_dir = this.resolve_index_dir();
+            match core_index_status(&index_dir) {
+                Ok(status) => json_tool_result(to_index_status_output(status)),
+                Err(e) => Ok(index_unavailable_result(&e)),
+            }
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
     }
 }
 
@@ -2255,5 +2409,135 @@ mod tests {
         assert_eq!(multi.hits.len(), 1);
         assert!(multi.hits[0].path.ends_with("handler.rs"));
         assert_eq!(multi.hits[0].first_line, Some(2));
+    }
+
+    #[test]
+    fn params_deserialize_ext_and_exclude_ext_as_csv_or_array() {
+        let csv_search: SearchParams = serde_json::from_value(json!({
+            "query": "hello",
+            "ext": "md,pdf",
+            "exclude_ext": "log,json"
+        }))
+        .unwrap();
+        assert_eq!(csv_search.ext.as_deref(), Some("md,pdf"));
+        assert_eq!(csv_search.exclude_ext.as_deref(), Some("log,json"));
+
+        let seq_search: SearchParams = serde_json::from_value(json!({
+            "query": "hello",
+            "ext": ["md", "pdf"],
+            "exclude_ext": ["log", "json"]
+        }))
+        .unwrap();
+        assert_eq!(seq_search.ext.as_deref(), Some("md,pdf"));
+        assert_eq!(seq_search.exclude_ext.as_deref(), Some("log,json"));
+
+        let seq_multi: MultiSearchParams = serde_json::from_value(json!({
+            "queries": ["hello"],
+            "ext": ["go", "rs"],
+            "exclude_ext": ["csv"]
+        }))
+        .unwrap();
+        assert_eq!(seq_multi.ext.as_deref(), Some("go,rs"));
+        assert_eq!(seq_multi.exclude_ext.as_deref(), Some("csv"));
+
+        // 空数组与空串保持一致：反序列化为 Some("") 并由 parse_ext_tokens 拒绝
+        let empty_seq: SearchParams = serde_json::from_value(json!({
+            "query": "hello",
+            "ext": []
+        }))
+        .unwrap();
+        assert_eq!(empty_seq.ext.as_deref(), Some(""));
+        assert!(parse_ext_tokens(empty_seq.ext.as_deref()).is_err());
+    }
+
+    #[tokio::test]
+    async fn mcp_searcher_cache_reloads_incremental_and_switches_generation() {
+        let index_dir = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("dowse-mcp-cache-")
+            .tempdir()
+            .unwrap();
+        std::fs::write(root.path().join("alpha.md"), "alpha_marker_001").unwrap();
+        dowse::rebuild_index(index_dir.path(), root.path()).unwrap();
+
+        let server = DowseMcpServer::new(index_dir.path().to_path_buf());
+
+        // 1) 并发查询复用同一份 Arc<Searcher>
+        let (r1, r2) = tokio::join!(
+            server.search(Parameters(SearchParams {
+                query: "alpha_marker_001".to_owned(),
+                ..Default::default()
+            })),
+            server.search(Parameters(SearchParams {
+                query: "alpha_marker_001".to_owned(),
+                ..Default::default()
+            })),
+        );
+        let o1: SearchOutput = r1.unwrap().into_typed().unwrap();
+        let o2: SearchOutput = r2.unwrap().into_typed().unwrap();
+        assert_eq!(o1.total_hits, 1);
+        assert_eq!(o2.total_hits, 1);
+
+        let ptr_before = {
+            let guard = server.searcher_cache.lock().unwrap();
+            Arc::as_ptr(&guard.as_ref().unwrap().searcher) as usize
+        };
+
+        // 2) 同代际增量提交：缓存命中 + reload() 立即看到新文档，指针不变
+        let beta_path = root.path().join("beta.md");
+        std::fs::write(&beta_path, "beta_incremental_002").unwrap();
+        {
+            let mut updater = dowse::IndexUpdater::open(index_dir.path()).unwrap();
+            let canonical_beta = beta_path.canonicalize().unwrap();
+            updater
+                .apply(&[dowse::PendingChange {
+                    path: canonical_beta,
+                    op: dowse::PendingOp::Upsert,
+                }])
+                .unwrap();
+        }
+        let o_inc: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "beta_incremental_002".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(o_inc.total_hits, 1);
+
+        let ptr_after_inc = {
+            let guard = server.searcher_cache.lock().unwrap();
+            Arc::as_ptr(&guard.as_ref().unwrap().searcher) as usize
+        };
+        assert_eq!(
+            ptr_before, ptr_after_inc,
+            "同代际增量提交应复用已缓存 Searcher"
+        );
+
+        // 3) 全量代际重建：active_tantivy_dir 变化后自动切换新代际并读到新文档
+        std::fs::write(root.path().join("gamma.md"), "gamma_rebuild_003").unwrap();
+        dowse::rebuild_index(index_dir.path(), root.path()).unwrap();
+
+        let o_gen: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "gamma_rebuild_003".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(o_gen.total_hits, 1);
+
+        let ptr_after_gen = {
+            let guard = server.searcher_cache.lock().unwrap();
+            Arc::as_ptr(&guard.as_ref().unwrap().searcher) as usize
+        };
+        assert_ne!(
+            ptr_after_inc, ptr_after_gen,
+            "全量代际切换后应替换缓存 Searcher 以释放旧代际句柄"
+        );
     }
 }
