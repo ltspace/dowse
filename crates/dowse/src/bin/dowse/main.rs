@@ -37,6 +37,9 @@ enum Command {
         /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
+        /// 确认覆盖已有多根目录全局索引或允许将临时目录写入全局索引
+        #[arg(long)]
+        force: bool,
     },
     /// 增量补扫：往已有索引里再加一个根目录，只索引这个新目录，不动其它已注册的根
     /// （对比 `index` 会删掉整个索引从头重建）
@@ -242,6 +245,77 @@ fn index_dir() -> Result<PathBuf> {
     Ok(dowse::resolve_index_dir(&default_data_dir()?))
 }
 
+fn has_index_dir_env_override() -> bool {
+    std::env::var("DOWSE_INDEX_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn normalize_guard_path(path: &Path) -> String {
+    let raw = display_path(&path.to_string_lossy());
+    let mut normalized = raw.replace('/', "\\");
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    if cfg!(windows) {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized
+    }
+}
+
+fn is_same_or_inside_path(target: &Path, base: &Path) -> bool {
+    let target_canon = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let base_canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    let t = normalize_guard_path(&target_canon);
+    let b = normalize_guard_path(&base_canon);
+    if t == b {
+        return true;
+    }
+    let sep = if b.ends_with('\\') { "" } else { "\\" };
+    t.starts_with(&format!("{b}{sep}"))
+}
+
+/// 保护全局主力索引不被误覆盖：未设置 `DOWSE_INDEX_DIR` 且未显式传 `--force` 时，
+/// 1) 拒绝把系统临时目录（`%TEMP%` / `temp_dir`）内的测试目录写进全局索引；
+/// 2) 当全局索引已注册 >= 2 个根目录时，拒绝用 `dowse index` 单目录重建清空其余根目录。
+fn validate_global_index_overwrite(
+    has_env_override: bool,
+    force: bool,
+    target_dir: &Path,
+    existing_roots: &[PathBuf],
+    temp_dir: &Path,
+) -> Result<()> {
+    if has_env_override || force {
+        return Ok(());
+    }
+    if is_same_or_inside_path(target_dir, temp_dir) {
+        anyhow::bail!(
+            "拒绝将临时目录写入全局 Dowse 索引：{}\n\
+             测试或沙箱请显式设置环境变量 DOWSE_INDEX_DIR=<隔离索引目录>；\n\
+             如确实要写入全局索引，请追加 --force。",
+            display_path(&target_dir.to_string_lossy())
+        );
+    }
+    if existing_roots.len() >= 2 {
+        let shown = display_path(&target_dir.to_string_lossy());
+        anyhow::bail!(
+            "拒绝覆盖全局多根目录索引：当前全局索引已注册 {} 个目录，\
+             执行 `dowse index` 会清空其余全部目录，仅保留 `{}`。\n\
+             新增目录请用：dowse add \"{}\"\n\
+             增量对账请用：dowse roots reconcile\n\
+             隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n\
+             如确实要清空并重建全局索引，请追加 --force。",
+            existing_roots.len(),
+            shown,
+            shown
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     dowse::install_quiet_extract_panic_hook();
     let cli = Cli::parse();
@@ -251,15 +325,25 @@ fn main() -> Result<()> {
             dir,
             gitignore,
             ocr,
+            force,
         } => {
             let dir = dir.canonicalize().context("目标目录不存在")?;
+            let idx_dir = index_dir()?;
+            let existing_roots = registered_roots(&idx_dir).unwrap_or_default();
+            validate_global_index_overwrite(
+                has_index_dir_env_override(),
+                force,
+                &dir,
+                &existing_roots,
+                &std::env::temp_dir(),
+            )?;
             let root_opts = RootOptions {
                 respect_gitignore: gitignore,
                 ocr_enabled: ocr,
             };
             println!("索引目标: {}", dir.display());
             if gitignore.is_some() || ocr.is_some() {
-                let rules = load_rules(&index_dir()?);
+                let rules = load_rules(&idx_dir);
                 println!(
                     "根目录策略: .gitignore={}, 离线 OCR={}",
                     flag_cn(root_opts.effective_respect_gitignore(&rules)),
@@ -269,11 +353,8 @@ fn main() -> Result<()> {
             // 核心层已经把回调频率降到每 PROGRESS_INTERVAL(50) 个文件一次，
             // 这里再降频到每千个文件（是 50 的整数倍）打一行，避免大目录把
             // 终端刷屏。
-            let stats = rebuild_index_with_options_and_progress(
-                &index_dir()?,
-                &dir,
-                root_opts,
-                |progress| {
+            let stats =
+                rebuild_index_with_options_and_progress(&idx_dir, &dir, root_opts, |progress| {
                     if progress.stage == IndexStage::Indexing
                         && progress.processed > 0
                         && progress.processed.is_multiple_of(1000)
@@ -284,8 +365,7 @@ fn main() -> Result<()> {
                             println!("  已处理 {} 个文件…", progress.processed);
                         }
                     }
-                },
-            )?;
+                })?;
             if stats.skipped_oversize > 0 {
                 println!(
                     "完成: 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s",
@@ -302,7 +382,7 @@ fn main() -> Result<()> {
             // 命令，用户期望它退出时索引就是完整状态，而不是留一堆图片"回头再说"
             // （常驻的托盘程序不需要这一步，图片交给后台 worker 池慢慢消化）。
             if root_opts.effective_ocr_enabled() {
-                let ocr_stats = drain_ocr_queue(&index_dir()?, DEFAULT_WORKERS)?;
+                let ocr_stats = drain_ocr_queue(&idx_dir, DEFAULT_WORKERS)?;
                 print_ocr_stats(ocr_stats);
             }
         }
@@ -1174,4 +1254,93 @@ pub(crate) fn wrap_highlight_ranges(
 /// 终端里把命中区间染成黄色，并把换行压成空格（结果行是单行展示）。
 fn render_snippet(fragment: &str, ranges: &[std::ops::Range<usize>]) -> String {
     wrap_highlight_ranges(fragment, ranges, "\x1b[33;1m", "\x1b[0m").replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_overwrite_guard_allows_when_env_override_or_force() {
+        let temp_dir = PathBuf::from(r"C:\Users\demo\AppData\Local\Temp");
+        let target_in_temp = temp_dir.join("sandbox-test");
+        let multi_roots = vec![PathBuf::from(r"C:\repo-a"), PathBuf::from(r"C:\repo-b")];
+
+        // DOWSE_INDEX_DIR set -> allowed even for temp target and multi-root overwrite.
+        assert!(
+            validate_global_index_overwrite(true, false, &target_in_temp, &multi_roots, &temp_dir)
+                .is_ok()
+        );
+        // --force set -> allowed even without env override.
+        assert!(
+            validate_global_index_overwrite(false, true, &target_in_temp, &multi_roots, &temp_dir)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn global_overwrite_guard_allows_zero_or_one_non_temp_root() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let normal_dir = PathBuf::from(r"C:\Users\demo\Documents");
+        assert!(
+            validate_global_index_overwrite(false, false, &normal_dir, &[], temp_dir.path())
+                .is_ok()
+        );
+        assert!(
+            validate_global_index_overwrite(
+                false,
+                false,
+                &normal_dir,
+                &[PathBuf::from(r"C:\Users\demo\Notes")],
+                temp_dir.path()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn global_overwrite_guard_rejects_multi_root_wipe_without_force() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let normal_dir = PathBuf::from(r"C:\Users\demo\Documents");
+        let multi_roots = vec![
+            PathBuf::from(r"C:\Users\demo\RepoA"),
+            PathBuf::from(r"C:\Users\demo\RepoB"),
+        ];
+        let err = validate_global_index_overwrite(
+            false,
+            false,
+            &normal_dir,
+            &multi_roots,
+            temp_dir.path(),
+        )
+        .expect_err("expected multi-root global overwrite to be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("dowse add"), "unexpected message: {msg}");
+        assert!(msg.contains("DOWSE_INDEX_DIR"), "unexpected message: {msg}");
+        assert!(msg.contains("--force"), "unexpected message: {msg}");
+    }
+
+    #[test]
+    fn global_overwrite_guard_rejects_temp_target_even_with_zero_or_one_root() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let nested_temp = temp_dir
+            .path()
+            .join("life-archive-test-123")
+            .join("sources");
+        std::fs::create_dir_all(&nested_temp).expect("mkdir");
+
+        for existing in [vec![], vec![PathBuf::from(r"C:\Users\demo\Knowledge")]] {
+            let err = validate_global_index_overwrite(
+                false,
+                false,
+                &nested_temp,
+                &existing,
+                temp_dir.path(),
+            )
+            .expect_err("expected temp target into global index to be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("DOWSE_INDEX_DIR"), "unexpected message: {msg}");
+            assert!(msg.contains("--force"), "unexpected message: {msg}");
+        }
+    }
 }
