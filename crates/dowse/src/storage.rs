@@ -267,7 +267,8 @@ impl StorageFilter {
     /// 若返回 `false`，遍历 `root` 下的任何子文件都绝不可能命中索引产物，可跳过逐文件检查。
     pub(crate) fn overlaps_root(&self, root: &Path) -> bool {
         let root_norm = normalize_for_compare(root);
-        if self.index_dir_norm.starts_with(&root_norm) || root_norm.starts_with(&self.index_dir_norm)
+        if self.index_dir_norm.starts_with(&root_norm)
+            || root_norm.starts_with(&self.index_dir_norm)
         {
             return true;
         }
@@ -282,14 +283,12 @@ impl StorageFilter {
     /// 判断路径是否为当前索引存储产物；先按文件名/纯路径快速短路，尽量避免系统调用。
     pub(crate) fn is_artifact(&self, path: &Path) -> bool {
         let cand_raw_lower = if cfg!(windows) {
-            PathBuf::from(
-                crate::display_path(&path.to_string_lossy())
-                    .to_ascii_lowercase(),
-            )
+            PathBuf::from(crate::display_path(&path.to_string_lossy()).to_ascii_lowercase())
         } else {
             PathBuf::from(crate::display_path(&path.to_string_lossy()))
         };
-        if cand_raw_lower == self.index_dir_norm || cand_raw_lower.starts_with(&self.index_dir_norm) {
+        if cand_raw_lower == self.index_dir_norm || cand_raw_lower.starts_with(&self.index_dir_norm)
+        {
             return true;
         }
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -338,13 +337,16 @@ pub fn is_storage_artifact(path: &Path, index_dir: &Path) -> bool {
         return false;
     };
     let eq_name = |target: &Path| {
-        target.file_name().and_then(|n| n.to_str()).is_some_and(|t| {
-            if cfg!(windows) {
-                t.eq_ignore_ascii_case(cand_name)
-            } else {
-                t == cand_name
-            }
-        })
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|t| {
+                if cfg!(windows) {
+                    t.eq_ignore_ascii_case(cand_name)
+                } else {
+                    t == cand_name
+                }
+            })
     };
     let is_staging = cand_name.starts_with(MIGRATE_STAGING_PREFIX);
     if !eq_name(&meta) && !eq_name(&rules) && !eq_name(&ocr) && !is_staging {
@@ -911,8 +913,7 @@ mod tests {
         assert!(nested_filter.is_artifact(&rules_sibling_path(&nested_index)));
         assert!(nested_filter.is_artifact(&ocr_queue_sibling_path(&nested_index)));
         assert!(
-            nested_filter
-                .is_artifact(&root_a.path().join("dowse-data").join(".dowse-migrate-123"))
+            nested_filter.is_artifact(&root_a.path().join("dowse-data").join(".dowse-migrate-123"))
         );
         assert!(!nested_filter.is_artifact(&root_a.path().join("notes.md")));
         Ok(())

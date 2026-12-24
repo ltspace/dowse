@@ -206,12 +206,13 @@ pub fn index_root_incremental_with_options_and_progress(
         &mut on_progress,
     );
 
-    let (indexed, skipped, skipped_oversize) = updater.upsert_root_files_with_options_and_progress(
-        &new_root,
-        &files,
-        effective_opts.effective_ocr_enabled(),
-        on_progress,
-    )?;
+    let (indexed, skipped, skipped_oversize) = updater
+        .upsert_root_files_with_options_and_progress(
+            &new_root,
+            &files,
+            effective_opts.effective_ocr_enabled(),
+            on_progress,
+        )?;
 
     // 顺序不变量：upsert 全部落盘后才登记 meta（见函数级文档）。顺带把这次若走了
     // 快车道拿到的 USN 游标基线补进 meta（只补缺失的卷）。已注册的根重复补扫时

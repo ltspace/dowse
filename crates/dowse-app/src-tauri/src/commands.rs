@@ -518,9 +518,7 @@ fn classify_inspect_advisories(
         advisories.push("user_profile_root".to_string());
     }
     let lower = clean_path.replace('/', "\\").to_ascii_lowercase();
-    let is_appdata = lower
-        .split('\\')
-        .any(|seg| seg == "appdata");
+    let is_appdata = lower.split('\\').any(|seg| seg == "appdata");
     let is_sys_dir = lower.starts_with(r"c:\windows")
         || lower == r"c:\program files"
         || lower.starts_with(r"c:\program files\")
@@ -1033,7 +1031,8 @@ pub async fn set_indexed_root_options(
             let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
             let root = crate::rebuild::resolve_registered_root(&index_dir, &dir)?;
             let rules = dowse::load_rules(&index_dir);
-            let mut next_opts = dowse::root_options_for(&index_dir, &root).map_err(|e| e.to_string())?;
+            let mut next_opts =
+                dowse::root_options_for(&index_dir, &root).map_err(|e| e.to_string())?;
             if let Some(v) = respect_gitignore {
                 next_opts.respect_gitignore = Some(v);
             }

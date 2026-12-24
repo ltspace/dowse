@@ -76,10 +76,7 @@ impl SharedOcrBatch {
             .batch_started
             .is_some_and(|t| t.elapsed() >= OCR_BATCH_WINDOW);
         let flush_items = !self.items.is_empty()
-            && (force
-                || idle_and_drained
-                || self.items.len() >= OCR_BATCH_MAX
-                || window_elapsed);
+            && (force || idle_and_drained || self.items.len() >= OCR_BATCH_MAX || window_elapsed);
         let save_dirty_only = !flush_items
             && self.dirty_queue_since_save > 0
             && (force
@@ -231,9 +228,7 @@ fn maybe_flush_shared(
 
     if let Some(mut to_commit) = items {
         flush_batch(&mut to_commit, queue, updater, counters, on_progress);
-    } else if dirty_only
-        && let Err(err) = queue.save()
-    {
+    } else if dirty_only && let Err(err) = queue.save() {
         crate::diag::log_warn("ocr", format!("OCR 队列进度落盘失败: {err:#}"));
     }
 }

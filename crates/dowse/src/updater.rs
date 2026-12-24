@@ -296,7 +296,12 @@ impl IndexUpdater {
                         Ok(())
                     }
                 },
-                || this.writer_mut()?.commit().map(|_| ()).context("增量提交失败"),
+                || {
+                    this.writer_mut()?
+                        .commit()
+                        .map(|_| ())
+                        .context("增量提交失败")
+                },
             )?;
             Ok(outcome)
         })
@@ -499,7 +504,12 @@ impl IndexUpdater {
                         Ok(())
                     }
                 },
-                || this.writer_mut()?.commit().map(|_| ()).context("增量补扫提交失败"),
+                || {
+                    this.writer_mut()?
+                        .commit()
+                        .map(|_| ())
+                        .context("增量补扫提交失败")
+                },
             )?;
             Ok((indexed, skipped, skipped_oversize))
         })
@@ -536,7 +546,9 @@ impl IndexUpdater {
                     )?;
                 }
             }
-            this.writer_mut()?.commit().context("OCR 批量结果提交失败")?;
+            this.writer_mut()?
+                .commit()
+                .context("OCR 批量结果提交失败")?;
             Ok(())
         })
     }

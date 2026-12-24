@@ -4013,7 +4013,9 @@ func wire() {
     #[test]
     fn preview_and_read_chunk_accept_both_verbatim_and_plain_paths() -> Result<()> {
         let index_dir = tempfile::tempdir()?;
-        let root = tempfile::Builder::new().prefix("dowse-pathnorm-").tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-pathnorm-")
+            .tempdir()?;
         let file = root.path().join("note.md");
         std::fs::write(&file, "第一行内容 path_norm_probe\n第二行正文")?;
         let canon_root = root.path().canonicalize()?;
@@ -4027,11 +4029,17 @@ func wire() {
 
         for candidate in [verbatim.as_str(), plain.as_str()] {
             let p1 = searcher.preview(candidate, "path_norm_probe")?;
-            assert!(p1.as_ref().is_some_and(|h| h.snippet.contains("path_norm_probe")));
+            assert!(
+                p1.as_ref()
+                    .is_some_and(|h| h.snippet.contains("path_norm_probe"))
+            );
             let p2 = searcher.preview_windows(candidate, "path_norm_probe", 3)?;
             assert!(p2.as_ref().is_some_and(|d| d.match_count >= 1));
             let c = searcher.read_indexed_content_chunk(candidate, 0, 50)?;
-            assert!(c.as_ref().is_some_and(|ch| ch.content.contains("path_norm_probe")));
+            assert!(
+                c.as_ref()
+                    .is_some_and(|ch| ch.content.contains("path_norm_probe"))
+            );
         }
         Ok(())
     }

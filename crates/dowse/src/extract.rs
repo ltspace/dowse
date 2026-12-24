@@ -1117,7 +1117,11 @@ mod tests {
 
         // 5) Mixed binary file wearing .log extension should return None
         let bin_path = dir.path().join("DumpStack.log");
-        fs::write(&bin_path, b"SQLite format 3\0\x10\0\x01\x01\0@  \0\0\x01\x02").unwrap();
+        fs::write(
+            &bin_path,
+            b"SQLite format 3\0\x10\0\x01\x01\0@  \0\0\x01\x02",
+        )
+        .unwrap();
         assert!(read_text_smart(&bin_path).is_none());
 
         // 6) UTF-32LE BOM must not be misread as UTF-16LE

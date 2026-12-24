@@ -100,7 +100,10 @@ impl<'a> MixedTokenStream<'a> {
                 self.token.position = self.position;
                 self.token.position_length = 1;
                 self.token.text.clear();
-                for lower in self.text[offset_from..offset_to].chars().flat_map(char::to_lowercase) {
+                for lower in self.text[offset_from..offset_to]
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                {
                     self.token.text.push(lower);
                 }
                 self.position += 1;
@@ -115,7 +118,10 @@ impl<'a> MixedTokenStream<'a> {
             self.token.position = self.position;
             self.token.position_length = 1;
             self.token.text.clear();
-            for lower in self.text[offset_from..end].chars().flat_map(char::to_lowercase) {
+            for lower in self.text[offset_from..end]
+                .chars()
+                .flat_map(char::to_lowercase)
+            {
                 self.token.text.push(lower);
             }
             self.position += 1;
@@ -649,7 +655,9 @@ mod tests {
         let mut last_auto_pos = 0usize;
         while auto_stream.advance() {
             let tok = auto_stream.token();
-            assert!(!tok.text.is_empty() && tok.text.chars().count() <= AUTOCOMPLETE_MAX_PREFIX_CHARS);
+            assert!(
+                !tok.text.is_empty() && tok.text.chars().count() <= AUTOCOMPLETE_MAX_PREFIX_CHARS
+            );
             last_auto_pos = tok.position;
             auto_count += 1;
         }

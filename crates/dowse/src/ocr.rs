@@ -319,8 +319,6 @@ mod engine_impl {
         Ok(stream)
     }
 
-
-
     fn extract_ocr_lines(result: &OcrResult) -> windows::core::Result<Vec<String>> {
         if let Ok(lines) = result.Lines() {
             let count = lines.Size().unwrap_or(0);
@@ -387,26 +385,23 @@ mod engine_impl {
 
             let mut tile_groups: Vec<Vec<String>> = Vec::with_capacity(plan.tiles.len());
             for (idx, tile) in plan.tiles.iter().enumerate() {
-                let transform = BitmapTransform::new().map_err(|e| {
-                    anyhow::anyhow!("创建图片裁剪变换失败 {}: {e}", path.display())
-                })?;
+                let transform = BitmapTransform::new()
+                    .map_err(|e| anyhow::anyhow!("创建图片裁剪变换失败 {}: {e}", path.display()))?;
                 if plan.needs_scale {
                     let (sw, sh) = if exif_swapped {
                         (plan.scaled_h, plan.scaled_w)
                     } else {
                         (plan.scaled_w, plan.scaled_h)
                     };
-                    transform.SetScaledWidth(sw).map_err(|e| {
-                        anyhow::anyhow!("设置缩放宽度失败 {}: {e}", path.display())
-                    })?;
-                    transform.SetScaledHeight(sh).map_err(|e| {
-                        anyhow::anyhow!("设置缩放高度失败 {}: {e}", path.display())
-                    })?;
+                    transform
+                        .SetScaledWidth(sw)
+                        .map_err(|e| anyhow::anyhow!("设置缩放宽度失败 {}: {e}", path.display()))?;
+                    transform
+                        .SetScaledHeight(sh)
+                        .map_err(|e| anyhow::anyhow!("设置缩放高度失败 {}: {e}", path.display()))?;
                     transform
                         .SetInterpolationMode(BitmapInterpolationMode::Fant)
-                        .map_err(|e| {
-                            anyhow::anyhow!("设置缩放插值失败 {}: {e}", path.display())
-                        })?;
+                        .map_err(|e| anyhow::anyhow!("设置缩放插值失败 {}: {e}", path.display()))?;
                 }
                 transform
                     .SetBounds(BitmapBounds {
@@ -442,9 +437,11 @@ mod engine_impl {
                         path.display()
                     )
                 })?;
-                tile_groups.push(extract_ocr_lines(&ocr_res).map_err(|e| {
-                    anyhow::anyhow!("提取切片 OCR 行失败 {}: {e}", path.display())
-                })?);
+                tile_groups.push(
+                    extract_ocr_lines(&ocr_res).map_err(|e| {
+                        anyhow::anyhow!("提取切片 OCR 行失败 {}: {e}", path.display())
+                    })?,
+                );
             }
             Ok(super::merge_tile_ocr_lines(&tile_groups))
         })();
@@ -740,7 +737,10 @@ mod tests {
         let wide = plan_ocr_tiles(12000, 1000, 4096);
         assert!(!wide.needs_scale);
         assert!(wide.tiles.len() > 1 && wide.tiles.len() <= MAX_OCR_TILES);
-        assert_eq!(wide.tiles.last().unwrap().x + wide.tiles.last().unwrap().w, 12000);
+        assert_eq!(
+            wide.tiles.last().unwrap().x + wide.tiles.last().unwrap().w,
+            12000
+        );
 
         let huge = plan_ocr_tiles(20000, 20000, 4096);
         assert!(huge.needs_scale, "超大二维图片应等比缩小以守住切片预算");
