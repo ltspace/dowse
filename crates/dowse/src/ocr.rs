@@ -17,6 +17,154 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const MAX_SCANNED_PDF_PAGES: u32 = 25;
 
+/// 超大图/长截图切片 OCR 的最大切片数上限，防止极端尺寸图片耗尽 CPU/内存。
+const MAX_OCR_TILES: usize = 24;
+/// 单个 OCR 切片的软边长上限（远低于 WinRT `MaxImageDimension`，兼顾识别精度与内存）。
+const OCR_TILE_MAX_SIDE: u32 = 2400;
+/// 切片边长下限，避免极端小 `max_dim` 参数造成死循环。
+const OCR_TILE_MIN_SIDE: u32 = 512;
+
+/// 单个待识别切片在缩放后（或原始）坐标系下的矩形区域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OcrTileRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// 超大图/长截图的缩放与切片规划。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OcrTilePlan {
+    pub scaled_w: u32,
+    pub scaled_h: u32,
+    pub needs_scale: bool,
+    pub tiles: Vec<OcrTileRect>,
+}
+
+fn axis_tile_spans(len: u32, tile_size: u32, step: u32) -> Vec<(u32, u32)> {
+    if len <= tile_size {
+        return vec![(0, len.max(1))];
+    }
+    let mut spans = Vec::new();
+    let mut pos = 0u32;
+    loop {
+        if pos.saturating_add(tile_size) >= len {
+            let start = len.saturating_sub(tile_size);
+            if spans.last().is_none_or(|&(prev, _)| prev != start) {
+                spans.push((start, len - start));
+            }
+            break;
+        }
+        spans.push((pos, tile_size));
+        pos = pos.saturating_add(step.max(1));
+    }
+    spans
+}
+
+fn ceil_tile_count(len: u32, tile_size: u32, step: u32) -> usize {
+    axis_tile_spans(len, tile_size, step).len()
+}
+
+/// 根据图片尺寸和 `OcrEngine::MaxImageDimension` 生成切片规划：
+/// - 若宽高均不超过 `max_dim`，走单图快速路径（`needs_scale = false`，1 个切片）；
+/// - 否则优先保持 1:1 分辨率按重叠条带/网格切片（如 `2160 × 20630` 长截图）；
+/// - 仅当 1:1 网格切片数超过 `MAX_OCR_TILES` 时才等比缩小到刚好不超过 `MAX_OCR_TILES`。
+pub(crate) fn plan_ocr_tiles(width: u32, height: u32, max_dim: u32) -> OcrTilePlan {
+    let w = width.max(1);
+    let h = height.max(1);
+    let eff_max = max_dim.max(OCR_TILE_MIN_SIDE);
+    if w <= eff_max && h <= eff_max {
+        return OcrTilePlan {
+            scaled_w: w,
+            scaled_h: h,
+            needs_scale: false,
+            tiles: vec![OcrTileRect { x: 0, y: 0, w, h }],
+        };
+    }
+
+    let tile_max = eff_max.clamp(OCR_TILE_MIN_SIDE, OCR_TILE_MAX_SIDE);
+    let overlap = (tile_max / 12).clamp(96, 192);
+    let step = tile_max.saturating_sub(overlap).max(1);
+
+    let mut scale = 1.0f64;
+    let mut scaled_w = w;
+    let mut scaled_h = h;
+    for _ in 0..96 {
+        let nx = ceil_tile_count(scaled_w, tile_max, step);
+        let ny = ceil_tile_count(scaled_h, tile_max, step);
+        if nx.saturating_mul(ny) <= MAX_OCR_TILES {
+            break;
+        }
+        scale *= 0.94;
+        scaled_w = ((w as f64) * scale).round().max(1.0) as u32;
+        scaled_h = ((h as f64) * scale).round().max(1.0) as u32;
+    }
+    let needs_scale = scaled_w != w || scaled_h != h;
+
+    let x_spans = axis_tile_spans(scaled_w, tile_max, step);
+    let y_spans = axis_tile_spans(scaled_h, tile_max, step);
+    let mut tiles = Vec::with_capacity(x_spans.len() * y_spans.len());
+    for &(y, th) in &y_spans {
+        for &(x, tw) in &x_spans {
+            tiles.push(OcrTileRect { x, y, w: tw, h: th });
+        }
+    }
+
+    OcrTilePlan {
+        scaled_w,
+        scaled_h,
+        needs_scale,
+        tiles,
+    }
+}
+
+fn overlap_key(line: &str) -> String {
+    line.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// 合并多个切片的 OCR 行输出，去除相邻切片重叠带产生的重复行。
+pub(crate) fn merge_tile_ocr_lines(tile_line_groups: &[Vec<String>]) -> String {
+    let mut merged: Vec<String> = Vec::new();
+    let mut merged_keys: Vec<String> = Vec::new();
+
+    for group in tile_line_groups {
+        let prev_tail_start = merged_keys.len().saturating_sub(24);
+        let prev_tail = merged_keys[prev_tail_start..].to_vec();
+        let mut in_overlap = !prev_tail.is_empty();
+        let mut leading_seen = 0usize;
+
+        for raw in group {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let key = overlap_key(line);
+            if in_overlap && leading_seen < 12 {
+                leading_seen += 1;
+                let char_len = key.chars().count();
+                let exact_match = prev_tail.iter().any(|k| k == &key);
+                if char_len >= 4 && exact_match {
+                    continue;
+                }
+                if char_len > 0 && leading_seen <= 2 && exact_match {
+                    continue;
+                }
+                // 边界处可能出现 1 行被横切截断的残行：前 2 行不匹配时仍允许后续行继续检查重叠带。
+                if leading_seen > 2 {
+                    in_overlap = false;
+                }
+            } else {
+                in_overlap = false;
+            }
+            merged.push(line.to_string());
+            merged_keys.push(key);
+        }
+    }
+
+    merged.join("\n")
+}
+
 /// 这个文件是否落在图片 OCR 管线的处理范围内（只看扩展名，不读文件，跟
 /// extract.rs::is_extractable 是同款设计：启动对账拿它做便宜的预过滤）。
 /// 落在敏感凭据目录（如 `.ssh`、`private-credentials`）内的图片直接跳过，永不入 OCR 队列。
@@ -92,8 +240,11 @@ mod engine_impl {
 
     use anyhow::Context;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
-    use windows::Graphics::Imaging::{BitmapDecoder, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat,
+        BitmapTransform, ColorManagementMode, ExifOrientationMode,
+    };
+    use windows::Media::Ocr::{OcrEngine, OcrResult};
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
     /// 用 pollster 驱动 WinRT 异步操作（`IAsyncOperation<T>`、`DataWriterStoreOperation` 等）。
@@ -168,27 +319,127 @@ mod engine_impl {
         Ok(stream)
     }
 
-    fn decode_software_bitmap(bytes: &[u8]) -> windows::core::Result<SoftwareBitmap> {
-        let stream = bytes_to_random_access_stream(bytes)?;
-        let decoder = block_on(BitmapDecoder::CreateAsync(&stream))?;
-        let bitmap = block_on(decoder.GetSoftwareBitmapAsync());
-        let _ = stream.Close();
-        bitmap
-    }
 
-    fn load_software_bitmap(path: &Path) -> anyhow::Result<SoftwareBitmap> {
-        let bytes = read_image_bytes(path)?;
-        decode_software_bitmap(&bytes)
-            .map_err(|e| anyhow::anyhow!("加载图片失败 {}: {e}", path.display()))
+
+    fn extract_ocr_lines(result: &OcrResult) -> windows::core::Result<Vec<String>> {
+        if let Ok(lines) = result.Lines() {
+            let count = lines.Size().unwrap_or(0);
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                if let Ok(line) = lines.GetAt(i)
+                    && let Ok(text) = line.Text()
+                {
+                    let s = text.to_string_lossy();
+                    if !s.trim().is_empty() {
+                        out.push(s);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+        let raw = result.Text()?.to_string_lossy();
+        Ok(raw
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// 对一张图片跑 OCR，返回原始识别文本（未清洗，调用方自己过 dual_form_content）。
+    /// 超出 WinRT `MaxImageDimension` 的长截图或超大图自动按重叠切片逐块识别并合并，
+    /// 每块识别完立刻关闭 `SoftwareBitmap` 控制内存峰值。
     pub fn recognize(engine: &Engine, path: &Path) -> anyhow::Result<String> {
-        let bitmap = load_software_bitmap(path)?;
-        let result = block_on(engine.0.RecognizeAsync(&bitmap));
-        let _ = bitmap.Close();
-        let result = result.map_err(|e| anyhow::anyhow!("OCR 识别失败 {}: {e}", path.display()))?;
-        Ok(result.Text()?.to_string_lossy())
+        let bytes = read_image_bytes(path)?;
+        let stream = bytes_to_random_access_stream(&bytes)
+            .map_err(|e| anyhow::anyhow!("创建图片内存流失败 {}: {e}", path.display()))?;
+        let res = (|| -> anyhow::Result<String> {
+            let decoder = block_on(BitmapDecoder::CreateAsync(&stream))
+                .map_err(|e| anyhow::anyhow!("解码图片失败 {}: {e}", path.display()))?;
+            let orig_w = decoder
+                .OrientedPixelWidth()
+                .map_err(|e| anyhow::anyhow!("读取图片宽度失败 {}: {e}", path.display()))?;
+            let orig_h = decoder
+                .OrientedPixelHeight()
+                .map_err(|e| anyhow::anyhow!("读取图片高度失败 {}: {e}", path.display()))?;
+            let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(512);
+            let plan = super::plan_ocr_tiles(orig_w, orig_h, max_dim);
+
+            if !plan.needs_scale && plan.tiles.len() == 1 {
+                let bitmap = block_on(decoder.GetSoftwareBitmapAsync())
+                    .map_err(|e| anyhow::anyhow!("加载图片位图失败 {}: {e}", path.display()))?;
+                let result = block_on(engine.0.RecognizeAsync(&bitmap));
+                let _ = bitmap.Close();
+                let result =
+                    result.map_err(|e| anyhow::anyhow!("OCR 识别失败 {}: {e}", path.display()))?;
+                return Ok(result
+                    .Text()
+                    .map_err(|e| anyhow::anyhow!("读取 OCR 文本失败 {}: {e}", path.display()))?
+                    .to_string_lossy());
+            }
+
+            let mut tile_groups: Vec<Vec<String>> = Vec::with_capacity(plan.tiles.len());
+            for (idx, tile) in plan.tiles.iter().enumerate() {
+                let transform = BitmapTransform::new().map_err(|e| {
+                    anyhow::anyhow!("创建图片裁剪变换失败 {}: {e}", path.display())
+                })?;
+                if plan.needs_scale {
+                    transform.SetScaledWidth(plan.scaled_w).map_err(|e| {
+                        anyhow::anyhow!("设置缩放宽度失败 {}: {e}", path.display())
+                    })?;
+                    transform.SetScaledHeight(plan.scaled_h).map_err(|e| {
+                        anyhow::anyhow!("设置缩放高度失败 {}: {e}", path.display())
+                    })?;
+                    transform
+                        .SetInterpolationMode(BitmapInterpolationMode::Fant)
+                        .map_err(|e| {
+                            anyhow::anyhow!("设置缩放插值失败 {}: {e}", path.display())
+                        })?;
+                }
+                transform
+                    .SetBounds(BitmapBounds {
+                        X: tile.x,
+                        Y: tile.y,
+                        Width: tile.w,
+                        Height: tile.h,
+                    })
+                    .map_err(|e| anyhow::anyhow!("设置切片区域失败 {}: {e}", path.display()))?;
+
+                let bitmap = block_on(decoder.GetSoftwareBitmapTransformedAsync(
+                    BitmapPixelFormat::Bgra8,
+                    BitmapAlphaMode::Premultiplied,
+                    &transform,
+                    ExifOrientationMode::RespectExifOrientation,
+                    ColorManagementMode::DoNotColorManage,
+                ))
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "裁剪图片切片 {}/{} 失败 {}: {e}",
+                        idx + 1,
+                        plan.tiles.len(),
+                        path.display()
+                    )
+                })?;
+                let ocr_res = block_on(engine.0.RecognizeAsync(&bitmap));
+                let _ = bitmap.Close();
+                let ocr_res = ocr_res.map_err(|e| {
+                    anyhow::anyhow!(
+                        "OCR 识别切片 {}/{} 失败 {}: {e}",
+                        idx + 1,
+                        plan.tiles.len(),
+                        path.display()
+                    )
+                })?;
+                tile_groups.push(extract_ocr_lines(&ocr_res).map_err(|e| {
+                    anyhow::anyhow!("提取切片 OCR 行失败 {}: {e}", path.display())
+                })?);
+            }
+            Ok(super::merge_tile_ocr_lines(&tile_groups))
+        })();
+        let _ = stream.Close();
+        res
     }
 
     fn recognize_pdf_page(
@@ -436,5 +687,78 @@ mod tests {
     fn dual_form_content_of_blank_text_is_empty() {
         assert_eq!(dual_form_content("   \n  "), "");
         assert_eq!(dual_form_content(""), "");
+    }
+
+    #[test]
+    fn plan_ocr_tiles_keeps_normal_image_single_tile_unscaled() {
+        let plan = plan_ocr_tiles(1920, 1080, 4096);
+        assert!(!plan.needs_scale);
+        assert_eq!(plan.scaled_w, 1920);
+        assert_eq!(plan.scaled_h, 1080);
+        assert_eq!(plan.tiles.len(), 1);
+        assert_eq!(
+            plan.tiles[0],
+            OcrTileRect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080
+            }
+        );
+    }
+
+    #[test]
+    fn plan_ocr_tiles_slices_tall_screenshot_at_native_resolution() {
+        let plan = plan_ocr_tiles(2160, 20630, 4096);
+        assert!(!plan.needs_scale, "长截图应保持 1:1 清晰度按纵向条带切片");
+        assert_eq!(plan.scaled_w, 2160);
+        assert_eq!(plan.scaled_h, 20630);
+        assert!(plan.tiles.len() > 1 && plan.tiles.len() <= MAX_OCR_TILES);
+        assert_eq!(plan.tiles.first().unwrap().y, 0);
+        let last = plan.tiles.last().unwrap();
+        assert_eq!(last.y + last.h, 20630);
+        for t in &plan.tiles {
+            assert!(t.w <= 4096 && t.h <= 4096);
+            assert!(t.x + t.w <= plan.scaled_w && t.y + t.h <= plan.scaled_h);
+        }
+        // 相邻条带之间应存在重叠区，避免文字被切在缝隙里。
+        assert!(plan.tiles[1].y < plan.tiles[0].y + plan.tiles[0].h);
+    }
+
+    #[test]
+    fn plan_ocr_tiles_slices_wide_banner_and_bounds_huge_image() {
+        let wide = plan_ocr_tiles(12000, 1000, 4096);
+        assert!(!wide.needs_scale);
+        assert!(wide.tiles.len() > 1 && wide.tiles.len() <= MAX_OCR_TILES);
+        assert_eq!(wide.tiles.last().unwrap().x + wide.tiles.last().unwrap().w, 12000);
+
+        let huge = plan_ocr_tiles(20000, 20000, 4096);
+        assert!(huge.needs_scale, "超大二维图片应等比缩小以守住切片预算");
+        assert!(huge.tiles.len() <= MAX_OCR_TILES);
+        for t in &huge.tiles {
+            assert!(t.w <= 4096 && t.h <= 4096);
+            assert!(t.x + t.w <= huge.scaled_w && t.y + t.h <= huge.scaled_h);
+        }
+    }
+
+    #[test]
+    fn merge_tile_ocr_lines_dedups_overlap_without_dropping_later_lines() {
+        let groups = vec![
+            vec![
+                "第一行内容".to_string(),
+                "重叠标题 alpha".to_string(),
+                "重叠正文 beta".to_string(),
+            ],
+            vec![
+                "重叠标题 alpha".to_string(),
+                "重叠正文 beta".to_string(),
+                "第二块独有行".to_string(),
+                "重叠标题 alpha".to_string(),
+            ],
+        ];
+        assert_eq!(
+            merge_tile_ocr_lines(&groups),
+            "第一行内容\n重叠标题 alpha\n重叠正文 beta\n第二块独有行\n重叠标题 alpha"
+        );
     }
 }

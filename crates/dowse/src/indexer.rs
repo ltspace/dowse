@@ -688,6 +688,9 @@ pub(crate) fn is_transient_writer_killed(err: &anyhow::Error) -> bool {
             Some(tantivy::TantivyError::OpenWriteError(
                 tantivy::directory::error::OpenWriteError::IoError { io_error, .. },
             )) => io_error.kind() == std::io::ErrorKind::PermissionDenied,
+            Some(tantivy::TantivyError::OpenWriteError(
+                tantivy::directory::error::OpenWriteError::FileAlreadyExists(_),
+            )) => true,
             Some(tantivy::TantivyError::IoError(io_error)) => {
                 io_error.kind() == std::io::ErrorKind::PermissionDenied
             }

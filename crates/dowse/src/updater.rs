@@ -37,6 +37,9 @@ use crate::{Fields, IndexProgress, IndexStage, build_schema, register_tokenizers
 const WRITER_RETRIES: u32 = 6;
 const WRITER_RETRY_BASE_DELAY: Duration = Duration::from_millis(300);
 const WRITER_RETRY_MAX_DELAY: Duration = Duration::from_secs(3);
+const WRITER_HEAP_BYTES: usize = 50 * 1024 * 1024;
+const WRITER_OPEN_RETRIES: u32 = 5;
+const WRITER_OPEN_RETRY_DELAY: Duration = Duration::from_millis(120);
 
 /// 一批增量更新的处理结果，给日志/调试看。
 #[derive(Debug, Default, Clone, Copy)]
@@ -58,7 +61,7 @@ pub struct BatchOutcome {
 /// 提交后自动重载，所以更新/对账进行时索引照常可搜，不会被写入端锁死。
 pub struct IndexUpdater {
     index: Index,
-    writer: IndexWriter,
+    writer: Option<IndexWriter>,
     fields: Fields,
     index_dir: PathBuf,
 }
@@ -75,13 +78,51 @@ impl IndexUpdater {
         register_tokenizers(&index);
         let (_, fields) = build_schema();
         // 50MB 写缓冲：增量场景一批就几个到几千个文件，不用像全量重建那样开 200MB。
-        let writer = index.writer(50 * 1024 * 1024)?;
+        let writer = index.writer(WRITER_HEAP_BYTES)?;
         Ok(Self {
             index,
-            writer,
+            writer: Some(writer),
             fields,
             index_dir: index_dir.to_path_buf(),
         })
+    }
+
+    fn writer_ref(&self) -> Result<&IndexWriter> {
+        self.writer
+            .as_ref()
+            .context("索引写入端尚未就绪（可能正在重试恢复）")
+    }
+
+    fn writer_mut(&mut self) -> Result<&mut IndexWriter> {
+        self.writer
+            .as_mut()
+            .context("索引写入端尚未就绪（可能正在重试恢复）")
+    }
+
+    fn open_fresh_writer(&self) -> Result<IndexWriter> {
+        let mut last_err = None;
+        for attempt in 1..=WRITER_OPEN_RETRIES {
+            match self.index.writer(WRITER_HEAP_BYTES) {
+                Ok(w) => return Ok(w),
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt < WRITER_OPEN_RETRIES {
+                        std::thread::sleep(WRITER_OPEN_RETRY_DELAY);
+                    }
+                }
+            }
+        }
+        Err(anyhow::Error::new(
+            last_err.expect("WRITER_OPEN_RETRIES >= 1"),
+        ))
+        .context("重新打开索引写入端失败")
+    }
+
+    fn ensure_writer(&mut self) -> Result<()> {
+        if self.writer.is_none() {
+            self.writer = Some(self.open_fresh_writer()?);
+        }
+        Ok(())
     }
 
     /// 返回此写入端服务的索引目录，供对账等内部路径做存储产物自排除。
@@ -216,7 +257,7 @@ impl IndexUpdater {
                         }
                     }
                     PendingOp::Remove => {
-                        this.delete_exact(&change.path);
+                        this.delete_exact(&change.path)?;
                         if (is_image(&change.path) || is_pdf(&change.path))
                             && OcrQueue::for_index_dir(&this.index_dir).cancel_pending(&change.path)
                         {
@@ -252,7 +293,7 @@ impl IndexUpdater {
                         Ok(())
                     }
                 },
-                || this.writer.commit().map(|_| ()).context("增量提交失败"),
+                || this.writer_mut()?.commit().map(|_| ()).context("增量提交失败"),
             )?;
             Ok(outcome)
         })
@@ -274,14 +315,15 @@ impl IndexUpdater {
     ) -> Result<AddOutcome> {
         // 先删后加，天然幂等：同一 path 无论之前有没有、内容变没变，
         // 结果都是"索引里恰好有这一篇的最新版本"。
-        self.delete_exact(path);
+        let writer = self.writer_ref()?;
+        self.delete_exact(path)?;
         if (is_image(path) || is_pdf(path))
             && (ocr_enabled || OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path))
         {
             *touched_ocr_queue = true;
         }
         add_file_document_with_options(
-            &self.writer,
+            writer,
             &self.fields,
             path,
             &self.index_dir,
@@ -308,7 +350,7 @@ impl IndexUpdater {
             || crate::cloud::should_skip_path(path, rules)
             || rules.is_path_ext_excluded(path)
         {
-            self.delete_exact(path);
+            self.delete_exact(path)?;
             if (is_image(path) || is_pdf(path))
                 && OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path)
             {
@@ -434,7 +476,7 @@ impl IndexUpdater {
                         Ok(())
                     }
                 },
-                || this.writer.commit().map(|_| ()).context("增量补扫提交失败"),
+                || this.writer_mut()?.commit().map(|_| ()).context("增量补扫提交失败"),
             )?;
             Ok((indexed, skipped, skipped_oversize))
         })
@@ -457,18 +499,21 @@ impl IndexUpdater {
             return Ok(());
         }
         self.commit_with_retry(|this| {
-            for (path, mtime, size, content) in items {
-                this.delete_exact(path);
-                add_ocr_document_with_content(
-                    &this.writer,
-                    &this.fields,
-                    path,
-                    *mtime,
-                    *size,
-                    content,
-                )?;
+            {
+                let writer = this.writer_ref()?;
+                for (path, mtime, size, content) in items {
+                    this.delete_exact(path)?;
+                    add_ocr_document_with_content(
+                        writer,
+                        &this.fields,
+                        path,
+                        *mtime,
+                        *size,
+                        content,
+                    )?;
+                }
             }
-            this.writer.commit().context("OCR 批量结果提交失败")?;
+            this.writer_mut()?.commit().context("OCR 批量结果提交失败")?;
             Ok(())
         })
     }
@@ -481,6 +526,7 @@ impl IndexUpdater {
     fn commit_with_retry<T>(&mut self, mut op: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
         let mut delay = WRITER_RETRY_BASE_DELAY;
         for attempt in 1..=WRITER_RETRIES {
+            self.ensure_writer()?;
             match op(self) {
                 Ok(value) => return Ok(value),
                 Err(err) if attempt < WRITER_RETRIES && is_transient_writer_killed(&err) => {
@@ -492,20 +538,6 @@ impl IndexUpdater {
                         ),
                     );
                     std::thread::sleep(delay);
-                    // 重开失败就直接把这次 `commit_with_retry` 判失败，不再把它
-                    // 塞回循环下一轮凑数：`reopen_writer` 内部的 `IndexWriter::
-                    // rollback()` 会先把写锁对象从旧 writer 身上取走，一旦
-                    // `rollback()` 因为别的原因失败（理论上限于 tantivy 内部再
-                    // 构造新 writer 时的异常，正常场景不会在这一步撞杀软特征），
-                    // 旧 writer 就变成了"锁已经没了、但还挂在 self.writer 上"
-                    // 的半吊子状态——再调用一次 `rollback()` 会撞上 tantivy 自己
-                    // 那句 `.expect("The IndexWriter does not have any lock")`
-                    // 直接 panic，而不是回一个能重试的 `Err`。这里提前 `?` 出去
-                    // 换掉那条"继续循环、可能第二次调用 rollback 而 panic"的路。
-                    // 提前放弃这一次调用是安全的：`apply`/`apply_with_progress`
-                    // 失败时，调用方 `run_watch`（`watch.rs::flush_batch`）本来
-                    // 就会把这一批变更退回防抖队列、留到下一个监听窗口重新提交，
-                    // 是比这里内部循环更宽裕的外层重试。
                     self.reopen_writer()?;
                     delay = (delay * 2).min(WRITER_RETRY_MAX_DELAY);
                     continue;
@@ -516,26 +548,41 @@ impl IndexUpdater {
         unreachable!("循环要么在 Ok 分支返回，要么在最后一次尝试的 Err 分支返回")
     }
 
-    /// 丢弃当前（已被 tantivy 判定"已死"的）`IndexWriter` 里未提交的部分，
-    /// 换一个新的写入端接着用。
+    /// 丢弃当前（已被 tantivy 判定"已死"或撞上冲突的）`IndexWriter` 里未提交的部分，
+    /// 换一个新的写入端接着用，并尽力清理上次异常中断残留的孤儿段/del 文件。
     ///
-    /// 不能像最初设想的那样"新开一个 `IndexWriter`、赋值时让旧的自然 drop"：
-    /// `self.writer = self.index.writer(..)?` 这一行，右边的 `self.index.writer(..)`
-    /// 会先执行完（尝试拿写锁），赋值动作（连带旧 writer 的 drop、写锁文件释放）
-    /// 要等右边成功返回之后才发生——旧 writer 这时候还活着、锁文件还在，新写入端
-    /// 永远抢不到那把锁，`Index::writer` 用的是非阻塞锁（`INDEX_WRITER_LOCK.is_blocking
-    /// == false`，见 tantivy `directory_lock.rs`），失败也不重试，当场就是
-    /// `LockBusy`。这不是杀软/CI 环境的偶发问题，本机非管理员环境对着一个健康
-    /// 存活的 writer 调用一次就能稳定复现，是重开路径本身的构造性死锁。
-    ///
-    /// 改用 tantivy 内置的 `IndexWriter::rollback()`：它把写锁文件对象从旧
-    /// writer 身上"拿走"（而不是释放重抢），直接原地传给新构造的 writer 复用，
-    /// 全程不涉及锁文件的释放/重新获取，天然绕开上面那个死锁。副作用是丢弃这个
-    /// writer 上一次 commit 之后所有未提交的操作——`commit_with_retry` 的设计本来
-    /// 就要求 `op` 整批可重放（先删后加/精确删除，见调用处文档），丢弃半成品批次
-    /// 后下一轮重新跑一遍结果不变，这个副作用是安全的。
+    /// 优先用 tantivy 内置的 `IndexWriter::rollback()` 原地移交写锁避免 `LockBusy`；
+    /// 一旦 `rollback()` 失败，立即 `drop` 掉旧写入端（`self.writer` 置为 `None`）
+    /// 绝不保留“失锁半吊子 writer”（防止下次再调 `rollback()` 触发 tantivy panic），
+    /// 然后短暂重试 `index.writer(...)` 重新获取写锁。
     fn reopen_writer(&mut self) -> Result<()> {
-        self.writer.rollback().context("重开索引写入端失败")?;
+        if let Some(mut old_writer) = self.writer.take() {
+            match old_writer.rollback() {
+                Ok(_) => {
+                    self.writer = Some(old_writer);
+                }
+                Err(rb_err) => {
+                    drop(old_writer);
+                    crate::diag::log_warn(
+                        "updater",
+                        format!("旧写入端 rollback 失败，已丢弃并改用重开恢复: {rb_err:#}"),
+                    );
+                    std::thread::sleep(WRITER_OPEN_RETRY_DELAY);
+                    self.writer = Some(self.open_fresh_writer()?);
+                }
+            }
+        } else {
+            self.writer = Some(self.open_fresh_writer()?);
+        }
+
+        if let Some(writer) = self.writer.as_ref()
+            && let Err(gc_err) = writer.garbage_collect_files().wait()
+        {
+            crate::diag::log_warn(
+                "updater",
+                format!("重开写入端后清理残留段文件失败（继续重试）: {gc_err:#}"),
+            );
+        }
         Ok(())
     }
 
@@ -551,9 +598,10 @@ impl IndexUpdater {
     }
 
     /// 按精确 path 删一篇文档。删不存在的 term 是空操作，幂等无害。
-    fn delete_exact(&self, path: &Path) {
+    fn delete_exact(&self, path: &Path) -> Result<()> {
         let term = Term::from_field_text(self.fields.path, &path.to_string_lossy());
-        self.writer.delete_term(term);
+        self.writer_ref()?.delete_term(term);
+        Ok(())
     }
 
     /// 删除一个路径及其整棵子树。既删这个 path 本身（它若是文件，删掉文件文档），
@@ -597,12 +645,13 @@ impl IndexUpdater {
         let searcher = reader.searcher();
         let hits = searcher.search(&query, &DocSetCollector)?;
 
+        let writer = self.writer_ref()?;
         let mut count = 0usize;
         for addr in hits {
             let doc: TantivyDocument = searcher.doc(addr)?;
             if let Some(path) = doc.get_first(self.fields.path).and_then(|v| v.as_str()) {
                 let term = Term::from_field_text(self.fields.path, path);
-                self.writer.delete_term(term);
+                writer.delete_term(term);
                 count += 1;
             }
         }
@@ -786,5 +835,37 @@ mod tests {
         assert!(searcher.search("updater_csv_marker", 10)?.is_empty());
         assert!(searcher.search("updater_ignored_marker", 10)?.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn reopen_writer_recovers_when_writer_slot_is_empty() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target = tempfile::tempdir()?;
+        std::fs::write(target.path().join("seed.md"), "seedmarker")?;
+        rebuild_index(index_dir.path(), target.path())?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        // 模拟 rollback 失败后已丢弃失锁旧 writer 的空槽位状态。
+        updater.writer = None;
+        updater.reopen_writer()?;
+
+        let added = target.path().join("recovered.md");
+        std::fs::write(&added, "recoveredmarker")?;
+        let outcome = updater.apply(&[PendingChange {
+            path: added,
+            op: PendingOp::Upsert,
+        }])?;
+        assert_eq!(outcome.upserted, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn transient_writer_error_detector_matches_file_already_exists() {
+        let err = anyhow::Error::new(tantivy::TantivyError::OpenWriteError(
+            tantivy::directory::error::OpenWriteError::FileAlreadyExists(PathBuf::from(
+                "bc282482409f4af3b2074b4fd8ce5829.10.del",
+            )),
+        ));
+        assert!(is_transient_writer_killed(&err));
     }
 }

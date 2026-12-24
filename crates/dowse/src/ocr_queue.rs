@@ -23,9 +23,10 @@ struct Stat {
 /// - `0`（缺省，v1.2.1 及之前）：不区分"识别成功但图片确实无文字"与"读取/识别出错"，
 ///   旧版空内容条目可能是隐藏文件读取失败造成的脏缓存（Issue #72），加载时自动失效，
 ///   文件仍在磁盘上则重新入队验证一次。
-/// - `1`：每条 `processed` 显式带 `outcome`（`Ok` / `Failed`），仅 `Ok` 命中缓存；
-///   `Failed` 在当次队列中不会死循环重试，但下次重建/补扫时会自动重试。
-const OCR_CACHE_VERSION: u32 = 1;
+/// - `1`：每条 `processed` 显式带 `outcome`（`Ok` / `Failed`），仅 `Ok` 命中缓存。
+/// - `2`：升级支持超大图/长截图切片 OCR 后，自动重排旧版 `Failed` 条目一次性重试，
+///   并配合 `reconcile` 不再反复重排未改变的 `Failed` 文件。
+const OCR_CACHE_VERSION: u32 = 2;
 
 /// 一条已处理记录的结果类型：把"真无文字"与"读取/识别出错"彻底分开。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +185,16 @@ impl OcrQueue {
             .is_some_and(|s| s.mtime == mtime && s.size == size)
     }
 
+    /// 判断给定路径在相同 `(mtime, size)` 下是否已记录为识别失败（避免 `reconcile`
+    /// 每次启动都无限重排同一个损坏/不可读文件；文件变更或主动重建仍会重试）。
+    pub(crate) fn is_failed(&self, path: &Path, mtime: i64, size: u64) -> bool {
+        let state = self.state.lock().expect("ocr queue mutex poisoned");
+        state
+            .processed
+            .get(&key_of(path))
+            .is_some_and(|p| p.outcome == OcrOutcome::Failed && p.mtime == mtime && p.size == size)
+    }
+
     /// 若给定路径当前还在 `pending` 中，将其移除（例如文件被删除，或扫描件 PDF 被覆盖为带原生文本层的 PDF）。
     pub(crate) fn cancel_pending(&self, path: &Path) -> bool {
         let mut state = self.state.lock().expect("ocr queue mutex poisoned");
@@ -272,34 +283,56 @@ fn queue_path(index_dir: &Path) -> PathBuf {
 }
 
 /// 升级旧版（`cache_version < OCR_CACHE_VERSION`）OCR 缓存：
-/// - 非空识别结果保留并标为 `OcrOutcome::Ok`（避免升级后重跑全量已识别截图）；
-/// - 空内容条目在旧版里无法区分"真无字"与"读取/识别失败"，统一从 `processed` 清除，
-///   若磁盘上仍存在该文件则重新放入 `pending`，让新版本后台自动复验一次。
+/// - `v0 -> v1`：非空识别结果保留并标为 `Ok`，空内容条目失效并在文件存在时重新入队；
+/// - `v1 -> v2`：保留全部 `Ok` 条目，仅将旧版 `Failed` 条目重新入队重试一次（例如升级
+///   支持长截图切片 OCR 后自动补扫之前因 `MaxImageDimension` 失败的长图）。
 fn migrate_legacy_state(state: &mut QueueState) {
     if state.cache_version >= OCR_CACHE_VERSION {
         return;
     }
     let mut requeue = Vec::new();
-    state.processed.retain(|key, entry| {
-        if !entry.content.is_empty() {
-            entry.outcome = OcrOutcome::Ok;
-            true
-        } else {
-            let path = Path::new(key);
-            if crate::cloud::path_exists_no_follow(path)
-                && !crate::cloud::is_cloud_placeholder_path(path)
-            {
-                requeue.push((
-                    key.clone(),
-                    Stat {
-                        mtime: entry.mtime,
-                        size: entry.size,
-                    },
-                ));
+    if state.cache_version == 0 {
+        state.processed.retain(|key, entry| {
+            if !entry.content.is_empty() {
+                entry.outcome = OcrOutcome::Ok;
+                true
+            } else {
+                let path = Path::new(key);
+                if crate::cloud::path_exists_no_follow(path)
+                    && !crate::cloud::is_cloud_placeholder_path(path)
+                {
+                    requeue.push((
+                        key.clone(),
+                        Stat {
+                            mtime: entry.mtime,
+                            size: entry.size,
+                        },
+                    ));
+                }
+                false
             }
-            false
-        }
-    });
+        });
+    } else {
+        state.processed.retain(|key, entry| {
+            if entry.outcome == OcrOutcome::Failed {
+                let path = Path::new(key);
+                if crate::cloud::path_exists_no_follow(path)
+                    && !crate::cloud::is_cloud_placeholder_path(path)
+                {
+                    requeue.push((
+                        key.clone(),
+                        Stat {
+                            mtime: entry.mtime,
+                            size: entry.size,
+                        },
+                    ));
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
     for (key, stat) in requeue {
         state.pending.entry(key).or_insert(stat);
     }
@@ -615,5 +648,50 @@ mod tests {
             !loaded.pending.contains_key(&key_of(&deleted_empty)),
             "磁盘上已不存在的图片不应重新入队"
         );
+    }
+
+    #[test]
+    fn v1_failed_entries_requeue_once_on_upgrade_to_v2_while_keeping_ok_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("index");
+
+        let failed_img = dir.path().join("tall.png");
+        let ok_img = dir.path().join("ok.png");
+        let empty_ok_img = dir.path().join("empty_ok.png");
+        std::fs::write(&failed_img, b"img").unwrap();
+        std::fs::write(&ok_img, b"img").unwrap();
+        std::fs::write(&empty_ok_img, b"img").unwrap();
+
+        let v1_json = serde_json::json!({
+            "cache_version": 1,
+            "pending": {},
+            "processed": {
+                key_of(&failed_img): { "mtime": 100, "size": 3, "content": "", "outcome": "failed" },
+                key_of(&ok_img): { "mtime": 200, "size": 3, "content": "正常文本", "outcome": "ok" },
+                key_of(&empty_ok_img): { "mtime": 300, "size": 3, "content": "", "outcome": "ok" },
+            }
+        });
+        std::fs::write(
+            queue_path(&index_dir),
+            serde_json::to_vec(&v1_json).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_state(&index_dir);
+        assert_eq!(loaded.cache_version, OCR_CACHE_VERSION);
+        assert!(loaded.pending.contains_key(&key_of(&failed_img)));
+        assert!(!loaded.processed.contains_key(&key_of(&failed_img)));
+        assert_eq!(loaded.processed[&key_of(&ok_img)].outcome, OcrOutcome::Ok);
+        assert_eq!(
+            loaded.processed[&key_of(&empty_ok_img)].outcome,
+            OcrOutcome::Ok
+        );
+        assert!(!loaded.pending.contains_key(&key_of(&empty_ok_img)));
+
+        let q = OcrQueue::for_index_dir(&index_dir);
+        q.mark_failed(failed_img.clone(), 100, 3);
+        assert!(q.is_failed(&failed_img, 100, 3));
+        assert!(!q.is_failed(&failed_img, 101, 3));
+        assert!(!q.is_failed(&ok_img, 200, 3));
     }
 }

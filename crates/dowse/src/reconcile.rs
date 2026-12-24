@@ -103,6 +103,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
                 } else if ocr_enabled && snap.content_blank && (is_image(&path) || is_pdf(&path)) {
                     let queue = OcrQueue::for_index_dir(&index_dir);
                     if !queue.is_pending(&path, mtime, size)
+                        && !queue.is_failed(&path, mtime, size)
                         && queue.cached_content(&path, mtime, size).is_none()
                     {
                         queue.enqueue(path, mtime, size);
@@ -419,6 +420,40 @@ mod tests {
         assert_eq!(searcher.search("gitignored_gen_marker", 10)?.len(), 1);
         assert!(searcher.search("shot.png", 10)?.is_empty());
         assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_does_not_reenqueue_unchanged_failed_ocr_image() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-ocr-fail-")
+            .tempdir()?;
+        let canonical_root = root.path().canonicalize()?;
+        let img = canonical_root.join("broken.png");
+        std::fs::write(&img, b"broken-image-bytes")?;
+
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+        let (mtime, size) = file_stat(&img).unwrap();
+        let queue = OcrQueue::for_index_dir(index_dir.path());
+        // 模拟 worker 识别失败并移出 pending，记为 Failed。
+        let _ = queue.pop_pending();
+        queue.mark_failed(img.clone(), mtime, size);
+        queue.save()?;
+        assert_eq!(queue.pending_len(), 0);
+
+        // 文件未变更时，启动对账不得重复入队，防止每次启动反复刷失败日志。
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let stats = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(stats.added, 0);
+        assert_eq!(stats.modified, 0);
+        assert_eq!(queue.pending_len(), 0);
+
+        // 文件体积/内容变化后，对账应正常触发 Upsert 并在 rebuild/upsert 中重试 OCR。
+        std::fs::write(&img, b"broken-image-bytes-updated")?;
+        let stats2 = reconcile(&canonical_root, &mut updater)?;
+        assert_eq!(stats2.modified, 1);
+        assert_eq!(queue.pending_len(), 1);
         Ok(())
     }
 }

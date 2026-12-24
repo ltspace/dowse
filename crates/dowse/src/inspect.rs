@@ -331,14 +331,15 @@ pub fn inspect_dir(
     ext_breakdown.sort_by(|a, b| b.files.cmp(&a.files).then_with(|| b.bytes.cmp(&a.bytes)));
     ext_breakdown.truncate(10);
 
-    // 经验估算：schema v6 倒排+存储大约为纯文本/文档正文的 ~0.45 倍；头部样本按每文件截取上限估算。
+    // 实测校准（schema v6 同时建立 content / content_chars / content_prefixes 三份倒排并落 STORED）：
+    // Desktop 29.7 MB 源文本实测占 ~88.5 MB，约为有效正文的 ~2.9x；头部样本按截取上限估算。
     let indexed_body_bytes = text_bytes
         .saturating_add(doc_bytes)
         .saturating_add((head_only_text_files as u64).saturating_mul(rules.head_only_text_bytes()));
-    let estimated_index_bytes = indexed_body_bytes.saturating_mul(45) / 100;
+    let estimated_index_bytes = indexed_body_bytes.saturating_mul(29) / 10;
     let estimated_ocr_seconds = if effective_ocr_enabled && image_files > 0 {
         let workers = DEFAULT_WORKERS.max(1) as u64;
-        ((image_files as u64).saturating_mul(170)) / (1000 * workers)
+        ((image_files as u64).saturating_mul(330)) / (1000 * workers)
     } else {
         0
     };
