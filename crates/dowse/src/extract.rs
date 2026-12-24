@@ -671,8 +671,7 @@ fn decode_text_smart(bytes: &[u8]) -> Option<String> {
             let mut odd_zeros = 0usize;
             let mut even_ascii = 0usize;
             let mut odd_ascii = 0usize;
-            for chunk in sample.chunks_exact(2) {
-                let (b0, b1) = (chunk[0], chunk[1]);
+            for &[b0, b1] in sample.as_chunks::<2>().0 {
                 if b0 == 0 {
                     even_zeros += 1;
                 }
