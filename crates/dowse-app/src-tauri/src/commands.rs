@@ -393,8 +393,17 @@ pub fn reveal_in_folder(_path: String) -> Result<(), String> {
 /// `RebuildGuard` 防止这个命令和托盘的重建入口并发触发——已经有一次在跑
 /// 就直接报错，不会互相踩踏。
 #[tauri::command]
-pub async fn rebuild_index(app: tauri::AppHandle, dir: String) -> Result<IndexStatsDto, String> {
+pub async fn rebuild_index(
+    app: tauri::AppHandle,
+    dir: String,
+    respect_gitignore: Option<bool>,
+    ocr_enabled: Option<bool>,
+) -> Result<IndexStatsDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
+    let root_opts = dowse::RootOptions {
+        respect_gitignore,
+        ocr_enabled,
+    };
     guard
         .run(move || {
             let target = PathBuf::from(&dir)
@@ -402,7 +411,7 @@ pub async fn rebuild_index(app: tauri::AppHandle, dir: String) -> Result<IndexSt
                 .map_err(|_| "目录不存在".to_string())?;
             let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
             crate::rebuild::ensure_rebuild_target_allowed(&index_dir, &target)?;
-            crate::rebuild::perform_rebuild(&app, target)
+            crate::rebuild::perform_rebuild_with_options(&app, target, root_opts)
         })
         .await
 }
@@ -412,11 +421,253 @@ pub async fn rebuild_index(app: tauri::AppHandle, dir: String) -> Result<IndexSt
 /// 都用 `RebuildGuard` 防并发、都靠 `dowse://rebuild-progress` 事件直播进度，
 /// 唯一区别是这个不动现有索引内容，只对新根做一次目录树 upsert。
 #[tauri::command]
-pub async fn add_root(app: tauri::AppHandle, dir: String) -> Result<IndexStatsDto, String> {
+pub async fn add_root(
+    app: tauri::AppHandle,
+    dir: String,
+    respect_gitignore: Option<bool>,
+    ocr_enabled: Option<bool>,
+) -> Result<IndexStatsDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
+    let root_opts = if respect_gitignore.is_none() && ocr_enabled.is_none() {
+        None
+    } else {
+        Some(dowse::RootOptions {
+            respect_gitignore,
+            ocr_enabled,
+        })
+    };
     guard
-        .run(move || crate::rebuild::perform_add_or_bootstrap(&app, PathBuf::from(dir)))
+        .run(move || {
+            crate::rebuild::perform_add_or_bootstrap_with_options(
+                &app,
+                PathBuf::from(dir),
+                root_opts,
+            )
+        })
         .await
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct InspectDirBucketDto {
+    pub name: String,
+    pub files: usize,
+    pub images: usize,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct InspectFolderDto {
+    pub path: String,
+    pub drive_kind: String,
+    pub effective_respect_gitignore: bool,
+    pub effective_ocr_enabled: bool,
+    pub text_files: usize,
+    pub head_only_text_files: usize,
+    pub doc_files: usize,
+    pub image_files: usize,
+    pub total_indexable_files: usize,
+    pub total_source_bytes: u64,
+    pub skipped_total: usize,
+    pub skipped_secret: usize,
+    pub skipped_oversize: usize,
+    pub skipped_ocr_disabled: usize,
+    pub estimated_index_bytes: u64,
+    pub estimated_text_seconds: u64,
+    pub estimated_ocr_seconds: u64,
+    pub scan_ms: u64,
+    pub top_dirs_by_files: Vec<InspectDirBucketDto>,
+    pub top_dirs_by_images: Vec<InspectDirBucketDto>,
+    pub already_indexed: bool,
+    pub nesting_conflict: Option<String>,
+    pub advisories: Vec<String>,
+    pub storage: StorageInfoDto,
+}
+
+fn is_bare_drive_root_str(clean_path: &str) -> bool {
+    let trimmed = clean_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().all(|c| c == '/') {
+        return true;
+    }
+    let norm = trimmed.replace('/', "\\");
+    let bytes = norm.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2..].iter().all(|&b| b == b'\\')
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_inspect_advisories(
+    clean_path: &str,
+    drive_kind: &str,
+    home_dir: Option<&Path>,
+    target: &Path,
+    effective_ocr_enabled: bool,
+    image_files: usize,
+    estimated_index_bytes: u64,
+    available_disk_bytes: Option<u64>,
+) -> Vec<String> {
+    let mut advisories = Vec::new();
+    if is_bare_drive_root_str(clean_path) {
+        advisories.push("drive_root".to_string());
+    }
+    if home_dir.is_some_and(|h| dowse::same_root_path(h, target)) {
+        advisories.push("user_profile_root".to_string());
+    }
+    let lower = clean_path.replace('/', "\\").to_ascii_lowercase();
+    let is_appdata = lower
+        .split('\\')
+        .any(|seg| seg == "appdata");
+    let is_sys_dir = lower.starts_with(r"c:\windows")
+        || lower == r"c:\program files"
+        || lower.starts_with(r"c:\program files\")
+        || lower == r"c:\program files (x86)"
+        || lower.starts_with(r"c:\program files (x86)\");
+    if is_appdata || is_sys_dir {
+        advisories.push("system_or_appdata".to_string());
+    }
+    if drive_kind == "network" {
+        advisories.push("network_drive".to_string());
+    }
+    if effective_ocr_enabled && image_files >= 500 {
+        advisories.push("large_ocr_queue".to_string());
+    }
+    if estimated_index_bytes >= 500 * 1024 * 1024 {
+        advisories.push("large_index_footprint".to_string());
+    }
+    let min_needed = estimated_index_bytes
+        .saturating_mul(2)
+        .max(512 * 1024 * 1024);
+    if available_disk_bytes.is_some_and(|avail| avail < min_needed) {
+        advisories.push("low_disk_space".to_string());
+    }
+    advisories
+}
+
+fn map_dir_buckets(buckets: Vec<dowse::DirBucketStat>, root: &Path) -> Vec<InspectDirBucketDto> {
+    buckets
+        .into_iter()
+        .map(|b| {
+            let name = if dowse::same_root_path(&b.path, root) {
+                root.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dowse::display_path(&b.path.to_string_lossy()))
+            } else {
+                b.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dowse::display_path(&b.path.to_string_lossy()))
+            };
+            InspectDirBucketDto {
+                name,
+                files: b.files,
+                images: b.images,
+                bytes: b.bytes,
+            }
+        })
+        .collect()
+}
+
+/// 建库/加根前的纯元数据干跑预检：返回分类文件数、阶段 1/2 预估耗时、预估索引占用、
+/// 主要子目录贡献、风险提示与当前索引存储位置剩余空间（零正文读取、零 OCR）。
+#[tauri::command]
+pub async fn inspect_folder(
+    app: tauri::AppHandle,
+    dir: String,
+    respect_gitignore: Option<bool>,
+    ocr_enabled: Option<bool>,
+) -> Result<InspectFolderDto, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&dir)
+            .canonicalize()
+            .map_err(|_| "目录不存在".to_string())?;
+        if !target.is_dir() {
+            return Err("所选路径不是有效文件夹".to_string());
+        }
+        let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+        let rules = dowse::load_rules(&index_dir);
+        let opts = dowse::InspectOptions {
+            respect_gitignore,
+            ocr_enabled,
+            top_n: 3,
+        };
+        let report = dowse::inspect_dir(&target, &rules, &opts).map_err(|e| e.to_string())?;
+        let storage = crate::rebuild::build_storage_info(&app_clone)?;
+        let existing = dowse::registered_roots(&index_dir).unwrap_or_default();
+        let already_indexed = existing.iter().any(|r| dowse::same_root_path(r, &target));
+        let nesting_conflict = if !already_indexed && !existing.is_empty() {
+            dowse::assert_no_root_nesting(&existing, &target)
+                .err()
+                .map(|e| e.to_string())
+        } else {
+            None
+        };
+        let clean_path = dowse::display_path(&report.target_dir.to_string_lossy());
+        let user_dirs = directories::UserDirs::new();
+        let advisories = classify_inspect_advisories(
+            &clean_path,
+            &report.drive_kind,
+            user_dirs.as_ref().map(|u| u.home_dir()),
+            &target,
+            report.effective_ocr_enabled,
+            report.image_files,
+            report.estimated_index_bytes,
+            storage.available_disk_bytes,
+        );
+        let total_indexable_files = report
+            .text_files
+            .saturating_add(report.head_only_text_files)
+            .saturating_add(report.doc_files)
+            .saturating_add(report.image_files);
+        let total_source_bytes = report
+            .text_bytes
+            .saturating_add(report.head_only_text_bytes)
+            .saturating_add(report.doc_bytes)
+            .saturating_add(report.image_bytes);
+        let skipped_total = report
+            .skipped_excluded_dirs
+            .saturating_add(report.skipped_ignored_dirs)
+            .saturating_add(report.skipped_ignored_files)
+            .saturating_add(report.skipped_excluded_ext)
+            .saturating_add(report.skipped_secret)
+            .saturating_add(report.skipped_cloud)
+            .saturating_add(report.skipped_oversize)
+            .saturating_add(report.skipped_ocr_disabled)
+            .saturating_add(report.skipped_unsupported);
+
+        Ok(InspectFolderDto {
+            path: clean_path,
+            drive_kind: report.drive_kind,
+            effective_respect_gitignore: report.effective_respect_gitignore,
+            effective_ocr_enabled: report.effective_ocr_enabled,
+            text_files: report.text_files,
+            head_only_text_files: report.head_only_text_files,
+            doc_files: report.doc_files,
+            image_files: report.image_files,
+            total_indexable_files,
+            total_source_bytes,
+            skipped_total,
+            skipped_secret: report.skipped_secret,
+            skipped_oversize: report.skipped_oversize,
+            skipped_ocr_disabled: report.skipped_ocr_disabled,
+            estimated_index_bytes: report.estimated_index_bytes,
+            estimated_text_seconds: report.estimated_text_seconds,
+            estimated_ocr_seconds: report.estimated_ocr_seconds,
+            scan_ms: report.scan_ms,
+            top_dirs_by_files: map_dir_buckets(report.top_dirs_by_files, &report.target_dir),
+            top_dirs_by_images: map_dir_buckets(report.top_dirs_by_images, &report.target_dir),
+            already_indexed,
+            nesting_conflict,
+            advisories,
+            storage,
+        })
+    })
+    .await
+    .map_err(|err| format!("目录预检任务异常: {err}"))?
 }
 
 /// 图钉固定开关：前端点了图钉按钮就调这个命令，同时同步运行时抑制计数器与
@@ -733,13 +984,18 @@ pub struct IndexedRootDto {
     pub display_path: String,
     /// 当前根下的已收录文档数（复用托盘同一套 `Searcher::count_under` 快速统计）。
     pub doc_count: u64,
+    /// 该根目录实际生效的 `.gitignore` 开关。
+    pub respect_gitignore: bool,
+    /// 该根目录实际生效的离线 OCR 开关。
+    pub ocr_enabled: bool,
 }
 
-/// 列出当前已注册的全部索引根目录及其各自文档计数。
+/// 列出当前已注册的全部索引根目录及其各自文档计数与生效策略。
 /// 尚未建过索引或元数据需重建时返回空数组，不报错。
 #[tauri::command]
 pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+    let rules = dowse::load_rules(&index_dir);
     let roots = match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
         dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild => Vec::new(),
         dowse::IndexMetaState::Valid(roots) => roots,
@@ -750,13 +1006,84 @@ pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, 
             let raw = root.to_string_lossy().into_owned();
             let display_path = dowse::display_path(&raw);
             let doc_count = crate::tray::root_doc_count(&app, &root);
+            let opts = dowse::root_options_for(&index_dir, &root).unwrap_or_default();
             IndexedRootDto {
                 path: raw,
                 display_path,
                 doc_count,
+                respect_gitignore: opts.effective_respect_gitignore(&rules),
+                ocr_enabled: opts.effective_ocr_enabled(),
             }
         })
         .collect())
+}
+
+/// 更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关，并立即执行单根增量对账
+/// （清理已关闭 OCR 的图片文档/排队项，或补入新启用的文件/图片）。
+#[tauri::command]
+pub async fn set_indexed_root_options(
+    app: tauri::AppHandle,
+    dir: String,
+    respect_gitignore: Option<bool>,
+    ocr_enabled: Option<bool>,
+) -> Result<IndexedRootDto, String> {
+    let guard = app.state::<RebuildGuard>().inner().clone();
+    guard
+        .run(move || {
+            let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
+            let root = crate::rebuild::resolve_registered_root(&index_dir, &dir)?;
+            let rules = dowse::load_rules(&index_dir);
+            let mut next_opts = dowse::root_options_for(&index_dir, &root).map_err(|e| e.to_string())?;
+            if let Some(v) = respect_gitignore {
+                next_opts.respect_gitignore = Some(v);
+            }
+            if let Some(v) = ocr_enabled {
+                next_opts.ocr_enabled = Some(v);
+            }
+
+            app.state::<crate::watcher::WatchController>().stop();
+            crate::tray::set_busy(&app, true);
+            crate::tray::refresh_tooltip(&app);
+
+            if let Err(err) = dowse::set_root_options(&index_dir, &root, next_opts) {
+                return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
+            }
+
+            let mut updater = match dowse::IndexUpdater::open(&index_dir) {
+                Ok(u) => u,
+                Err(err) => return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string()),
+            };
+            if let Err(err) = dowse::reconcile(&root, &mut updater) {
+                drop(updater);
+                return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
+            }
+            drop(updater);
+
+            let ocr_pending = dowse::OcrQueue::for_index_dir(&index_dir).pending_len();
+            let new_searcher = match dowse::Searcher::open(&index_dir) {
+                Ok(s) => s,
+                Err(err) => return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string()),
+            };
+            app.state::<SearchState>().replace(new_searcher);
+            crate::rebuild::restart_watch_after_root_op(&app, &index_dir);
+            app.state::<IndexingStatus>().begin_ocr(ocr_pending);
+            crate::rebuild::emit_indexing_settled(&app);
+            crate::tray::set_busy(&app, false);
+            crate::tray::refresh_menu(&app);
+            crate::tray::refresh_tooltip(&app);
+
+            let raw = root.to_string_lossy().into_owned();
+            let display_path = dowse::display_path(&raw);
+            let doc_count = crate::tray::root_doc_count(&app, &root);
+            Ok(IndexedRootDto {
+                path: raw,
+                display_path,
+                doc_count,
+                respect_gitignore: next_opts.effective_respect_gitignore(&rules),
+                ocr_enabled: next_opts.effective_ocr_enabled(),
+            })
+        })
+        .await
 }
 
 /// 重建指定的单个索引根目录（不触碰其它兄弟根）。
@@ -1124,5 +1451,73 @@ mod tests {
                 "应当拒绝非白名单 URL: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn inspect_advisories_flags_risky_and_large_targets() {
+        let home = Path::new(r"C:\Users\dev");
+        let a_drive = classify_inspect_advisories(
+            r"D:\",
+            "fixed",
+            Some(home),
+            Path::new(r"D:\"),
+            true,
+            10,
+            10 * 1024 * 1024,
+            Some(100 * 1024 * 1024 * 1024),
+        );
+        assert!(a_drive.contains(&"drive_root".to_string()));
+        assert!(!a_drive.contains(&"low_disk_space".to_string()));
+
+        let a_docs = classify_inspect_advisories(
+            r"C:\Users\dev\Documents",
+            "fixed",
+            Some(home),
+            Path::new(r"C:\Users\dev\Documents"),
+            true,
+            17_070,
+            600 * 1024 * 1024,
+            Some(100 * 1024 * 1024),
+        );
+        assert!(a_docs.contains(&"large_ocr_queue".to_string()));
+        assert!(a_docs.contains(&"large_index_footprint".to_string()));
+        assert!(a_docs.contains(&"low_disk_space".to_string()));
+
+        let a_profile = classify_inspect_advisories(
+            r"C:\Users\dev",
+            "fixed",
+            Some(home),
+            home,
+            false,
+            17_070,
+            1024,
+            Some(10 * 1024 * 1024 * 1024),
+        );
+        assert!(a_profile.contains(&"user_profile_root".to_string()));
+        assert!(!a_profile.contains(&"large_ocr_queue".to_string()));
+
+        let a_net = classify_inspect_advisories(
+            r"E:\data",
+            "network",
+            Some(home),
+            Path::new(r"E:\data"),
+            true,
+            0,
+            1024,
+            None,
+        );
+        assert!(a_net.contains(&"network_drive".to_string()));
+
+        let a_appdata = classify_inspect_advisories(
+            r"C:\Users\dev\AppData\Local",
+            "fixed",
+            Some(home),
+            Path::new(r"C:\Users\dev\AppData\Local"),
+            true,
+            0,
+            1024,
+            None,
+        );
+        assert!(a_appdata.contains(&"system_or_appdata".to_string()));
     }
 }

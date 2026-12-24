@@ -4,7 +4,7 @@
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
 	import { t } from '../i18n';
-	import type { IndexingStage, RecommendedDir } from '../types';
+	import type { ExtGroup, IndexingPhase, IndexingStage, RecommendedDir } from '../types';
 
 	type Kind = 'idle' | 'no-index' | 'no-results' | 'rebuilding' | 'error';
 
@@ -33,6 +33,9 @@
 		indexingTotal = null,
 		indexingCurrentFile = '',
 		indexingReport = null,
+		indexingPhase = 'idle',
+		ocrPending = 0,
+		extGroup = 'all',
 		roots = [],
 		recommendedDirs = [],
 		history = [],
@@ -46,6 +49,8 @@
 		onhoverhistory,
 		onclearhistory,
 		onselectroot,
+		oninsertquery,
+		onresetextgroup,
 		onopensettings
 	}: {
 		kind: Kind;
@@ -59,6 +64,9 @@
 		indexingTotal?: number | null;
 		indexingCurrentFile?: string;
 		indexingReport?: IndexReport | null;
+		indexingPhase?: IndexingPhase;
+		ocrPending?: number;
+		extGroup?: ExtGroup;
 		/** 已注册的全部索引根（已过 display_path 清洗），空态以紧凑胶囊展示。 */
 		roots?: string[];
 		/** 冷启动常用推荐目录（桌面 / 文档 / 下载）。 */
@@ -75,8 +83,17 @@
 		onhoverhistory?: (index: number) => void;
 		onclearhistory?: () => void;
 		onselectroot?: (path: string, label: string) => void;
+		oninsertquery?: (snippet: string) => void;
+		onresetextgroup?: () => void;
 		onopensettings?: (tab?: 'general' | 'rules' | 'mcp') => void;
 	} = $props();
+
+	let activeFilterLabel = $derived.by(() => {
+		if (extGroup === 'doc') return t.filterDoc;
+		if (extGroup === 'code') return t.filterCode;
+		if (extGroup === 'image') return t.filterImage;
+		return t.filterAll;
+	});
 
 	const MAX_IDLE_ROOT_PILLS = 6;
 	let rootsExpanded = $state(false);
@@ -166,6 +183,46 @@
 			<p class="sub help">{t.esSearchHelp}</p>
 		{:else}
 			<p class="sub">{t.esSearchHelp}</p>
+		{/if}
+		{#if oninsertquery && roots.length > 0}
+			<div class="syntax-chips" role="group">
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('ext:pdf ')}
+				>
+					<code class="mono">ext:pdf</code>
+					<span>{t.esTipPdf}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('ext:png ')}
+				>
+					<code class="mono">ext:png</code>
+					<span>{t.esTipImage}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('size:>10mb ')}
+				>
+					<code class="mono">size:&gt;10mb</code>
+					<span>{t.esTipLarge}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('text:')}
+				>
+					<code class="mono">text:</code>
+					<span>{t.esTipBody}</span>
+				</button>
+			</div>
 		{/if}
 		{#if roots.length > 0}
 			<div class="root-chips" class:expanded={rootsExpanded} role="group" aria-label={t.esIndexedFoldersLabel}>
@@ -259,10 +316,18 @@
 					formatSeconds(indexingReport.seconds)
 				)}
 			</p>
+			{#if ocrPending > 0}
+				<p class="sub">{t.indexReportOcrContinuing(ocrPending)}</p>
+			{/if}
 			{#if indexingReport.skippedOversize}
 				<p class="sub">{t.esSkippedOversize(indexingReport.skippedOversize)}</p>
 			{/if}
 		{:else}
+			<!-- 明确告知用户共有 2 个阶段，完成后各自解锁什么搜索能力。 -->
+			<div class="phase-steps" aria-live="polite">
+				<span class="phase-pill active">{t.esPhase1Badge}</span>
+				<span class="phase-pill">{t.esPhase2Badge}</span>
+			</div>
 			<!-- 分阶段真实进度：扫描阶段总量未知不画假进度条；枚举完成后进入 indexing/
 			     committing/merging 且拿到真实 total 时，才配一条与 IndexingStrip 同款的
 			     发丝进度条，绝不放转圈 spinner 或虚假百分比（Issue #71）。 -->
@@ -295,6 +360,7 @@
 					{/if}
 				{/key}
 			</div>
+			<p class="sub phase-explain">{t.esPhase1Explain}</p>
 		{/if}
 	{:else if kind === 'error'}
 		<p class="title">{t.esErrorTitle}</p>
@@ -313,7 +379,19 @@
 		{/if}
 	{:else}
 		<p class="title">{t.esNoMatch(numDocs)}</p>
-		<p class="sub">{t.esNoMatchSub}</p>
+		{#if extGroup !== 'all'}
+			<p class="sub">{t.esNoMatchFilterHint(activeFilterLabel)}</p>
+			{#if onresetextgroup}
+				<button type="button" class="pick secondary reset-filter-btn" onclick={onresetextgroup}>
+					{t.esResetFilter}
+				</button>
+			{/if}
+		{:else}
+			<p class="sub">{t.esNoMatchSub}</p>
+		{/if}
+		{#if indexingPhase === 'ocr' && ocrPending > 0}
+			<p class="sub phase-explain">{t.esNoMatchOcrRunning(ocrPending)}</p>
+		{/if}
 	{/if}
 	</div>
 </div>
@@ -687,5 +765,74 @@
 	.link:hover {
 		opacity: 1;
 		text-decoration: underline;
+	}
+
+	.phase-steps {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		margin-bottom: 4px;
+	}
+
+	.phase-pill {
+		font-size: 10.5px;
+		padding: 2.5px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--panel-border);
+		background: transparent;
+		color: var(--fg-tertiary);
+	}
+
+	.phase-pill.active {
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+		font-weight: 500;
+	}
+
+	.phase-explain {
+		max-width: 420px;
+		font-size: 11px;
+		opacity: 0.85;
+	}
+
+	.syntax-chips {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+	}
+
+	.syntax-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 2px 8px;
+		border-radius: 6px;
+		border: 1px solid var(--panel-border);
+		background: transparent;
+		color: var(--fg-tertiary);
+		font: inherit;
+		font-size: 10.5px;
+		cursor: default;
+		transition:
+			border-color 110ms ease-out,
+			color 110ms ease-out,
+			background 110ms ease-out;
+	}
+
+	.syntax-chip:hover {
+		border-color: var(--accent-border);
+		color: var(--fg-primary);
+		background: var(--row-hover);
+	}
+
+	.syntax-chip code {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--fg-secondary);
 	}
 </style>

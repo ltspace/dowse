@@ -36,8 +36,12 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.soUiZoom, '界面缩放');
 		assert.equal(
 			dictionary.t.esSearchHelp,
-			'可搜文件名、正文与截图文字，空格或逗号分隔多词取交集，text:词 仅搜正文。'
+			'可搜文件名、文档代码正文与截图里的字；输入多个词会同时满足。'
 		);
+		assert.equal(dictionary.t.ocrStepBadge, '阶段 2 / 2');
+		assert.equal(dictionary.t.fiTitleRebuild, '建库前预估');
+		assert.equal(dictionary.t.esPhase1Badge, '阶段 1 / 2 · 建立文件名与文档正文索引');
+		assert.equal(dictionary.t.esResetFilter, '改回全部类型');
 		assert.equal(dictionary.t.previewPrevMatchHint, '上一处命中 · Alt+↑');
 		dictionary.initializeLanguage('en');
 		assert.equal(dictionary.t.setTabGeneral, 'General');

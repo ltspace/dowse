@@ -56,10 +56,14 @@ interface Strings {
 	toastUiScale: (percent: string) => string;
 	// OCR 进度条
 	ocrProgressLabel: string;
+	ocrStepBadge: string;
+	ocrBackgroundHint: string;
 	// 预览区
 	previewSelectHint: string;
 	ocrLoading: string;
 	ocrCaption: string;
+	ocrMatchedBadge: string;
+	ocrEmptyQueued: string;
 	imageViewer: string;
 	closeImageViewer: string;
 	imageFit: string;
@@ -124,8 +128,71 @@ interface Strings {
 	esBackToSearch: string;
 	esNoMatch: (numDocs: number) => string;
 	esNoMatchSub: string;
+	esNoMatchFilterHint: (filterLabel: string) => string;
+	esResetFilter: string;
+	esNoMatchOcrRunning: (pending: number) => string;
+	// 搜索语法快捷提示
+	esTipPdf: string;
+	esTipImage: string;
+	esTipLarge: string;
+	esTipBody: string;
 	// 建索引报告里"因体积超限跳过"的补充说明（有才展示）
 	esSkippedOversize: (n: number) => string;
+	// 阶段 1 / 2 说明
+	esPhase1Badge: string;
+	esPhase2Badge: string;
+	esPhase1Explain: string;
+	indexReportOcrContinuing: (pending: number) => string;
+	// 预检弹窗（FolderInspectModal）
+	fiTitleRebuild: string;
+	fiTitleAdd: string;
+	fiCloseLabel: string;
+	fiScanning: string;
+	fiChangeFolder: string;
+	fiFilesHeading: string;
+	fiFilesTotal: (n: string) => string;
+	fiCatText: (n: string) => string;
+	fiCatDoc: (n: string) => string;
+	fiCatImage: (n: string) => string;
+	fiSkippedNote: (n: string) => string;
+	fiSkippedSecretNote: (n: string) => string;
+	fiTimeHeading: string;
+	fiStage1Label: string;
+	fiStage1Desc: string;
+	fiStage2Label: string;
+	fiStage2Desc: string;
+	fiStage2Off: string;
+	fiStage2NoImages: string;
+	fiBgSuffix: string;
+	fiSpaceHeading: string;
+	fiApprox: (val: string) => string;
+	fiStorageHeading: string;
+	fiStorageFree: (val: string) => string;
+	fiStorageChange: string;
+	fiStorageChanging: string;
+	fiOptionsHeading: string;
+	fiOptOcrTitle: string;
+	fiOptOcrHint: string;
+	fiOptGitignoreTitle: string;
+	fiOptGitignoreHint: string;
+	fiWarnDriveRoot: string;
+	fiWarnUserProfile: string;
+	fiWarnSystemAppdata: string;
+	fiWarnNetwork: string;
+	fiWarnLargeOcr: (count: string, topDir: string | null) => string;
+	fiWarnLargeFootprint: (size: string, topDir: string | null) => string;
+	fiWarnLowDisk: string;
+	fiAlreadyIndexed: string;
+	fiCancel: string;
+	fiConfirmRebuild: string;
+	fiConfirmAdd: string;
+	fiInspectFailed: (err: string) => string;
+	formatDurationEstimate: (seconds: number) => string;
+	// 根目录级开关
+	setFolderOcrHint: string;
+	setFolderGitignoreHint: string;
+	setFolderOptUpdated: string;
+	mcpBeginnerNote: string;
 	// 搜索历史（空态区域上方，输入框为空时展示）
 	historyTitle: string;
 	historyClear: string;
@@ -317,10 +384,14 @@ const zh: Strings = {
 	toastRebuildFailed: (err) => `索引重建失败：${err}`,
 	toastFolderRemoved: (n) => `已移除该文件夹，删除 ${n} 篇文档。`,
 	toastUiScale: (percent) => `界面缩放 ${percent}`,
-	ocrProgressLabel: '图片识别',
+	ocrProgressLabel: '图片文字识别',
+	ocrStepBadge: '阶段 2 / 2',
+	ocrBackgroundHint: '文档与代码现已可搜 · 识别完即可搜图中文字',
 	previewSelectHint: '选中结果后在此查看预览。',
 	ocrLoading: '识别文字加载中…',
 	ocrCaption: '图中文字（OCR 识别）',
+	ocrMatchedBadge: '命中图中文字 · 点击展开',
+	ocrEmptyQueued: '阶段 2 后台正在排队识别图片文字，完成后即可在此显示与搜索。',
 	imageViewer: '图片查看',
 	closeImageViewer: '返回预览',
 	imageFit: '适应窗口',
@@ -330,7 +401,7 @@ const zh: Strings = {
 	imageLoadFailed: '图片加载失败',
 	imageEnlarge: '放大查看',
 
-	ocrEmpty: '没有识别到文字，或者还在后台排队处理。',
+	ocrEmpty: '该图片未识别到可搜索的文字。',
 	previewLoading: '加载中…',
 	previewEmpty: '没有可预览的文本内容。',
 	previewPageBadge: (page) => `第 ${page} 页`,
@@ -354,7 +425,7 @@ const zh: Strings = {
 	scReveal: '打开所在文件夹',
 	scOpen: '打开',
 	esTypeToSearch: '键入即搜。',
-	esSearchHelp: '可搜文件名、正文与截图文字，空格或逗号分隔多词取交集，text:词 仅搜正文。',
+	esSearchHelp: '可搜文件名、文档代码正文与截图里的字；输入多个词会同时满足。',
 	esIndexSummary: (docs, folders) => `已索引 ${docs} 篇内容 · ${folders} 个文件夹`,
 	esIndexedFoldersLabel: '已索引目录快捷筛选',
 	esScopeToFolderHint: (path) => `点击限定在此目录内搜索：${path}`,
@@ -383,7 +454,81 @@ const zh: Strings = {
 	esNoMatch: (numDocs) =>
 		`没有匹配的结果。索引包含 ${numDocs.toLocaleString('en-US')} 篇文档。`,
 	esNoMatchSub: '换一个查询词，或确认文件在已建索引的目录中。',
+	esNoMatchFilterHint: (filterLabel) => `当前仅在「${filterLabel}」类型中查找。`,
+	esResetFilter: '改回全部类型',
+	esNoMatchOcrRunning: (pending) =>
+		`阶段 2 后台仍在识别剩余 ${pending.toLocaleString('en-US')} 张图片与扫描件的文字，若内容在截图中可稍候再试。`,
+	esTipPdf: 'PDF',
+	esTipImage: '图片',
+	esTipLarge: '大文件',
+	esTipBody: '仅搜正文',
 	esSkippedOversize: (n) => `其中 ${n} 个因体积超限跳过。`,
+	esPhase1Badge: '阶段 1 / 2 · 建立文件名与文档正文索引',
+	esPhase2Badge: '阶段 2 / 2 · 后台识别图片文字',
+	esPhase1Explain: '阶段 1 完成后即可立即搜索文件名、代码与文档正文；图片与扫描件文字将在阶段 2 后台继续识别。',
+	indexReportOcrContinuing: (pending) =>
+		`现已可搜索。另有 ${pending.toLocaleString('en-US')} 张图片正在阶段 2 后台识别文字。`,
+	fiTitleRebuild: '建库前预估',
+	fiTitleAdd: '添加文件夹前预估',
+	fiCloseLabel: '关闭预检弹窗',
+	fiScanning: '正在快速统计目录结构（不读取文件内容）…',
+	fiChangeFolder: '更换目录…',
+	fiFilesHeading: '预计收录',
+	fiFilesTotal: (n) => `${n} 个文件`,
+	fiCatText: (n) => `文档与代码 ${n}`,
+	fiCatDoc: (n) => `Office / PDF ${n}`,
+	fiCatImage: (n) => `图片文字识别 ${n}`,
+	fiSkippedNote: (n) => `自动跳过 ${n} 项缓存与无关文件；.env / .ssh / 私钥默认隔离不入库。`,
+	fiSkippedSecretNote: (n) => `已拦截 ${n} 项敏感凭据文件。`,
+	fiTimeHeading: '预计耗时（共 2 个阶段）',
+	fiStage1Label: '阶段 1 · 文件名与正文建库',
+	fiStage1Desc: '完成后即可立即搜索文件名、代码与文档正文',
+	fiStage2Label: '阶段 2 · 图片与扫描件文字识别',
+	fiStage2Desc: '后台安静进行，不耽误阶段 1 搜索；完成后图中文字也可搜到',
+	fiStage2Off: '已关闭',
+	fiStage2NoImages: '无图片需识别',
+	fiBgSuffix: '（后台）',
+	fiSpaceHeading: '预计索引占用',
+	fiApprox: (val) => `约 ${val}`,
+	fiStorageHeading: '索引存放位置',
+	fiStorageFree: (val) => `剩余 ${val}`,
+	fiStorageChange: '更改位置…',
+	fiStorageChanging: '迁移中…',
+	fiOptionsHeading: '此文件夹选项',
+	fiOptOcrTitle: '识别图片与扫描件文字（OCR）',
+	fiOptOcrHint: '开启后可搜截图、照片与扫描 PDF 里的字；纯代码仓库建议关闭以提速',
+	fiOptGitignoreTitle: '跳过 .gitignore 忽略文件',
+	fiOptGitignoreHint: '自动忽略 Git 仓库中的构建产物与临时文件',
+	fiWarnDriveRoot: '所选路径为整个磁盘根目录，会扫描大量系统与临时文件，建议改选具体工作文件夹。',
+	fiWarnUserProfile: '所选路径为整个用户主目录（包含 AppData 应用缓存），建议分别添加桌面、文档或代码目录。',
+	fiWarnSystemAppdata: '该目录包含系统程序或应用缓存数据，体积庞大且检索价值低，建议改选常用资料文件夹。',
+	fiWarnNetwork: '该目录位于网络共享盘，扫描与后台监听会比本地磁盘慢很多。',
+	fiWarnLargeOcr: (count, topDir) =>
+		topDir
+			? `待识别图片较多（${count} 张，其中「${topDir}」最多），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可关闭上方 OCR 开关。`
+			: `待识别图片较多（${count} 张），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可关闭上方 OCR 开关。`,
+	fiWarnLargeFootprint: (size, topDir) =>
+		topDir
+			? `预计索引占用较大（约 ${size}，主要来自「${topDir}」），可在设置中调低「纯文本体积上限」（如 1–2 MB）以瘦身。`
+			: `预计索引占用较大（约 ${size}），可在设置中调低「纯文本体积上限」（如 1–2 MB）以瘦身。`,
+	fiWarnLowDisk: '当前索引所在磁盘剩余空间偏紧张，建议点击下方「更改位置…」迁到其他磁盘。',
+	fiAlreadyIndexed: '该文件夹已在索引中，继续将重新扫描并更新。',
+	fiCancel: '取消',
+	fiConfirmRebuild: '开始建库',
+	fiConfirmAdd: '确认添加',
+	fiInspectFailed: (err) => `目录预检失败：${err}`,
+	formatDurationEstimate: (seconds) => {
+		if (seconds <= 0) return '无需耗时';
+		if (seconds < 5) return '约数秒';
+		if (seconds < 60) return `约 ${Math.round(seconds)} 秒`;
+		const mins = Math.ceil(seconds / 60);
+		return mins < 60 ? `约 ${mins} 分钟` : `约 ${(seconds / 3600).toFixed(1)} 小时`;
+	},
+	setFolderOcrHint: '切换此文件夹的图片与扫描件 OCR 开关',
+	setFolderGitignoreHint: '切换此文件夹是否遵守 .gitignore',
+	setFolderOptUpdated: '已更新文件夹选项并完成增量对账。',
+	mcpBeginnerNote:
+		'接入 Claude、Cursor、Codex 等 AI 助手后，AI 可直接在本机快速查找你的文档、代码与截图文字，文件全程留在本地不上传云端。',
 	historyTitle: '最近搜索',
 	historyClear: '清空',
 	historyLabel: '最近搜索列表',
@@ -572,9 +717,13 @@ const en: Strings = {
 	toastFolderRemoved: (n) => `Folder removed. ${n} documents dropped.`,
 	toastUiScale: (percent) => `UI scale ${percent}`,
 	ocrProgressLabel: 'Image OCR',
+	ocrStepBadge: 'Step 2 / 2',
+	ocrBackgroundHint: 'Docs & code searchable now · image text added as OCR finishes',
 	previewSelectHint: 'Select a result to preview it here.',
 	ocrLoading: 'Loading recognized text…',
 	ocrCaption: 'Text in image (OCR)',
+	ocrMatchedBadge: 'Match inside image · click to expand',
+	ocrEmptyQueued: 'Queued for background OCR (Step 2). Recognized text will appear here when ready.',
 	imageViewer: 'Image viewer',
 	closeImageViewer: 'Back to preview',
 	imageFit: 'Fit window',
@@ -584,7 +733,7 @@ const en: Strings = {
 	imageLoadFailed: 'Could not load image',
 	imageEnlarge: 'Enlarge image',
 
-	ocrEmpty: 'No text recognized, or still queued in the background.',
+	ocrEmpty: 'No searchable text was recognized in this image.',
 	previewLoading: 'Loading…',
 	previewEmpty: 'No previewable text content.',
 	previewPageBadge: (page) => `Page ${page}`,
@@ -608,7 +757,7 @@ const en: Strings = {
 	scReveal: 'Reveal in File Explorer',
 	scOpen: 'Open',
 	esTypeToSearch: 'Type to search.',
-	esSearchHelp: 'Search file names, document contents, and screenshot text. Separate tags with spaces or commas (AND); use text:word for body-only matches.',
+	esSearchHelp: 'Search file names, document contents, and screenshot text. Multiple words must all match.',
 	esIndexSummary: (docs, folders) =>
 		`${docs} indexed items · ${folders} ${folders === 1 ? 'folder' : 'folders'}`,
 	esIndexedFoldersLabel: 'Indexed folder filters',
@@ -638,7 +787,81 @@ const en: Strings = {
 	esNoMatch: (numDocs) =>
 		`No matches. The index holds ${numDocs.toLocaleString('en-US')} documents.`,
 	esNoMatchSub: 'Try another query, or check the file is in an indexed folder.',
+	esNoMatchFilterHint: (filterLabel) => `Currently filtering by "${filterLabel}" only.`,
+	esResetFilter: 'Switch to All types',
+	esNoMatchOcrRunning: (pending) =>
+		`Step 2 OCR is still recognizing ${pending.toLocaleString('en-US')} images & scanned PDFs in the background.`,
+	esTipPdf: 'PDFs',
+	esTipImage: 'Images',
+	esTipLarge: 'Large files',
+	esTipBody: 'Body only',
 	esSkippedOversize: (n) => `${n} skipped for exceeding the size limit.`,
+	esPhase1Badge: 'Step 1 / 2 · Indexing names & document text',
+	esPhase2Badge: 'Step 2 / 2 · Background image OCR',
+	esPhase1Explain: 'You can search file names, code, and docs right after Step 1 finishes. Image text is added in Step 2.',
+	indexReportOcrContinuing: (pending) =>
+		`Ready to search. ${pending.toLocaleString('en-US')} images continue OCR in Step 2.`,
+	fiTitleRebuild: 'Pre-index estimate',
+	fiTitleAdd: 'Pre-add estimate',
+	fiCloseLabel: 'Close estimate dialog',
+	fiScanning: 'Scanning folder metadata (file contents are not read)…',
+	fiChangeFolder: 'Change folder…',
+	fiFilesHeading: 'Files to index',
+	fiFilesTotal: (n) => `${n} files`,
+	fiCatText: (n) => `Docs & code ${n}`,
+	fiCatDoc: (n) => `Office / PDF ${n}`,
+	fiCatImage: (n) => `Image OCR ${n}`,
+	fiSkippedNote: (n) => `Automatically skipping ${n} cache or unrelated items. .env / .ssh / keys stay excluded.`,
+	fiSkippedSecretNote: (n) => `${n} sensitive credential files blocked.`,
+	fiTimeHeading: 'Estimated time (2 steps)',
+	fiStage1Label: 'Step 1 · File names & document text',
+	fiStage1Desc: 'Searchable immediately once this step finishes',
+	fiStage2Label: 'Step 2 · Image & scanned PDF OCR',
+	fiStage2Desc: 'Runs quietly in the background without blocking search',
+	fiStage2Off: 'Disabled',
+	fiStage2NoImages: 'No images',
+	fiBgSuffix: ' (background)',
+	fiSpaceHeading: 'Estimated index size',
+	fiApprox: (val) => `~${val}`,
+	fiStorageHeading: 'Index storage location',
+	fiStorageFree: (val) => `${val} free`,
+	fiStorageChange: 'Change location…',
+	fiStorageChanging: 'Moving…',
+	fiOptionsHeading: 'Folder options',
+	fiOptOcrTitle: 'Recognize text in images & scans (OCR)',
+	fiOptOcrHint: 'Makes screenshots, photos, and scanned PDFs searchable. Turn off for code-only repos.',
+	fiOptGitignoreTitle: 'Respect .gitignore rules',
+	fiOptGitignoreHint: 'Skip build artifacts and temp files ignored by Git.',
+	fiWarnDriveRoot: 'This is a full drive root. Indexing it scans system and temp files; a specific folder is recommended.',
+	fiWarnUserProfile: 'This is your entire user profile (including AppData cache). Pick Desktop, Documents, or code folders instead.',
+	fiWarnSystemAppdata: 'This directory contains system or app cache files that are large and rarely useful to search.',
+	fiWarnNetwork: 'This folder is on a network drive. Scanning and live watching will be slower than local disks.',
+	fiWarnLargeOcr: (count, topDir) =>
+		topDir
+			? `Large image queue (${count} images, mostly in "${topDir}"). Step 2 OCR will take a while — disable OCR if these are chat caches.`
+			: `Large image queue (${count} images). Step 2 OCR will take a while — disable OCR if these are chat caches.`,
+	fiWarnLargeFootprint: (size, topDir) =>
+		topDir
+			? `Large estimated index (~${size}, mostly from "${topDir}"). Lower "Max plain-text size" (e.g. 1–2 MB) in Settings to shrink it.`
+			: `Large estimated index (~${size}). Lower "Max plain-text size" (e.g. 1–2 MB) in Settings to shrink it.`,
+	fiWarnLowDisk: 'Free space on the index drive is tight. Consider changing the storage location below.',
+	fiAlreadyIndexed: 'This folder is already indexed. Continuing will rescan and refresh it.',
+	fiCancel: 'Cancel',
+	fiConfirmRebuild: 'Start indexing',
+	fiConfirmAdd: 'Add folder',
+	fiInspectFailed: (err) => `Could not inspect folder: ${err}`,
+	formatDurationEstimate: (seconds) => {
+		if (seconds <= 0) return 'None';
+		if (seconds < 5) return 'A few sec';
+		if (seconds < 60) return `~${Math.round(seconds)} sec`;
+		const mins = Math.ceil(seconds / 60);
+		return mins < 60 ? `~${mins} min` : `~${(seconds / 3600).toFixed(1)} hr`;
+	},
+	setFolderOcrHint: 'Toggle image & scanned-PDF OCR for this folder',
+	setFolderGitignoreHint: 'Toggle .gitignore respect for this folder',
+	setFolderOptUpdated: 'Folder options updated and reconciled.',
+	mcpBeginnerNote:
+		'Connect Claude, Cursor, or Codex so AI assistants can search your local files and screenshots without uploading anything to the cloud.',
 	historyTitle: 'Recent searches',
 	historyClear: 'Clear',
 	historyLabel: 'Recent searches list',

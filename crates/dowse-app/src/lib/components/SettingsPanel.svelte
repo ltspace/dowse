@@ -38,6 +38,7 @@
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
+	import FolderInspectModal from './FolderInspectModal.svelte';
 	import {
 		DEFAULT_UI_SCALE,
 		MAX_UI_SCALE,
@@ -245,6 +246,7 @@
 	let rootsMsg = $state('');
 	let rootsMsgKind = $state<'info' | 'success' | 'error'>('info');
 	let rootFilter = $state('');
+	let pendingAddDir = $state<string | null>(null);
 
 	let labeledIndexedRoots = $derived.by(() => {
 		const labels = buildRootLabels(indexedRoots.map((r) => r.display_path));
@@ -433,15 +435,19 @@
 		if (rootsBusy || storageMigrating) return;
 		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
 		if (!dir || Array.isArray(dir)) return;
-		if (!(await api.confirmDriveRootIfNeeded(dir))) {
-			tick().then(() => cardEl?.focus());
-			return;
-		}
+		pendingAddDir = dir;
+	}
+
+	async function confirmAddFolder(
+		dir: string,
+		options: { respectGitignore: boolean; ocrEnabled: boolean }
+	) {
+		pendingAddDir = null;
 		rootsBusy = true;
 		rootsMsg = t.setFolderAdding;
 		rootsMsgKind = 'info';
 		try {
-			const stats = await api.addRoot(dir);
+			const stats = await api.addRoot(dir, options);
 			await refreshIndexedRoots();
 			void refreshStorageInfo();
 			rootsMsg = t.setFolderAdded(stats.indexed.toLocaleString('en-US'));
@@ -449,6 +455,31 @@
 			onrootschanged?.(stats.ocr_pending);
 		} catch (err) {
 			rootsMsg = t.toastRebuildFailed(String(err));
+			rootsMsgKind = 'error';
+		} finally {
+			rootsBusy = false;
+			tick().then(() => cardEl?.focus());
+		}
+	}
+
+	async function toggleRootOption(
+		root: IndexedRoot,
+		field: 'ocr' | 'gitignore'
+	) {
+		if (rootsBusy || storageMigrating) return;
+		rootsBusy = true;
+		rootsMsgKind = 'info';
+		try {
+			const nextOcr = field === 'ocr' ? !(root.ocr_enabled ?? true) : null;
+			const nextGitignore = field === 'gitignore' ? !(root.respect_gitignore ?? true) : null;
+			await api.setIndexedRootOptions(root.path, nextGitignore, nextOcr);
+			await refreshIndexedRoots();
+			void refreshStorageInfo();
+			rootsMsg = t.setFolderOptUpdated;
+			rootsMsgKind = 'success';
+			onrootschanged?.();
+		} catch (err) {
+			rootsMsg = String(err);
 			rootsMsgKind = 'error';
 		} finally {
 			rootsBusy = false;
@@ -1219,6 +1250,26 @@
 								<div class="root-row-actions">
 									<button
 										type="button"
+										class="opt-pill"
+										class:on={root.ocr_enabled ?? true}
+										title={t.setFolderOcrHint}
+										disabled={rootsBusy || saving}
+										onclick={() => toggleRootOption(root, 'ocr')}
+									>
+										OCR
+									</button>
+									<button
+										type="button"
+										class="opt-pill"
+										class:on={root.respect_gitignore ?? true}
+										title={t.setFolderGitignoreHint}
+										disabled={rootsBusy || saving}
+										onclick={() => toggleRootOption(root, 'gitignore')}
+									>
+										.gitignore
+									</button>
+									<button
+										type="button"
 										class="ghost-action"
 										onclick={() => handleRebuildSingleRoot(root.path)}
 										disabled={rootsBusy || saving}
@@ -1368,6 +1419,7 @@
 					<span class="mcp-badge mono">stdio · MCP</span>
 					<span class="mcp-title">{t.mcpIntroTitle}</span>
 				</div>
+				<p class="field-hint">{t.mcpBeginnerNote}</p>
 				<p class="field-hint">{t.mcpIntroDesc}</p>
 				<div class="mcp-pills">
 					<span class="mcp-pill security">
@@ -1488,6 +1540,22 @@
 		{/if}
 	</div>
 </div>
+
+{#if pendingAddDir}
+	<FolderInspectModal
+		dir={pendingAddDir}
+		mode="add"
+		onconfirm={confirmAddFolder}
+		oncancel={() => {
+			pendingAddDir = null;
+			tick().then(() => cardEl?.focus());
+		}}
+		onstoragechanged={() => {
+			void refreshStorageInfo();
+			onstoragechanged?.();
+		}}
+	/>
+{/if}
 
 <style>
 	.scrim {
@@ -2147,6 +2215,32 @@
 	.ghost-action.danger:hover:not(:disabled) {
 		background: color-mix(in srgb, #ef4444 12%, transparent);
 		color: color-mix(in srgb, #ef4444 78%, var(--fg-primary));
+	}
+
+	.opt-pill {
+		font: inherit;
+		font-size: 9.5px;
+		font-weight: 500;
+		padding: 2px 5px;
+		border-radius: 4px;
+		border: 1px solid var(--panel-border);
+		background: transparent;
+		color: var(--fg-tertiary);
+		cursor: default;
+		transition:
+			background 95ms ease-out,
+			border-color 95ms ease-out,
+			color 95ms ease-out;
+	}
+
+	.opt-pill.on {
+		border-color: var(--accent-border);
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+	}
+
+	.opt-pill:disabled {
+		opacity: 0.45;
 	}
 
 	/* AI / MCP 只读接入卡片 */

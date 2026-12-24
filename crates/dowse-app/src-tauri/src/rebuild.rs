@@ -21,7 +21,7 @@ use crate::watcher::WatchController;
 /// 与 progress 相同的事件通道，保证它排在本轮全部 progress 之后。
 pub const INDEXING_SETTLED_EVENT: &str = "dowse://indexing-settled";
 
-fn emit_indexing_settled(app: &AppHandle) {
+pub(crate) fn emit_indexing_settled(app: &AppHandle) {
     let snapshot = app.state::<IndexingStatus>().snapshot();
     let _ = app.emit(INDEXING_SETTLED_EVENT, snapshot);
 }
@@ -185,6 +185,14 @@ pub fn ensure_rebuild_target_allowed(index_dir: &Path, target: &Path) -> Result<
 /// 进度接续推送）。调用方负责 `RebuildGuard` 的独占权（本函数不重入判断），
 /// 失败时把 `IndexingStatus`/托盘状态都清干净，不留半截进度。
 pub fn perform_rebuild(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto, String> {
+    perform_rebuild_with_options(app, target, dowse::RootOptions::default())
+}
+
+pub fn perform_rebuild_with_options(
+    app: &AppHandle,
+    target: PathBuf,
+    root_opts: dowse::RootOptions,
+) -> Result<IndexStatsDto, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
 
     app.state::<WatchController>().stop();
@@ -193,9 +201,14 @@ pub fn perform_rebuild(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto
     crate::tray::refresh_tooltip(app);
 
     let app_for_progress = app.clone();
-    let rebuild_result = dowse::rebuild_index_with_progress(&index_dir, &target, move |progress| {
-        emit_text_progress(&app_for_progress, progress);
-    });
+    let rebuild_result = dowse::rebuild_index_with_options_and_progress(
+        &index_dir,
+        &target,
+        root_opts,
+        move |progress| {
+            emit_text_progress(&app_for_progress, progress);
+        },
+    );
 
     let stats = match rebuild_result {
         Ok(stats) => stats,
@@ -256,14 +269,14 @@ pub fn perform_rebuild(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto
 /// 可能已经被删掉、新索引还没建完，此时重新挂监听没有意义（`registered_roots`
 /// 大概率也读不到）；而添加/移除根从不删除现有索引，失败时 meta 里的 roots
 /// 还是最后一次成功状态，重新挂监听是安全且必要的。
-fn restart_watch_after_root_op(app: &AppHandle, index_dir: &Path) {
+pub(crate) fn restart_watch_after_root_op(app: &AppHandle, index_dir: &Path) {
     if let Ok(roots) = dowse::registered_roots(index_dir) {
         app.state::<WatchController>()
             .start(app.clone(), index_dir.to_path_buf(), roots);
     }
 }
 
-fn fail_root_op<T>(app: &AppHandle, index_dir: &Path, err: String) -> Result<T, String> {
+pub(crate) fn fail_root_op<T>(app: &AppHandle, index_dir: &Path, err: String) -> Result<T, String> {
     app.state::<IndexingStatus>().reset_idle();
     emit_indexing_settled(app);
     crate::tray::set_busy(app, false);
@@ -290,7 +303,11 @@ fn fail_root_op<T>(app: &AppHandle, index_dir: &Path, err: String) -> Result<T, 
 /// 监听线程，它那份 `IndexUpdater` 连同索引写入端句柄一起释放了，这里开一份
 /// 新的不会跟谁抢锁（跟 `perform_rebuild` 让 `rebuild_index_with_progress`
 /// 内部自己开写入端是同一个前提条件）。
-pub fn perform_add_root(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto, String> {
+pub fn perform_add_root_with_options(
+    app: &AppHandle,
+    target: PathBuf,
+    root_opts: Option<dowse::RootOptions>,
+) -> Result<IndexStatsDto, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
 
     app.state::<WatchController>().stop();
@@ -304,9 +321,10 @@ pub fn perform_add_root(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDt
     };
 
     let app_for_progress = app.clone();
-    let add_result = dowse::index_root_incremental_with_progress(
+    let add_result = dowse::index_root_incremental_with_options_and_progress(
         &index_dir,
         &target,
+        root_opts,
         &mut updater,
         move |progress| {
             emit_text_progress(&app_for_progress, progress);
@@ -472,21 +490,29 @@ pub fn resolve_registered_root(index_dir: &Path, dir: &str) -> Result<PathBuf, S
 /// - 尚未建过索引、元数据需要重建、或现有根已被全部移除为空列表时，走代际 `perform_rebuild`；
 /// - 已有至少 1 个有效根时，走无损增量的 `perform_add_root`。
 pub fn perform_add_or_bootstrap(app: &AppHandle, target: PathBuf) -> Result<IndexStatsDto, String> {
+    perform_add_or_bootstrap_with_options(app, target, None)
+}
+
+pub fn perform_add_or_bootstrap_with_options(
+    app: &AppHandle,
+    target: PathBuf,
+    root_opts: Option<dowse::RootOptions>,
+) -> Result<IndexStatsDto, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
     match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
         dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild => {
             let canonical = target
                 .canonicalize()
                 .map_err(|_| "目录不存在".to_string())?;
-            perform_rebuild(app, canonical)
+            perform_rebuild_with_options(app, canonical, root_opts.unwrap_or_default())
         }
         dowse::IndexMetaState::Valid(roots) if roots.is_empty() => {
             let canonical = target
                 .canonicalize()
                 .map_err(|_| "目录不存在".to_string())?;
-            perform_rebuild(app, canonical)
+            perform_rebuild_with_options(app, canonical, root_opts.unwrap_or_default())
         }
-        dowse::IndexMetaState::Valid(_) => perform_add_root(app, target),
+        dowse::IndexMetaState::Valid(_) => perform_add_root_with_options(app, target, root_opts),
     }
 }
 

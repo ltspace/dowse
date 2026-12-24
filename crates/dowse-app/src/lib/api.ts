@@ -10,6 +10,7 @@ import type {
 	IndexRules,
 	IndexStats,
 	IndexStatus,
+	InspectFolderResult,
 	LangOption,
 	LineEditorSettings,
 	McpInfo,
@@ -77,14 +78,45 @@ export function revealInFolder(path: string): Promise<void> {
 	return invoke('reveal_in_folder', { path });
 }
 
-export function rebuildIndex(dir: string): Promise<IndexStats> {
-	return invoke('rebuild_index', { dir });
+export function inspectFolder(
+	dir: string,
+	respectGitignore: boolean | null = null,
+	ocrEnabled: boolean | null = null
+): Promise<InspectFolderResult> {
+	return invoke('inspect_folder', { dir, respectGitignore, ocrEnabled });
+}
+
+export function rebuildIndex(
+	dir: string,
+	options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+): Promise<IndexStats> {
+	return invoke('rebuild_index', {
+		dir,
+		respectGitignore: options?.respectGitignore ?? null,
+		ocrEnabled: options?.ocrEnabled ?? null
+	});
 }
 
 /// 添加一个索引根（多根索引）：不动现有内容，只对新目录做一次收录。
 /// 空态"添加文件夹"链接走这个，跟 rebuildIndex 是姊妹命令，返回同一套统计。
-export function addRoot(dir: string): Promise<IndexStats> {
-	return invoke('add_root', { dir });
+export function addRoot(
+	dir: string,
+	options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+): Promise<IndexStats> {
+	return invoke('add_root', {
+		dir,
+		respectGitignore: options?.respectGitignore ?? null,
+		ocrEnabled: options?.ocrEnabled ?? null
+	});
+}
+
+/// 更新已注册根目录的 `.gitignore` / OCR 开关并立即做单根增量对账。
+export function setIndexedRootOptions(
+	dir: string,
+	respectGitignore: boolean | null = null,
+	ocrEnabled: boolean | null = null
+): Promise<IndexedRoot> {
+	return invoke('set_indexed_root_options', { dir, respectGitignore, ocrEnabled });
 }
 
 /// 当前生效的全局呼出快捷键，`tauri-plugin-global-shortcut` 的原始格式

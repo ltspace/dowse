@@ -153,6 +153,44 @@ export interface IndexedRoot {
 	path: string;
 	display_path: string;
 	doc_count: number;
+	respect_gitignore?: boolean;
+	ocr_enabled?: boolean;
+}
+
+/// 预检报告里的子目录统计摘要。
+export interface InspectDirBucket {
+	name: string;
+	files: number;
+	images: number;
+	bytes: number;
+}
+
+/// 建库/加根前的干跑预检结果，跟 Rust 侧 `commands.rs::InspectFolderDto` 一一对应。
+export interface InspectFolderResult {
+	path: string;
+	drive_kind: string;
+	effective_respect_gitignore: boolean;
+	effective_ocr_enabled: boolean;
+	text_files: number;
+	head_only_text_files: number;
+	doc_files: number;
+	image_files: number;
+	total_indexable_files: number;
+	total_source_bytes: number;
+	skipped_total: number;
+	skipped_secret: number;
+	skipped_oversize: number;
+	skipped_ocr_disabled: number;
+	estimated_index_bytes: number;
+	estimated_text_seconds: number;
+	estimated_ocr_seconds: number;
+	scan_ms: number;
+	top_dirs_by_files: InspectDirBucket[];
+	top_dirs_by_images: InspectDirBucket[];
+	already_indexed: boolean;
+	nesting_conflict: string | null;
+	advisories: string[];
+	storage: StorageInfo;
 }
 
 /// 移除单个索引根目录的结果，跟 Rust 侧 `rebuild.rs::RemoveRootStatsDto` 一一对应。

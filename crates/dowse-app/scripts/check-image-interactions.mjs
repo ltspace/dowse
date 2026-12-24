@@ -214,7 +214,9 @@ await withBrowser(async (client, baseUrl) => {
     await assert(`document.querySelectorAll('.quick-chip').length === 3`, 'cold-start renders Desktop/Documents/Downloads quick-pick chips immediately');
     await assert(`document.querySelector('[aria-pressed="true"]') !== null`, 'persisted pin state synced on mount');
     await evaluate(client, `Array.from(document.querySelectorAll('.quick-chip')).find(b => b.textContent.includes('Desktop')).click()`);
-    await assert(`window.__screenshotCommands.some(x => x.command === 'rebuild_index' && x.args?.dir === 'C:\\\\Users\\\\dev\\\\Desktop')`, 'clicking quick-pick chip triggers 1-click indexing');
+    await assert(`!!document.querySelector('[data-testid="folder-inspect-modal"]') && !!document.querySelector('[data-testid="inspect-confirm-btn"]') && document.querySelector('[data-testid="folder-inspect-modal"]').textContent.includes('D:\\\\dev\\\\dowse-index')`, 'clicking quick-pick chip opens pre-index estimate modal with storage location');
+    await evaluate(client, `document.querySelector('[data-testid="inspect-confirm-btn"]').click()`);
+    await assert(`window.__screenshotCommands.some(x => x.command === 'rebuild_index' && x.args?.dir === 'C:\\\\Users\\\\dev\\\\Desktop')`, 'confirming pre-index estimate modal triggers indexing');
     await evaluate(client, `document.querySelector('.search-input').dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',ctrlKey:true,bubbles:true}))`);
     await assert(`Array.from(document.querySelectorAll('.card button')).some(b => b.textContent.trim() === 'Reset position')`, 'custom window_position reveals Reset position button');
     await evaluate(client, `Array.from(document.querySelectorAll('.tabs [role="tab"]')).find(b => b.textContent.includes('Index & Rules')).click()`);

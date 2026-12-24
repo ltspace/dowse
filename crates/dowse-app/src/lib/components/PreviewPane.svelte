@@ -17,6 +17,7 @@
 		activeWindowIdx = 0,
 		lineEditor = null,
 		loading,
+		ocrRunning = false,
 		onselectwindow,
 		onopenatline
 	}: {
@@ -26,6 +27,7 @@
 		activeWindowIdx?: number;
 		lineEditor?: string | null;
 		loading: boolean;
+		ocrRunning?: boolean;
 		onselectwindow?: (index: number) => void;
 		onopenatline?: (path: string, line: number) => void;
 	} = $props();
@@ -39,6 +41,7 @@
 	);
 	let currentWindow = $derived(windows.length > 0 ? (windows[clampedIdx] ?? null) : null);
 	let activeSegments = $derived(currentWindow ? currentWindow.segments : segments);
+	let ocrHasMatch = $derived(Boolean(activeSegments?.some((s) => s.highlighted)));
 	let renderedSegments = $derived(
 		isCode && activeSegments ? colorizeCodeSegments(activeSegments, fileExt) : activeSegments
 	);
@@ -176,6 +179,9 @@
 							/>
 						</svg>
 						<span>{t.ocrCaption}</span>
+						{#if ocrHasMatch}
+							<span class="ocr-match-badge">{t.ocrMatchedBadge}</span>
+						{/if}
 					</summary>
 					<div class="ocr-text-wrap">
 						{#if loading}
@@ -183,7 +189,7 @@
 						{:else if activeSegments && activeSegments.length > 0}
 							<p class="context ocr-text"><Segments segments={activeSegments} /></p>
 						{:else}
-							<p class="hint">{t.ocrEmpty}</p>
+							<p class="hint">{ocrRunning ? t.ocrEmptyQueued : t.ocrEmpty}</p>
 						{/if}
 					</div>
 				</details>
@@ -581,5 +587,15 @@
 		margin: 0;
 		font-size: 12.5px;
 		color: var(--fg-tertiary);
+	}
+
+	.ocr-match-badge {
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: var(--accent-soft);
+		border: 1px solid var(--accent-border);
+		color: var(--accent-strong);
+		font-size: 10px;
+		font-weight: 500;
 	}
 </style>

@@ -17,7 +17,9 @@
 
 <div class="strip" transition:fade={{ duration: 200 }}>
 	<p class="line mono">
-		{t.ocrProgressLabel} <AnimatedNumber value={processed} /> / {total.toLocaleString('en-US')}
+		<span class="step-tag">{t.ocrStepBadge}</span>
+		<span>{t.ocrProgressLabel} <AnimatedNumber value={processed} /> / {total.toLocaleString('en-US')}</span>
+		<span class="bg-hint">{t.ocrBackgroundHint}</span>
 	</p>
 	<div class="track">
 		<div class="fill" style="width: {percent}%"></div>
@@ -33,8 +35,32 @@
 
 	.line {
 		margin: 0 0 6px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
 		font-size: 11px;
 		color: var(--fg-tertiary);
+		white-space: nowrap;
+		overflow: hidden;
+	}
+
+	.step-tag {
+		flex-shrink: 0;
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: var(--accent-soft);
+		border: 1px solid var(--accent-border);
+		color: var(--accent-strong);
+		font-size: 10px;
+		font-weight: 500;
+	}
+
+	.bg-hint {
+		margin-left: auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		opacity: 0.85;
 	}
 
 	.mono {

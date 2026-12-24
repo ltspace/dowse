@@ -522,9 +522,64 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 						{
 							path: 'D:\\code\\opencode',
 							display_path: 'D:\\code\\opencode',
-							doc_count: 18420
+							doc_count: 18420,
+							respect_gitignore: true,
+							ocr_enabled: true
 						}
 					];
+				case 'set_indexed_root_options':
+					return {
+						path: String(args.dir ?? 'D:\\code\\opencode'),
+						display_path: String(args.dir ?? 'D:\\code\\opencode'),
+						doc_count: 18420,
+						respect_gitignore:
+							args.respectGitignore === null || args.respectGitignore === undefined
+								? true
+								: Boolean(args.respectGitignore),
+						ocr_enabled:
+							args.ocrEnabled === null || args.ocrEnabled === undefined
+								? true
+								: Boolean(args.ocrEnabled)
+					};
+				case 'inspect_folder': {
+					const ocrOn =
+						args.ocrEnabled === null || args.ocrEnabled === undefined
+							? true
+							: Boolean(args.ocrEnabled);
+					const gitignoreOn =
+						args.respectGitignore === null || args.respectGitignore === undefined
+							? true
+							: Boolean(args.respectGitignore);
+					const imgCount = ocrOn ? 32 : 0;
+					return {
+						path: String(args.dir ?? 'C:\\Users\\dev\\Desktop'),
+						drive_kind: 'fixed',
+						effective_respect_gitignore: gitignoreOn,
+						effective_ocr_enabled: ocrOn,
+						text_files: 320,
+						head_only_text_files: 0,
+						doc_files: 12,
+						image_files: imgCount,
+						total_indexable_files: 332 + imgCount,
+						total_source_bytes: 28_500_000,
+						skipped_total: 14,
+						skipped_secret: 0,
+						skipped_oversize: 0,
+						skipped_ocr_disabled: ocrOn ? 0 : 32,
+						estimated_index_bytes: 68_400_000,
+						estimated_text_seconds: 2,
+						estimated_ocr_seconds: ocrOn ? 3 : 0,
+						scan_ms: 140,
+						top_dirs_by_files: [{ name: 'notes', files: 180, images: 4, bytes: 12_000_000 }],
+						top_dirs_by_images: ocrOn
+							? [{ name: 'screenshots', files: 28, images: 28, bytes: 14_000_000 }]
+							: [],
+						already_indexed: false,
+						nesting_conflict: null,
+						advisories: [],
+						storage: { ...mockStorageInfo }
+					};
+				}
 				case 'get_recommended_dirs':
 					return [
 						{ kind: 'desktop', path: 'C:\\Users\\dev\\Desktop' },

@@ -2,14 +2,14 @@ import { withBrowser, evaluate, installMockRuntime } from './capture-readme-scre
 
 function setupControlsMock() {
 	let mockRoots = [
-		{ path: 'D:\\code\\opencode', display_path: 'D:\\code\\opencode', doc_count: 18420 },
-		{ path: 'D:\\docs\\specs', display_path: 'D:\\docs\\specs', doc_count: 640 },
-		{ path: 'D:\\docs\\finance', display_path: 'D:\\docs\\finance', doc_count: 420 },
-		{ path: 'D:\\notes\\daily', display_path: 'D:\\notes\\daily', doc_count: 315 },
-		{ path: 'D:\\projects\\alpha', display_path: 'D:\\projects\\alpha', doc_count: 280 },
-		{ path: 'D:\\projects\\beta', display_path: 'D:\\projects\\beta', doc_count: 195 },
-		{ path: 'D:\\projects\\gamma', display_path: 'D:\\projects\\gamma', doc_count: 140 },
-		{ path: 'D:\\archive\\2025', display_path: 'D:\\archive\\2025', doc_count: 88 }
+		{ path: 'D:\\code\\opencode', display_path: 'D:\\code\\opencode', doc_count: 18420, respect_gitignore: true, ocr_enabled: true },
+		{ path: 'D:\\docs\\specs', display_path: 'D:\\docs\\specs', doc_count: 640, respect_gitignore: true, ocr_enabled: true },
+		{ path: 'D:\\docs\\finance', display_path: 'D:\\docs\\finance', doc_count: 420, respect_gitignore: true, ocr_enabled: false },
+		{ path: 'D:\\notes\\daily', display_path: 'D:\\notes\\daily', doc_count: 315, respect_gitignore: true, ocr_enabled: true },
+		{ path: 'D:\\projects\\alpha', display_path: 'D:\\projects\\alpha', doc_count: 280, respect_gitignore: true, ocr_enabled: false },
+		{ path: 'D:\\projects\\beta', display_path: 'D:\\projects\\beta', doc_count: 195, respect_gitignore: true, ocr_enabled: false },
+		{ path: 'D:\\projects\\gamma', display_path: 'D:\\projects\\gamma', doc_count: 140, respect_gitignore: true, ocr_enabled: false },
+		{ path: 'D:\\archive\\2025', display_path: 'D:\\archive\\2025', doc_count: 88, respect_gitignore: false, ocr_enabled: true }
 	];
 	let mockHistory = ['mcp oauth', 'PRUNE_PROTECT', 'session.compacted'];
 	let mockWindowPos = [-1400, 180];
@@ -29,6 +29,16 @@ function setupControlsMock() {
 		if (cmd === 'list_indexed_roots') {
 			window.__screenshotCommands.push({ command: cmd, args });
 			return mockRoots.map((r) => ({ ...r }));
+		}
+		if (cmd === 'set_indexed_root_options') {
+			window.__screenshotCommands.push({ command: cmd, args });
+			const target = mockRoots.find((r) => r.path === args.dir);
+			if (target) {
+				if (typeof args.respectGitignore === 'boolean') target.respect_gitignore = args.respectGitignore;
+				if (typeof args.ocrEnabled === 'boolean') target.ocr_enabled = args.ocrEnabled;
+				return { ...target };
+			}
+			return null;
 		}
 		if (cmd === 'remove_indexed_root') {
 			window.__screenshotCommands.push({ command: cmd, args });
@@ -134,6 +144,23 @@ await withBrowser(async (client, baseUrl) => {
 		client,
 		`document.querySelectorAll('.root-chip:not(.more)').length === 6`,
 		'Collapse restores 6 root chips'
+	);
+
+	// Syntax quick-tip chip inserts filter snippet
+	await evaluate(
+		client,
+		`Array.from(document.querySelectorAll('.syntax-chip')).find(b => b.textContent.includes('ext:pdf')).click()`
+	);
+	await waitFor(
+		client,
+		`document.querySelector('.search-input').value.startsWith('ext:pdf')`,
+		'syntax chip inserts ext:pdf into search input'
+	);
+	await setInputValue(client, '.search-input', '');
+	await waitFor(
+		client,
+		`document.querySelectorAll('.root-chip:not(.more)').length === 6`,
+		'clearing syntax chip returns to idle state'
 	);
 
 	await evaluate(
@@ -595,6 +622,17 @@ await withBrowser(async (client, baseUrl) => {
 		client,
 		`document.querySelectorAll('.root-row').length === 8`,
 		'clearing roots filter restores all 8 roots'
+	);
+
+	// Per-root OCR toggle pill
+	await evaluate(
+		client,
+		`Array.from(document.querySelector('.root-row').querySelectorAll('button.opt-pill')).find(b => b.textContent.trim() === 'OCR').click()`
+	);
+	await waitFor(
+		client,
+		`window.__screenshotCommands.some(c => c.command === 'set_indexed_root_options' && c.args?.ocrEnabled === false) && !document.querySelector('button.save').disabled`,
+		'per-root OCR toggle invokes set_indexed_root_options'
 	);
 
 	// Single-root Rebuild & Remove

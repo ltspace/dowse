@@ -31,6 +31,7 @@
 	import ShortcutOverlay from '../lib/components/ShortcutOverlay.svelte';
 	import IndexingStrip from '../lib/components/IndexingStrip.svelte';
 	import SettingsPanel from '../lib/components/SettingsPanel.svelte';
+	import FolderInspectModal from '../lib/components/FolderInspectModal.svelte';
 	import { formatHotkey } from '../lib/hotkey';
 	import { t } from '../lib/i18n';
 	import {
@@ -175,6 +176,10 @@
 	type SettingsTab = 'general' | 'rules' | 'mcp';
 	let settingsPanelOpen = $state(false);
 	let settingsInitialTab = $state<SettingsTab>('general');
+	let inspectModal = $state<{ dir: string; mode: 'rebuild' | 'add' } | null>(null);
+	let ocrRemaining = $derived(
+		indexingPhase === 'ocr' ? Math.max(0, indexingOcrTotal - indexingOcrProcessed) : 0
+	);
 	let pressedAction = $state<'copy' | 'reveal' | 'open' | null>(null);
 	let pressedActionTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -472,7 +477,10 @@
 	/// `rebuildCurrentIndex`（索引规则面板"立即重建"，目标目录已知）都走
 	/// 这一份，避免"实时直播 + 冷报告"这套 UI 节奏在两个入口各写一遍、
 	/// 后续改动漏改一处。
-	async function rebuildWithDir(dir: string) {
+	async function rebuildWithDir(
+		dir: string,
+		options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+	) {
 		rebuildState = 'rebuilding';
 		failedAction = null;
 		indexingPhase = 'text';
@@ -483,7 +491,7 @@
 		indexingReport = null;
 		const reportToken = ++indexingReportToken;
 		try {
-			const stats = await api.rebuildIndex(dir);
+			const stats = await api.rebuildIndex(dir, options);
 			hasIndex = true;
 			void refreshIndexAndActiveSearch();
 			// 文本阶段结束，交接给 OCR 阶段（如果还有图片没识别完）——不等
@@ -522,8 +530,7 @@
 	async function pickDirectoryAndRebuild() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogPickIndexFolder });
 		if (!dir || Array.isArray(dir)) return;
-		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
-		await rebuildWithDir(dir);
+		inspectModal = { dir, mode: 'rebuild' };
 	}
 
 	/// 设置面板「保存并立即重建」/ 错误页「重试重建」：支持任意数量的已注册根目录
@@ -618,7 +625,8 @@
 		}
 		if (e.key === 'Escape') {
 			e.preventDefault();
-			if (shortcutOverlayOpen) shortcutOverlayOpen = false;
+			if (inspectModal) inspectModal = null;
+			else if (shortcutOverlayOpen) shortcutOverlayOpen = false;
 			else if (settingsPanelOpen) closeSettingsPanel();
 			else if (typeMenuOpen || sortMenuOpen) closeMenus();
 			else api.hideWindow().catch((err) => console.error('hideWindow failed', err));
@@ -661,8 +669,13 @@
 	async function pickDirectoryAndAddRoot() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
 		if (!dir || Array.isArray(dir)) return;
-		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
+		inspectModal = { dir, mode: 'add' };
+	}
 
+	async function addRootWithDir(
+		dir: string,
+		options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+	) {
 		rebuildState = 'rebuilding';
 		failedAction = null;
 		indexingPhase = 'text';
@@ -673,7 +686,7 @@
 		indexingReport = null;
 		const reportToken = ++indexingReportToken;
 		try {
-			const stats = await api.addRoot(dir);
+			const stats = await api.addRoot(dir, options);
 			void refreshIndexAndActiveSearch();
 			applyOcrPending(stats.ocr_pending);
 			indexingReport = {
@@ -693,6 +706,16 @@
 			indexingPhase = 'idle';
 			void refreshIndexStatus();
 		}
+	}
+
+	function insertQuerySnippet(snippet: string) {
+		query = snippet;
+		tick().then(() => {
+			if (!inputEl) return;
+			inputEl.focus();
+			const len = inputEl.value.length;
+			inputEl.setSelectionRange(len, len);
+		});
 	}
 
 	function persistHistory(next: string[]) {
@@ -812,6 +835,11 @@
 	function handleKeydown(e: KeyboardEvent) {
 		// 速查浮层打开期间，主输入完全不响应——任意键都只用来关掉浮层，
 		// 不会漏进搜索框变成一个字符，也不会触发下面任何快捷键分支。
+		if (inspectModal) {
+			e.preventDefault();
+			if (e.key === 'Escape') inspectModal = null;
+			return;
+		}
 		if (shortcutOverlayOpen) {
 			e.preventDefault();
 			shortcutOverlayOpen = false;
@@ -1380,13 +1408,16 @@
 				{indexingTotal}
 				{indexingCurrentFile}
 				{indexingReport}
+				{indexingPhase}
+				ocrPending={ocrRemaining}
+				{extGroup}
 				{roots}
 				{recommendedDirs}
 				{history}
 				{historyIndex}
 				onpick={pickDirectoryAndRebuild}
 				onpickrecommended={(dir) => {
-					void rebuildWithDir(dir);
+					inspectModal = { dir, mode: 'rebuild' };
 				}}
 				onaddfolder={pickDirectoryAndAddRoot}
 				onretryrebuild={rebuildCurrentIndex}
@@ -1395,6 +1426,11 @@
 				onhoverhistory={(i) => (historyIndex = i)}
 				onclearhistory={clearAllHistory}
 				onselectroot={selectRootScope}
+				oninsertquery={insertQuerySnippet}
+				onresetextgroup={() => {
+					extGroup = 'all';
+					inputEl?.focus();
+				}}
 				onopensettings={(tab) => openSettingsPanel(tab ?? 'general')}
 			/>
 		{:else}
@@ -1465,6 +1501,7 @@
 					activeWindowIdx={activePreviewWindowIdx}
 					{lineEditor}
 					loading={previewLoading}
+					ocrRunning={indexingPhase === 'ocr'}
 					onselectwindow={(idx) => (activePreviewWindowIdx = idx)}
 					onopenatline={(path, line) => openAtLine(path, line)}
 				/>
@@ -1514,6 +1551,29 @@
 			}}
 			onlineeditorchanged={(name) => {
 				lineEditor = name;
+			}}
+		/>
+	{/if}
+
+	{#if inspectModal}
+		<FolderInspectModal
+			dir={inspectModal.dir}
+			mode={inspectModal.mode}
+			onconfirm={(targetDir, options) => {
+				const mode = inspectModal?.mode ?? 'rebuild';
+				inspectModal = null;
+				if (mode === 'add') {
+					void addRootWithDir(targetDir, options);
+				} else {
+					void rebuildWithDir(targetDir, options);
+				}
+			}}
+			oncancel={() => {
+				inspectModal = null;
+				inputEl?.focus();
+			}}
+			onstoragechanged={() => {
+				void refreshIndexAndActiveSearch();
 			}}
 		/>
 	{/if}
