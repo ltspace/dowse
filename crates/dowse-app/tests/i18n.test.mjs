@@ -43,6 +43,16 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.esPhase1Badge, '阶段 1 / 2 · 建立文件名与文档正文索引');
 		assert.equal(dictionary.t.esResetFilter, '改回全部类型');
 		assert.equal(dictionary.t.previewPrevMatchHint, '上一处命中 · Alt+↑');
+		assert.match(dictionary.t.fiWarnLargeOcr('1,200', 'cache'), /下方/);
+		assert.doesNotMatch(dictionary.t.fiWarnLargeOcr('1,200', null), /上方/);
+		assert.doesNotMatch(dictionary.t.mcpBeginnerNote, /不上传云端|全程离线/);
+		assert.match(dictionary.t.mcpIntroDesc, /全程离线/);
+		assert.doesNotMatch(dictionary.t.rpMaxTextFileMbHint, /上方/);
+		assert.equal(dictionary.t.rpGroupLimits, '体积与行为');
+		assert.equal(
+			dictionary.t.rpRespectGitignoreHint,
+			'跳过 .gitignore 忽略的文件；.dowseignore 始终生效且优先级更高。'
+		);
 		dictionary.initializeLanguage('en');
 		assert.equal(dictionary.t.setTabGeneral, 'General');
 		assert.equal(dictionary.t.setTabRules, 'Index & Rules');
@@ -62,6 +72,12 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.toastUiScale('120%'), 'UI scale 120%');
 		assert.equal(dictionary.t.soUiZoom, 'UI zoom');
 		assert.equal(dictionary.t.previewPrevMatchHint, 'Previous match · Alt+↑');
+		assert.match(dictionary.t.fiWarnLargeOcr('1,200', 'cache'), /below/i);
+		assert.doesNotMatch(dictionary.t.fiWarnLargeOcr('1,200', null), /above/i);
+		assert.doesNotMatch(dictionary.t.mcpBeginnerNote, /cloud|offline/i);
+		assert.match(dictionary.t.mcpIntroDesc, /offline/i);
+		assert.doesNotMatch(dictionary.t.rpMaxTextFileMbHint, /above/i);
+		assert.equal(dictionary.t.rpGroupLimits, 'Size & behavior');
 		assert.equal(cached, 'en');
 		dictionary.initializeLanguage('zh');
 		assert.equal(dictionary.t.setTabGeneral, '通用');

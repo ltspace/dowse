@@ -3,6 +3,7 @@
 	import { animate, stagger } from 'motion';
 	import type { SearchHit } from '../types';
 	import { buildRootLabels } from '../rootDisplay';
+	import { scrollFade } from '../scrollFade';
 	import ResultRow from './ResultRow.svelte';
 	import { t } from '../i18n';
 
@@ -82,7 +83,13 @@
 	});
 </script>
 
-<div class="list" bind:this={listEl} role="listbox" aria-label={t.resultListLabel}>
+<div
+	class="list"
+	bind:this={listEl}
+	role="listbox"
+	aria-label={t.resultListLabel}
+	use:scrollFade={{ topSize: 16, bottomSize: 28, key: hits.length }}
+>
 	{#if gliderVisible}
 		<div
 			class="selection-glider"
@@ -138,8 +145,8 @@
 
 	.selection-glider.animated {
 		transition:
-			transform 130ms var(--ease-spring),
-			height 130ms var(--ease-spring);
+			transform 175ms var(--ease-out),
+			height 175ms var(--ease-out);
 	}
 
 	.selection-glider::before {

@@ -21,7 +21,6 @@
 	// 按键不会漏进面板背后的搜索 UI。扩成设置面板后这套约定原样保留。
 
 	import { onMount, tick } from 'svelte';
-	import { fade, scale } from 'svelte/transition';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
 	import type {
@@ -38,6 +37,8 @@
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
+	import { scrollFade } from '../scrollFade';
+	import { panelPop, scrimFade, tabSwap } from '../transitions';
 	import FolderInspectModal from './FolderInspectModal.svelte';
 	import {
 		DEFAULT_UI_SCALE,
@@ -81,6 +82,9 @@
 
 	// 当前分区，默认跟随 initialTab。
 	let tab = $state<SettingsTab>('general');
+	let tabDir = $state<1 | -1>(1);
+	let scrolledTop = $state(false);
+	let panelBodyEl: HTMLDivElement | undefined = $state();
 	$effect(() => {
 		tab = initialTab;
 	});
@@ -403,7 +407,12 @@
 
 	// ── 分区切换 ────────────────────────────────────────────────────────────
 	function setTab(next: SettingsTab) {
+		if (next === tab) return;
+		const order = { general: 0, rules: 1, mcp: 2 };
+		tabDir = order[next] >= order[tab] ? 1 : -1;
 		tab = next;
+		scrolledTop = false;
+		if (panelBodyEl) panelBodyEl.scrollTop = 0;
 		// 切到索引与规则区、且字段已解禁时，保持卡片焦点以吞掉全局快捷键。
 		if (next === 'rules' && !loading && effectiveRootCount === 0) {
 			tick().then(() => excludeDirsEl?.focus());
@@ -851,8 +860,8 @@
 	role="presentation"
 	onclick={requestClose}
 	onkeydown={handleKeydown}
-	in:fade={{ duration: 95 }}
-	out:fade={{ duration: 70 }}
+	in:scrimFade={{ duration: 200 }}
+	out:scrimFade={{ duration: 140 }}
 >
 	<div
 		bind:this={cardEl}
@@ -863,9 +872,10 @@
 		tabindex="-1"
 		onclick={(e) => e.stopPropagation()}
 		onkeydown={handleKeydown}
-		in:scale={{ duration: 130, start: 0.97, opacity: 0 }}
+		in:panelPop={{ duration: 250, y: 10, start: 0.968 }}
+		out:panelPop={{ duration: 150, y: 6, start: 0.978, out: true }}
 	>
-		<div class="head">
+		<div class="head" class:scrolled={scrolledTop}>
 			<div class="tabs" role="tablist" style="--tab-idx: {tabIndex};">
 				<span class="tab-pill tab-glider" aria-hidden="true"></span>
 				<button
@@ -917,6 +927,20 @@
 			</button>
 		</div>
 
+		<div
+			bind:this={panelBodyEl}
+			class="panel-body"
+			use:scrollFade={{
+				topSize: 22,
+				bottomSize: 44,
+				key: tab,
+				onstate: (s) => {
+					scrolledTop = s.canScrollTop;
+				}
+			}}
+		>
+		{#key tab}
+		<div class="tab-pane" in:tabSwap={{ duration: 210, x: tabDir * 10 }}>
 		{#if tab === 'general'}
 			<!-- 呼出快捷键改键 -->
 			<div class="field">
@@ -1228,7 +1252,7 @@
 						{/if}
 					</div>
 				{/if}
-				<div class="roots-list" role="list">
+				<div class="roots-list" role="list" use:scrollFade={{ topSize: 12, bottomSize: 22, key: filteredRoots.length }}>
 					{#if rootsLoading && !rootsLoaded && roots.length === 0}
 						<div class="roots-empty">…</div>
 					{:else if indexedRoots.length === 0 && (!rootsLoading || rootsLoaded)}
@@ -1300,7 +1324,9 @@
 				{/if}
 			</div>
 
-			<!-- 索引规则（原三项原样迁入，支持任意根目录数一键保存并重建） -->
+			<!-- 索引规则（分两章清晰分组：过滤规则 / 体积与同步） -->
+			<p class="rules-section-label">{t.rpGroupFilters}</p>
+
 			<div class="field">
 				<label class="field-label" for="rp-exclude-dirs">{t.rpExcludeDirsLabel}</label>
 				<textarea
@@ -1325,33 +1351,38 @@
 				<p class="field-hint">{t.rpExtraExtsHint}</p>
 			</div>
 
-			<div class="field">
-				<label class="field-label" for="rp-max-file-mb">{t.rpMaxFileMbLabel}</label>
-				<input
-					id="rp-max-file-mb"
-					class="mb-input"
-					type="number"
-					min="1"
-					step="1"
-					bind:value={maxFileMbText}
-					disabled={loading}
-				/>
-			</div>
+			<div class="rules-divider" aria-hidden="true"></div>
+			<p class="rules-section-label">{t.rpGroupLimits}</p>
 
-			<div class="field">
-				<label class="field-label" for="rp-max-text-file-mb">{t.rpMaxTextFileMbLabel}</label>
-				<input
-					id="rp-max-text-file-mb"
-					class="mb-input"
-					type="number"
-					min="1"
-					step="1"
-					placeholder={String(maxFileMbText ?? '')}
-					bind:value={maxTextFileMbText}
-					disabled={loading}
-				/>
-				<p class="field-hint">{t.rpMaxTextFileMbHint}</p>
+			<div class="mb-grid">
+				<div class="field">
+					<label class="field-label" for="rp-max-file-mb">{t.rpMaxFileMbLabel}</label>
+					<input
+						id="rp-max-file-mb"
+						class="mb-input"
+						type="number"
+						min="1"
+						step="1"
+						bind:value={maxFileMbText}
+						disabled={loading}
+					/>
+				</div>
+
+				<div class="field">
+					<label class="field-label" for="rp-max-text-file-mb">{t.rpMaxTextFileMbLabel}</label>
+					<input
+						id="rp-max-text-file-mb"
+						class="mb-input"
+						type="number"
+						min="1"
+						step="1"
+						placeholder={String(maxFileMbText ?? '')}
+						bind:value={maxTextFileMbText}
+						disabled={loading}
+					/>
+				</div>
 			</div>
+			<p class="field-hint mb-hint">{t.rpMaxTextFileMbHint}</p>
 
 			<div class="field">
 				<div class="field-inline">
@@ -1491,7 +1522,7 @@
 						{copiedTarget === 'claude' ? t.mcpCopied : t.mcpCopy}
 					</button>
 				</div>
-				<div class="code-well mono selectable">
+				<div class="code-well mono selectable" use:scrollFade={{ axis: 'x', leftSize: 12, rightSize: 28, key: mcpInfo?.claude_code_command }}>
 					<code>{mcpInfo?.claude_code_command ?? 'claude mcp add --transport stdio dowse -- dowse mcp'}</code>
 				</div>
 			</div>
@@ -1513,7 +1544,7 @@
 						{copiedTarget === 'json' ? t.mcpCopied : t.mcpCopyJson}
 					</button>
 				</div>
-				<pre class="code-well json-well mono selectable">{mcpInfo?.mcp_json ??
+				<pre class="code-well json-well mono selectable" use:scrollFade={{ axis: 'both', topSize: 12, bottomSize: 22, leftSize: 12, rightSize: 26, key: mcpInfo?.mcp_json }}>{mcpInfo?.mcp_json ??
 						'{\n  "mcpServers": {\n    "dowse": {\n      "command": "dowse",\n      "args": [\n        "mcp"\n      ]\n    }\n  }\n}'}</pre>
 			</div>
 
@@ -1534,10 +1565,13 @@
 						{copiedTarget === 'toml' ? t.mcpCopied : t.mcpCopyToml}
 					</button>
 				</div>
-				<pre class="code-well toml-well mono selectable">{mcpInfo?.codex_toml ??
+				<pre class="code-well toml-well mono selectable" use:scrollFade={{ axis: 'both', topSize: 12, bottomSize: 22, leftSize: 12, rightSize: 26, key: mcpInfo?.codex_toml }}>{mcpInfo?.codex_toml ??
 						'[mcp_servers.dowse]\ncommand = "dowse"\nargs = ["mcp"]'}</pre>
 			</div>
 		{/if}
+		</div>
+		{/key}
+		</div>
 	</div>
 </div>
 
@@ -1566,32 +1600,52 @@
 		align-items: center;
 		justify-content: center;
 		background: var(--scrim-bg);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
 	}
 
 	.card {
 		display: flex;
 		flex-direction: column;
-		gap: 14px;
-		width: min(452px, calc(100% - 28px));
-		max-height: calc(100% - 24px);
-		overflow-y: auto;
-		padding: 18px 22px 20px;
+		width: min(460px, calc(100% - 28px));
+		max-height: calc(100% - 28px);
+		overflow: hidden;
 		text-align: left;
 		background: var(--surface-elevated);
 		backdrop-filter: var(--surface-backdrop);
 		-webkit-backdrop-filter: var(--surface-backdrop);
 		border: 1px solid var(--panel-border);
-		border-radius: var(--radius-row);
+		border-radius: 12px;
 		box-shadow: var(--panel-shadow);
 		outline: none;
 	}
 
 	.head {
+		flex-shrink: 0;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		padding: 16px 22px 12px;
+		border-bottom: 1px solid transparent;
+		transition: border-color 180ms var(--ease-out);
+	}
+
+	.head.scrolled {
+		border-bottom-color: var(--divider);
+	}
+
+	.panel-body {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overflow-x: hidden;
+		padding: 6px 22px 26px;
+	}
+
+	.tab-pane {
+		display: flex;
+		flex-direction: column;
+		gap: 15px;
 	}
 
 	/* 分区切换：带物理弹簧滑块的凹槽三联 Tab。 */
@@ -1615,7 +1669,7 @@
 		background: var(--seg-pill-bg);
 		box-shadow: var(--seg-pill-shadow);
 		transform: translate3d(calc(var(--tab-idx, 0) * 100%), 0, 0);
-		transition: transform 165ms var(--ease-spring);
+		transition: transform 230ms var(--ease-out);
 		pointer-events: none;
 	}
 
@@ -1695,6 +1749,7 @@
 		color: var(--fg-tertiary);
 		opacity: 0.8;
 		line-height: 1.5;
+		text-wrap: pretty;
 	}
 
 	.field-hint.restart {
@@ -1723,7 +1778,7 @@
 		background: var(--seg-pill-bg);
 		box-shadow: var(--seg-pill-shadow);
 		transform: translate3d(calc(var(--seg-idx, 0) * 100%), 0, 0);
-		transition: transform 165ms var(--ease-spring);
+		transition: transform 220ms var(--ease-out);
 		pointer-events: none;
 	}
 
@@ -1845,11 +1900,20 @@
 		background: transparent;
 		color: var(--fg-secondary);
 		cursor: default;
+		transition:
+			background-color 120ms var(--ease-out),
+			border-color 120ms var(--ease-out),
+			color 120ms var(--ease-out),
+			transform 90ms var(--ease-spring);
 	}
 
-	.mini-btn:hover {
+	.mini-btn:hover:not(:disabled) {
 		background: var(--row-hover);
 		color: var(--fg-primary);
+	}
+
+	.mini-btn:active:not(:disabled) {
+		transform: scale(0.96);
 	}
 
 	.mini-btn.primary {
@@ -1890,7 +1954,32 @@
 	}
 
 	.mb-input {
-		width: 88px;
+		width: 100%;
+		max-width: 112px;
+	}
+
+	.mb-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 14px;
+	}
+
+	.mb-hint {
+		margin-top: -8px;
+	}
+
+	.rules-section-label {
+		margin: 0 0 -4px;
+		font-size: 11.5px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		color: var(--fg-primary);
+	}
+
+	.rules-divider {
+		height: 1px;
+		margin: 2px 0;
+		background: var(--divider);
 	}
 
 	.actions {
@@ -1906,6 +1995,17 @@
 		padding: 7px 14px;
 		border-radius: var(--radius-chip);
 		cursor: default;
+		transition:
+			background-color 130ms var(--ease-out),
+			border-color 130ms var(--ease-out),
+			color 130ms var(--ease-out),
+			filter 130ms var(--ease-out),
+			transform 90ms var(--ease-spring);
+	}
+
+	.save:active:not(:disabled),
+	.rebuild:active:not(:disabled) {
+		transform: scale(0.97);
 	}
 
 	.save {
@@ -2228,9 +2328,14 @@
 		color: var(--fg-tertiary);
 		cursor: default;
 		transition:
-			background 95ms ease-out,
-			border-color 95ms ease-out,
-			color 95ms ease-out;
+			background 130ms var(--ease-out),
+			border-color 130ms var(--ease-out),
+			color 130ms var(--ease-out),
+			transform 90ms var(--ease-spring);
+	}
+
+	.opt-pill:active:not(:disabled) {
+		transform: scale(0.94);
 	}
 
 	.opt-pill.on {
@@ -2247,8 +2352,8 @@
 	.mcp-intro {
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
-		padding: 10px 12px;
+		gap: 6px;
+		padding: 11px 13px;
 		background: var(--input-bg);
 		border: 1px solid var(--panel-border);
 		border-radius: var(--radius-chip);

@@ -34,6 +34,7 @@
 	import FolderInspectModal from '../lib/components/FolderInspectModal.svelte';
 	import { formatHotkey } from '../lib/hotkey';
 	import { t } from '../lib/i18n';
+	import { easeOutCubic, easeOutExpo } from '../lib/transitions';
 	import {
 		applyRecordHistory,
 		applyRemoveHistoryEntry,
@@ -1520,7 +1521,11 @@
 	<ShortcutBar hasSelection={selectedHit !== null} {pressedAction} />
 
 	{#if toast}
-		<div class="toast" in:fly={{ y: 6, duration: 140 }} out:fade={{ duration: 110 }}>{toast}</div>
+		<div
+			class="toast"
+			in:fly={{ y: 8, duration: 220, easing: easeOutExpo }}
+			out:fade={{ duration: 140, easing: easeOutCubic }}
+		>{toast}</div>
 	{/if}
 
 	{#if shortcutOverlayOpen}

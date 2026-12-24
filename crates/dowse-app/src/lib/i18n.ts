@@ -150,6 +150,7 @@ interface Strings {
 	fiScanning: string;
 	fiChangeFolder: string;
 	fiFilesHeading: string;
+	fiFilesUnit: string;
 	fiFilesTotal: (n: string) => string;
 	fiCatText: (n: string) => string;
 	fiCatDoc: (n: string) => string;
@@ -183,6 +184,18 @@ interface Strings {
 	fiWarnLargeFootprint: (size: string, topDir: string | null) => string;
 	fiWarnLowDisk: string;
 	fiAlreadyIndexed: string;
+	fiDetailsToggle: string;
+	fiOptionsToggle: string;
+	fiMoreWarnings: (n: number) => string;
+	fiExpand: string;
+	fiCollapse: string;
+	fiStage1Short: string;
+	fiStage2Summary: (dur: string) => string;
+	fiOcrShortOn: string;
+	fiOcrShortOff: string;
+	fiGitignoreShortOn: string;
+	fiGitignoreShortOff: string;
+	fiSkippedShort: (n: string) => string;
 	fiCancel: string;
 	fiConfirmRebuild: string;
 	fiConfirmAdd: string;
@@ -285,6 +298,8 @@ interface Strings {
 	// 索引规则面板（Ctrl+, 打开）
 	rpTitle: string;
 	rpCloseLabel: string;
+	rpGroupFilters: string;
+	rpGroupLimits: string;
 	rpExcludeDirsLabel: string;
 	rpExcludeDirsHint: string;
 	rpExcludeExtsLabel: string;
@@ -309,6 +324,7 @@ interface Strings {
 	// 多根目录管理 / 冷启动快捷目录 / 窗口位置 / AI·MCP 与版本信息
 	setTabMcp: string;
 	esNoIndexQuickHint: string;
+	esNoIndexTrustHint: string;
 	esQuickDesktop: string;
 	esQuickDocuments: string;
 	esQuickDownloads: string;
@@ -474,11 +490,12 @@ const zh: Strings = {
 	fiScanning: '正在快速统计目录结构（不读取文件内容）…',
 	fiChangeFolder: '更换目录…',
 	fiFilesHeading: '预计收录',
+	fiFilesUnit: '个',
 	fiFilesTotal: (n) => `${n} 个文件`,
 	fiCatText: (n) => `文档与代码 ${n}`,
 	fiCatDoc: (n) => `Office / PDF ${n}`,
 	fiCatImage: (n) => `图片文字识别 ${n}`,
-	fiSkippedNote: (n) => `自动跳过 ${n} 项缓存与无关文件；.env / .ssh / 私钥默认隔离不入库。`,
+	fiSkippedNote: (n) => `自动跳过 ${n} 项缓存与无关文件，.env / .ssh / 私钥默认隔离。`,
 	fiSkippedSecretNote: (n) => `已拦截 ${n} 项敏感凭据文件。`,
 	fiTimeHeading: '预计耗时（共 2 个阶段）',
 	fiStage1Label: '阶段 1 · 文件名与正文建库',
@@ -499,20 +516,32 @@ const zh: Strings = {
 	fiOptOcrHint: '开启后可搜截图、照片与扫描 PDF 里的字；纯代码仓库建议关闭以提速',
 	fiOptGitignoreTitle: '跳过 .gitignore 忽略文件',
 	fiOptGitignoreHint: '自动忽略 Git 仓库中的构建产物与临时文件',
-	fiWarnDriveRoot: '所选路径为整个磁盘根目录，会扫描大量系统与临时文件，建议改选具体工作文件夹。',
+	fiWarnDriveRoot: '所选为整个磁盘根目录，会扫描大量系统与临时文件，建议改选具体文件夹。',
 	fiWarnUserProfile: '所选路径为整个用户主目录（包含 AppData 应用缓存），建议分别添加桌面、文档或代码目录。',
 	fiWarnSystemAppdata: '该目录包含系统程序或应用缓存数据，体积庞大且检索价值低，建议改选常用资料文件夹。',
 	fiWarnNetwork: '该目录位于网络共享盘，扫描与后台监听会比本地磁盘慢很多。',
 	fiWarnLargeOcr: (count, topDir) =>
 		topDir
-			? `待识别图片较多（${count} 张，其中「${topDir}」最多），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可关闭上方 OCR 开关。`
-			: `待识别图片较多（${count} 张），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可关闭上方 OCR 开关。`,
+			? `待识别图片较多（${count} 张，其中「${topDir}」最多），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可在下方选项中关闭 OCR。`
+			: `待识别图片较多（${count} 张），阶段 2 后台 OCR 会耗时较长。若主要是聊天缓存，可在下方选项中关闭 OCR。`,
 	fiWarnLargeFootprint: (size, topDir) =>
 		topDir
 			? `预计索引占用较大（约 ${size}，主要来自「${topDir}」），可在设置中调低「纯文本体积上限」（如 1–2 MB）以瘦身。`
 			: `预计索引占用较大（约 ${size}），可在设置中调低「纯文本体积上限」（如 1–2 MB）以瘦身。`,
-	fiWarnLowDisk: '当前索引所在磁盘剩余空间偏紧张，建议点击下方「更改位置…」迁到其他磁盘。',
+	fiWarnLowDisk: '当前索引所在磁盘空间偏紧张，可在下方「更改位置…」迁移。',
 	fiAlreadyIndexed: '该文件夹已在索引中，继续将重新扫描并更新。',
+	fiDetailsToggle: '明细与阶段说明',
+	fiOptionsToggle: '选项与存储位置',
+	fiMoreWarnings: (n) => `另有 ${n} 项提醒`,
+	fiExpand: '展开',
+	fiCollapse: '收起',
+	fiStage1Short: '阶段 1 耗时',
+	fiStage2Summary: (dur) => `阶段 2 后台 ${dur}`,
+	fiOcrShortOn: 'OCR 开',
+	fiOcrShortOff: 'OCR 关',
+	fiGitignoreShortOn: '.gitignore 开',
+	fiGitignoreShortOff: '.gitignore 关',
+	fiSkippedShort: (n) => `跳过 ${n} 项`,
 	fiCancel: '取消',
 	fiConfirmRebuild: '开始建库',
 	fiConfirmAdd: '确认添加',
@@ -528,7 +557,7 @@ const zh: Strings = {
 	setFolderGitignoreHint: '切换此文件夹是否遵守 .gitignore',
 	setFolderOptUpdated: '已更新文件夹选项并完成增量对账。',
 	mcpBeginnerNote:
-		'接入 Claude、Cursor、Codex 等 AI 助手后，AI 可直接在本机快速查找你的文档、代码与截图文字，文件全程留在本地不上传云端。',
+		'连接后，AI 助手可直接检索文档、代码与截图文字，无需手动翻找。',
 	historyTitle: '最近搜索',
 	historyClear: '清空',
 	historyLabel: '最近搜索列表',
@@ -616,19 +645,21 @@ const zh: Strings = {
 	},
 	rpTitle: '索引规则',
 	rpCloseLabel: '关闭索引规则面板',
+	rpGroupFilters: '过滤规则',
+	rpGroupLimits: '体积与行为',
 	rpExcludeDirsLabel: '排除目录',
-	rpExcludeDirsHint: '目录名，逗号或换行分隔（如 node_modules, dist）。以 . 开头的目录始终排除，不用列出来。',
+	rpExcludeDirsHint: '目录名，逗号或换行分隔（如 node_modules, dist）；点号开头的目录默认排除。',
 	rpExcludeExtsLabel: '排除扩展名',
 	rpExcludeExtsHint: '不含点，逗号分隔（如 csv, tsv, log）。优先级高于内建白名单、文档与图片 OCR。',
 	rpExtraExtsLabel: '追加文本扩展名',
 	rpExtraExtsHint: '不含点，逗号分隔（如 rst, adoc）。在内建白名单之外追加，不是覆盖。',
 	rpMaxFileMbLabel: '单文件体积上限（MB）',
 	rpMaxTextFileMbLabel: '纯文本体积上限（MB）',
-	rpMaxTextFileMbHint: '留空则跟随上方单文件上限；设为 1–2 MB 可挡住临时大 CSV/JSON/日志，不影响大 PDF 或 Office 文档。',
+	rpMaxTextFileMbHint: '留空则跟随单文件体积上限；设为 1–2 MB 可挡住临时大 CSV/JSON/日志，不影响大 PDF 或 Office 文档。',
 	rpSkipCloudLabel: '跳过云盘未下载文件',
-	rpSkipCloudHint: '跳过 OneDrive、iCloud、群晖 NAS 等云端占位文件，避免建索引或监听时触发自动下载。',
+	rpSkipCloudHint: '跳过 OneDrive、iCloud、群晖等云端占位文件，避免触发自动下载。',
 	rpRespectGitignoreLabel: '尊重 .gitignore 规则',
-	rpRespectGitignoreHint: '跳过 .gitignore 忽略的构建产物与临时文件；.dowseignore 始终生效且优先级高于 .gitignore。',
+	rpRespectGitignoreHint: '跳过 .gitignore 忽略的文件；.dowseignore 始终生效且优先级更高。',
 	rpSave: '保存',
 	rpSaving: '保存中…',
 	rpSaved: '已保存，重建索引后完全生效。',
@@ -639,6 +670,7 @@ const zh: Strings = {
 	rpRebuildNoIndexHint: '还没有索引目录，先在上方添加一个文件夹。',
 	setTabMcp: 'AI / MCP',
 	esNoIndexQuickHint: '一键索引常用文件夹，或手动指定任意目录。',
+	esNoIndexTrustHint: '全程本地索引，.env / .ssh / 私钥默认隔离。',
 	esQuickDesktop: '桌面',
 	esQuickDocuments: '文档',
 	esQuickDownloads: '下载',
@@ -671,7 +703,7 @@ const zh: Strings = {
 	setCheckUpdates: '检查更新',
 	mcpIntroTitle: '本地只读 MCP 检索引擎',
 	mcpIntroDesc:
-		'通过 stdio 将本地全文与截图 OCR 索引接入 Claude Code、Antigravity、Claude Desktop 与 Codex CLI，全程离线无上传。',
+		'通过本地 stdio 协议接入 Claude Code、Antigravity、Claude Desktop 与 Codex CLI，全程离线、零数据上传。',
 	mcpPillSecurity: '只读快照 · 敏感凭据隔离 (.env / .ssh / 私钥)',
 	mcpPillArch: '多路 RRF 融合 · 近期时间线 · 页码/字符锚点直跳',
 	mcpToolsLabel: '工具',
@@ -807,6 +839,7 @@ const en: Strings = {
 	fiScanning: 'Scanning folder metadata (file contents are not read)…',
 	fiChangeFolder: 'Change folder…',
 	fiFilesHeading: 'Files to index',
+	fiFilesUnit: 'files',
 	fiFilesTotal: (n) => `${n} files`,
 	fiCatText: (n) => `Docs & code ${n}`,
 	fiCatDoc: (n) => `Office / PDF ${n}`,
@@ -829,23 +862,35 @@ const en: Strings = {
 	fiStorageChanging: 'Moving…',
 	fiOptionsHeading: 'Folder options',
 	fiOptOcrTitle: 'Recognize text in images & scans (OCR)',
-	fiOptOcrHint: 'Makes screenshots, photos, and scanned PDFs searchable. Turn off for code-only repos.',
+	fiOptOcrHint: 'Search text in screenshots and scanned PDFs; turn off for code-only repos.',
 	fiOptGitignoreTitle: 'Respect .gitignore rules',
 	fiOptGitignoreHint: 'Skip build artifacts and temp files ignored by Git.',
-	fiWarnDriveRoot: 'This is a full drive root. Indexing it scans system and temp files; a specific folder is recommended.',
+	fiWarnDriveRoot: 'Full drive root — scans system and temp files. Pick a specific folder instead.',
 	fiWarnUserProfile: 'This is your entire user profile (including AppData cache). Pick Desktop, Documents, or code folders instead.',
 	fiWarnSystemAppdata: 'This directory contains system or app cache files that are large and rarely useful to search.',
 	fiWarnNetwork: 'This folder is on a network drive. Scanning and live watching will be slower than local disks.',
 	fiWarnLargeOcr: (count, topDir) =>
 		topDir
-			? `Large image queue (${count} images, mostly in "${topDir}"). Step 2 OCR will take a while — disable OCR if these are chat caches.`
-			: `Large image queue (${count} images). Step 2 OCR will take a while — disable OCR if these are chat caches.`,
+			? `Large image queue (${count}, mostly "${topDir}"). Step 2 OCR may be slow — disable OCR below if unneeded.`
+			: `Large image queue (${count}). Step 2 OCR may be slow — disable OCR below if unneeded.`,
 	fiWarnLargeFootprint: (size, topDir) =>
 		topDir
-			? `Large estimated index (~${size}, mostly from "${topDir}"). Lower "Max plain-text size" (e.g. 1–2 MB) in Settings to shrink it.`
-			: `Large estimated index (~${size}). Lower "Max plain-text size" (e.g. 1–2 MB) in Settings to shrink it.`,
-	fiWarnLowDisk: 'Free space on the index drive is tight. Consider changing the storage location below.',
+			? `Large index (~${size}, mostly "${topDir}"). Lower "Max plain-text size" (1–2 MB) in Settings.`
+			: `Large index (~${size}). Lower "Max plain-text size" (1–2 MB) in Settings.`,
+	fiWarnLowDisk: 'Index drive space is low. Change the storage location below if needed.',
 	fiAlreadyIndexed: 'This folder is already indexed. Continuing will rescan and refresh it.',
+	fiDetailsToggle: 'Details & steps',
+	fiOptionsToggle: 'Options & storage',
+	fiMoreWarnings: (n) => `${n} more ${n === 1 ? 'warning' : 'warnings'}`,
+	fiExpand: 'Show',
+	fiCollapse: 'Hide',
+	fiStage1Short: 'Step 1 time',
+	fiStage2Summary: (dur) => `Step 2 bg ${dur}`,
+	fiOcrShortOn: 'OCR on',
+	fiOcrShortOff: 'OCR off',
+	fiGitignoreShortOn: '.gitignore on',
+	fiGitignoreShortOff: '.gitignore off',
+	fiSkippedShort: (n) => `${n} skipped`,
 	fiCancel: 'Cancel',
 	fiConfirmRebuild: 'Start indexing',
 	fiConfirmAdd: 'Add folder',
@@ -861,7 +906,7 @@ const en: Strings = {
 	setFolderGitignoreHint: 'Toggle .gitignore respect for this folder',
 	setFolderOptUpdated: 'Folder options updated and reconciled.',
 	mcpBeginnerNote:
-		'Connect Claude, Cursor, or Codex so AI assistants can search your local files and screenshots without uploading anything to the cloud.',
+		'Once connected, AI assistants can search your docs, code, and screenshots directly.',
 	historyTitle: 'Recent searches',
 	historyClear: 'Clear',
 	historyLabel: 'Recent searches list',
@@ -950,6 +995,8 @@ const en: Strings = {
 	},
 	rpTitle: 'Index rules',
 	rpCloseLabel: 'Close index rules panel',
+	rpGroupFilters: 'Filtering',
+	rpGroupLimits: 'Size & behavior',
 	rpExcludeDirsLabel: 'Excluded folders',
 	rpExcludeDirsHint:
 		'Folder names, comma- or newline-separated (e.g. node_modules, dist). Dot-folders are always excluded, no need to list them.',
@@ -961,7 +1008,7 @@ const en: Strings = {
 	rpMaxFileMbLabel: 'Max file size (MB)',
 	rpMaxTextFileMbLabel: 'Max plain-text size (MB)',
 	rpMaxTextFileMbHint:
-		'Leave empty to inherit the general limit above. A smaller cap (e.g. 1–2 MB) skips bulky CSV/JSON/log dumps without affecting large PDFs or Office docs.',
+		'Leave empty to inherit the max file size. A smaller cap (e.g. 1–2 MB) skips bulky CSV/JSON/log dumps without affecting large PDFs or Office docs.',
 	rpSkipCloudLabel: 'Skip cloud-only files',
 	rpSkipCloudHint: 'Skip online-only placeholders from OneDrive, iCloud, or Synology Drive so indexing does not trigger downloads.',
 	rpRespectGitignoreLabel: 'Respect .gitignore rules',
@@ -977,6 +1024,7 @@ const en: Strings = {
 	rpRebuildNoIndexHint: 'No indexed folder yet — add a folder above first.',
 	setTabMcp: 'AI / MCP',
 	esNoIndexQuickHint: 'Index a common folder in one click, or choose another folder.',
+	esNoIndexTrustHint: '100% local index · .env / .ssh / keys stay excluded.',
 	esQuickDesktop: 'Desktop',
 	esQuickDocuments: 'Documents',
 	esQuickDownloads: 'Downloads',
@@ -1009,7 +1057,7 @@ const en: Strings = {
 	setCheckUpdates: 'Releases',
 	mcpIntroTitle: 'Local Read-Only MCP Search',
 	mcpIntroDesc:
-		'Connect your local full-text and screenshot OCR index to Claude Code, Antigravity, Claude Desktop, and Codex CLI over stdio — 100% offline.',
+		'Connect Claude Code, Antigravity, Claude Desktop, and Codex CLI over local stdio — 100% offline with zero uploads.',
 	mcpPillSecurity: 'Read-only snapshot · Secret Firewall (.env / .ssh / keys)',
 	mcpPillArch: 'RRF Multi-Search · Timeline · Page/Offset Jump',
 	mcpToolsLabel: 'Tools',

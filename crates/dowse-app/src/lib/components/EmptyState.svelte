@@ -3,6 +3,8 @@
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
+	import { scrollFade } from '../scrollFade';
+	import { springRise } from '../transitions';
 	import { t } from '../i18n';
 	import type { ExtGroup, IndexingPhase, IndexingStage, RecommendedDir } from '../types';
 
@@ -150,7 +152,7 @@
 	});
 </script>
 
-<div class="empty">
+<div class="empty" use:scrollFade={{ topSize: 16, bottomSize: 24, key: kind }}>
 	<div class="empty-inner">
 	{#if kind === 'idle'}
 		{#if history.length > 0}
@@ -177,52 +179,12 @@
 				{/each}
 			</div>
 		{/if}
-		<p class="title">{t.esTypeToSearch}</p>
+		<p class="title hero-title" in:springRise={{ duration: 300, y: 8 }}>{t.esTypeToSearch}</p>
 		{#if roots.length > 0 && numDocs > 0}
-			<p class="sub summary mono">{t.esIndexSummary(numDocs.toLocaleString('en-US'), roots.length)}</p>
+			<p class="sub summary mono" in:springRise={{ duration: 320, delay: 40, y: 6 }}>{t.esIndexSummary(numDocs.toLocaleString('en-US'), roots.length)}</p>
 			<p class="sub help">{t.esSearchHelp}</p>
 		{:else}
 			<p class="sub">{t.esSearchHelp}</p>
-		{/if}
-		{#if oninsertquery && roots.length > 0}
-			<div class="syntax-chips" role="group">
-				<button
-					type="button"
-					class="syntax-chip"
-					onmousedown={(e) => e.preventDefault()}
-					onclick={() => oninsertquery('ext:pdf ')}
-				>
-					<code class="mono">ext:pdf</code>
-					<span>{t.esTipPdf}</span>
-				</button>
-				<button
-					type="button"
-					class="syntax-chip"
-					onmousedown={(e) => e.preventDefault()}
-					onclick={() => oninsertquery('ext:png ')}
-				>
-					<code class="mono">ext:png</code>
-					<span>{t.esTipImage}</span>
-				</button>
-				<button
-					type="button"
-					class="syntax-chip"
-					onmousedown={(e) => e.preventDefault()}
-					onclick={() => oninsertquery('size:>10mb ')}
-				>
-					<code class="mono">size:&gt;10mb</code>
-					<span>{t.esTipLarge}</span>
-				</button>
-				<button
-					type="button"
-					class="syntax-chip"
-					onmousedown={(e) => e.preventDefault()}
-					onclick={() => oninsertquery('text:')}
-				>
-					<code class="mono">text:</code>
-					<span>{t.esTipBody}</span>
-				</button>
-			</div>
 		{/if}
 		{#if roots.length > 0}
 			<div class="root-chips" class:expanded={rootsExpanded} role="group" aria-label={t.esIndexedFoldersLabel}>
@@ -273,15 +235,64 @@
 				</div>
 			{/if}
 		{/if}
+		{#if oninsertquery && roots.length > 0}
+			<div class="syntax-chips" role="group">
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('ext:pdf ')}
+				>
+					<code class="mono">ext:pdf</code>
+					<span>{t.esTipPdf}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('ext:png ')}
+				>
+					<code class="mono">ext:png</code>
+					<span>{t.esTipImage}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('size:>10mb ')}
+				>
+					<code class="mono">size:&gt;10mb</code>
+					<span>{t.esTipLarge}</span>
+				</button>
+				<button
+					type="button"
+					class="syntax-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => oninsertquery('text:')}
+				>
+					<code class="mono">text:</code>
+					<span>{t.esTipBody}</span>
+				</button>
+			</div>
+		{/if}
 	{:else if kind === 'no-index'}
-		<p class="title">{t.esNoIndexTitle}</p>
-		<p class="sub">{recommendedDirs.length > 0 ? t.esNoIndexQuickHint : t.esNoIndexSub}</p>
+		<div class="hero-mark" aria-hidden="true">
+			<svg width="44" height="44" viewBox="0 0 44 44" fill="none">
+				<circle class="mark-a" cx="17.5" cy="16.5" r="11.5" fill="var(--accent-strong)" opacity="0.92" />
+				<circle class="mark-b" cx="26.5" cy="27.5" r="11.5" fill="var(--accent-strong)" opacity="0.58" />
+			</svg>
+		</div>
+		<p class="title hero-title hero-rise" style="--stagger: 40ms">{t.esNoIndexTitle}</p>
+		<p class="sub hero-sub hero-rise" style="--stagger: 85ms">
+			{recommendedDirs.length > 0 ? t.esNoIndexQuickHint : t.esNoIndexSub}
+		</p>
 		{#if recommendedDirs.length > 0 && onpickrecommended}
 			<div class="quick-picks" role="group">
-				{#each recommendedDirs as rec (rec.path)}
+				{#each recommendedDirs as rec, idx (rec.path)}
 					<button
 						type="button"
-						class="quick-chip"
+						class="quick-chip hero-rise"
+						style="--stagger: {120 + idx * 45}ms"
 						title={rec.path}
 						onclick={() => onpickrecommended(rec.path)}
 					>
@@ -305,12 +316,19 @@
 				{/each}
 			</div>
 		{/if}
-		<button type="button" class="pick" class:secondary={recommendedDirs.length > 0} onclick={onpick}>
+		<button
+			type="button"
+			class="pick hero-rise"
+			class:secondary={recommendedDirs.length > 0}
+			style="--stagger: 240ms"
+			onclick={onpick}
+		>
 			{recommendedDirs.length > 0 ? t.esChooseOtherFolder : t.esPickAndIndex}
 		</button>
+		<p class="trust-hint hero-fade" style="--stagger: 300ms">{t.esNoIndexTrustHint}</p>
 	{:else if kind === 'rebuilding'}
 		{#if indexingReport}
-			<p class="title mono report">
+			<p class="title mono report" in:springRise={{ duration: 360, y: 10, start: 0.94 }}>
 				{t.indexReport(
 					indexingReport.indexed.toLocaleString('en-US'),
 					formatSeconds(indexingReport.seconds)
@@ -382,7 +400,7 @@
 		{#if extGroup !== 'all'}
 			<p class="sub">{t.esNoMatchFilterHint(activeFilterLabel)}</p>
 			{#if onresetextgroup}
-				<button type="button" class="pick secondary reset-filter-btn" onclick={onresetextgroup}>
+				<button type="button" class="pick reset-filter-btn" onclick={onresetextgroup}>
 					{t.esResetFilter}
 				</button>
 			{/if}
@@ -427,6 +445,96 @@
 		color: var(--fg-primary);
 	}
 
+	.title.hero-title {
+		font-size: 16px;
+		font-weight: 600;
+		letter-spacing: -0.02em;
+	}
+
+	.hero-mark {
+		margin-bottom: 6px;
+		animation: hero-mark-pop 520ms var(--ease-spring-pop) both;
+	}
+
+	.hero-mark .mark-a {
+		transform-origin: center;
+		animation: mark-converge-a 620ms var(--ease-spring-pop) both;
+	}
+
+	.hero-mark .mark-b {
+		transform-origin: center;
+		animation: mark-converge-b 620ms var(--ease-spring-pop) both;
+	}
+
+	@keyframes hero-mark-pop {
+		from {
+			opacity: 0;
+			transform: scale(0.8) translateY(6px);
+		}
+		to {
+			opacity: 1;
+			transform: scale(1) translateY(0);
+		}
+	}
+
+	@keyframes mark-converge-a {
+		from {
+			transform: translate(-5px, -4px);
+		}
+		to {
+			transform: translate(0, 0);
+		}
+	}
+
+	@keyframes mark-converge-b {
+		from {
+			transform: translate(5px, 4px);
+		}
+		to {
+			transform: translate(0, 0);
+		}
+	}
+
+	.hero-rise {
+		animation: hero-rise-in 420ms var(--ease-spring-pop) var(--stagger, 0ms) both;
+	}
+
+	.hero-fade {
+		animation: hero-fade-in 320ms var(--ease-out) var(--stagger, 0ms) both;
+	}
+
+	@keyframes hero-rise-in {
+		from {
+			opacity: 0;
+			transform: translate3d(0, 10px, 0) scale(0.95);
+		}
+		to {
+			opacity: 1;
+			transform: translate3d(0, 0, 0) scale(1);
+		}
+	}
+
+	@keyframes hero-fade-in {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 0.72;
+		}
+	}
+
+	.hero-sub {
+		max-width: 380px;
+		text-wrap: pretty;
+	}
+
+	.trust-hint {
+		margin: 8px 0 0;
+		font-size: 11px;
+		color: var(--fg-tertiary);
+		opacity: 0.72;
+	}
+
 	.sub {
 		margin: 0;
 		font-size: 12px;
@@ -453,13 +561,14 @@
 		color: var(--fg-secondary);
 	}
 
-	/* 阶段一大号滚动计数：28~32px、细字重、等宽数字——取中间值 30px。 */
+	/* 阶段一大号滚动计数：36px、极细字重、紧凑字距，让等待也富有呼吸感。 */
 	.big-count {
 		margin: 0;
-		font-size: 30px;
+		font-size: 36px;
 		font-weight: 300;
+		letter-spacing: -0.03em;
 		color: var(--fg-primary);
-		line-height: 1.2;
+		line-height: 1.15;
 	}
 
 	.count-unit {
@@ -470,19 +579,40 @@
 
 	/* 与 IndexingStrip 同款发丝进度条：只在枚举完成拿到真实 total 后出现。 */
 	.progress-track {
-		width: min(220px, 60%);
-		height: 2px;
-		margin: 2px 0 6px;
-		border-radius: 1px;
+		width: min(240px, 64%);
+		height: 2.5px;
+		margin: 4px 0 6px;
+		border-radius: 999px;
 		background: var(--divider);
 		overflow: hidden;
 	}
 
 	.progress-fill {
+		position: relative;
 		height: 100%;
-		border-radius: 1px;
+		border-radius: 999px;
 		background: var(--accent-caret);
-		transition: width 180ms ease;
+		transition: width 280ms var(--ease-out);
+		overflow: hidden;
+	}
+
+	.progress-fill::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			rgba(255, 255, 255, 0.45) 50%,
+			transparent 100%
+		);
+		transform: translateX(-100%);
+		animation: stage-sheen 2.1s var(--ease-out) infinite;
+	}
+
+	@keyframes stage-sheen {
+		0% { transform: translateX(-100%); }
+		60%, 100% { transform: translateX(100%); }
 	}
 
 	/* 固定高度的槽位：文件名一行流过时用 fade 进出，占位高度不随有无内容
@@ -693,10 +823,19 @@
 		background: var(--accent-soft);
 		color: var(--accent-strong);
 		cursor: default;
+		transition:
+			background-color 140ms var(--ease-out),
+			border-color 140ms var(--ease-out),
+			filter 140ms var(--ease-out),
+			transform 90ms var(--ease-spring);
 	}
 
 	.pick:hover {
 		filter: brightness(1.05);
+	}
+
+	.pick:active {
+		transform: scale(0.97);
 	}
 
 	.pick.secondary {
@@ -729,23 +868,27 @@
 		font: inherit;
 		font-size: 12px;
 		font-weight: 500;
-		padding: 7px 13px;
-		border-radius: 7px;
+		padding: 8px 15px;
+		border-radius: 8px;
 		border: 1px solid var(--accent-border);
 		background: var(--accent-soft);
 		color: var(--accent-strong);
 		cursor: default;
 		transition:
-			transform 90ms var(--ease-spring),
-			filter 110ms ease-out;
+			transform 150ms var(--ease-spring-pop),
+			filter 130ms var(--ease-out),
+			box-shadow 150ms var(--ease-out);
 	}
 
 	.quick-chip:hover {
-		filter: brightness(1.06);
+		filter: brightness(1.05);
+		transform: translateY(-1.5px);
+		box-shadow: 0 3px 10px color-mix(in srgb, var(--accent-strong) 14%, transparent);
 	}
 
 	.quick-chip:active {
-		transform: translateY(1px);
+		transform: translateY(0) scale(0.97);
+		box-shadow: none;
 	}
 
 	/* "更改文件夹"是空态里的次要出口，链接级别，不能喧宾夺主——没有边框/
@@ -796,43 +939,63 @@
 		max-width: 420px;
 		font-size: 11px;
 		opacity: 0.85;
+		text-wrap: pretty;
 	}
 
+	/* 语法提示降为第三层级：默认轻盈无重框，悬停时再亮起引导发现。 */
 	.syntax-chips {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: center;
-		gap: 5px;
+		gap: 6px;
+		margin-top: 10px;
+		opacity: 0.78;
+		transition: opacity 180ms var(--ease-out);
+	}
+
+	.syntax-chips:hover {
+		opacity: 1;
 	}
 
 	.syntax-chip {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		padding: 2px 8px;
+		padding: 3px 8px;
 		border-radius: 6px;
-		border: 1px solid var(--panel-border);
-		background: transparent;
+		border: 1px solid transparent;
+		background: var(--row-hover);
 		color: var(--fg-tertiary);
 		font: inherit;
 		font-size: 10.5px;
 		cursor: default;
 		transition:
-			border-color 110ms ease-out,
-			color 110ms ease-out,
-			background 110ms ease-out;
+			border-color 140ms var(--ease-out),
+			color 140ms var(--ease-out),
+			background-color 140ms var(--ease-out),
+			transform 120ms var(--ease-spring-pop);
 	}
 
 	.syntax-chip:hover {
 		border-color: var(--accent-border);
-		color: var(--fg-primary);
-		background: var(--row-hover);
+		color: var(--accent-strong);
+		background: var(--accent-soft);
+		transform: translateY(-0.5px);
+	}
+
+	.syntax-chip:active {
+		transform: scale(0.96);
 	}
 
 	.syntax-chip code {
 		font-family: var(--font-mono);
 		font-size: 10px;
 		color: var(--fg-secondary);
+		transition: color 140ms var(--ease-out);
+	}
+
+	.syntax-chip:hover code {
+		color: var(--accent-strong);
 	}
 </style>

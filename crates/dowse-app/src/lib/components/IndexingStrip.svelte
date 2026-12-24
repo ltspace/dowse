@@ -6,7 +6,8 @@
 	// 视觉红线：全程无 emoji/感叹号/spinner；除这条水蓝发丝进度条本身，
 	// 其余都是灰阶；这是全流程唯一一处进度条——因为只有这里总量是真实已知
 	// 的（文本阶段总量未知，装作知道进度是廉价感的重灾区，见 EmptyState）。
-	import { fade } from 'svelte/transition';
+	import { fly } from 'svelte/transition';
+	import { easeOutCubic, easeOutExpo } from '../transitions';
 	import AnimatedNumber from './AnimatedNumber.svelte';
 	import { t } from '../i18n';
 
@@ -15,14 +16,18 @@
 	let percent = $derived(total > 0 ? Math.min(100, Math.max(0, (processed / total) * 100)) : 0);
 </script>
 
-<div class="strip" transition:fade={{ duration: 200 }}>
+<div
+	class="strip"
+	in:fly={{ y: 8, duration: 240, easing: easeOutExpo }}
+	out:fly={{ y: 6, duration: 150, easing: easeOutCubic }}
+>
 	<p class="line mono">
 		<span class="step-tag">{t.ocrStepBadge}</span>
 		<span>{t.ocrProgressLabel} <AnimatedNumber value={processed} /> / {total.toLocaleString('en-US')}</span>
 		<span class="bg-hint">{t.ocrBackgroundHint}</span>
 	</p>
 	<div class="track">
-		<div class="fill" style="width: {percent}%"></div>
+		<div class="fill" class:active={percent < 100} style="width: {percent}%"></div>
 	</div>
 </div>
 
@@ -75,9 +80,35 @@
 	}
 
 	.fill {
+		position: relative;
 		height: 100%;
 		border-radius: 1px;
 		background: var(--accent-caret);
-		transition: width 200ms ease;
+		transition: width 360ms var(--ease-out);
+		overflow: hidden;
+	}
+
+	.fill.active::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			rgba(255, 255, 255, 0.42) 50%,
+			transparent 100%
+		);
+		transform: translateX(-100%);
+		animation: ocr-sheen 2.4s var(--ease-out) infinite;
+	}
+
+	@keyframes ocr-sheen {
+		0% {
+			transform: translateX(-100%);
+		}
+		60%,
+		100% {
+			transform: translateX(100%);
+		}
 	}
 </style>

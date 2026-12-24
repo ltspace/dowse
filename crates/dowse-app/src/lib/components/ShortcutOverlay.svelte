@@ -5,7 +5,7 @@
 	// （+page.svelte 的 handleKeydown，浮层打开期间拦截所有按键）负责，
 	// 这里只处理鼠标点击。
 
-	import { fade, scale } from 'svelte/transition';
+	import { panelPop, scrimFade } from '../transitions';
 	import { t } from '../i18n';
 
 	type Row = { label: string; keys: string[] };
@@ -45,15 +45,16 @@
 	class="scrim"
 	onclick={onclose}
 	aria-label={t.soScrimLabel}
-	in:fade={{ duration: 100 }}
-	out:fade={{ duration: 75 }}
+	in:scrimFade={{ duration: 200 }}
+	out:scrimFade={{ duration: 140 }}
 >
 	<div
 		class="card"
 		role="dialog"
 		aria-modal="true"
 		aria-label={t.soDialogLabel}
-		in:scale={{ duration: 130, start: 0.97, opacity: 0 }}
+		in:panelPop={{ duration: 240, y: 10, start: 0.968 }}
+		out:panelPop={{ duration: 140, y: 6, start: 0.978, out: true }}
 	>
 		<p class="card-title">{t.soCardTitle}</p>
 		<div class="columns">
@@ -86,8 +87,8 @@
 		font: inherit;
 		cursor: default;
 		background: var(--scrim-bg);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
 	}
 
 	.card {
@@ -103,7 +104,7 @@
 		backdrop-filter: var(--surface-backdrop);
 		-webkit-backdrop-filter: var(--surface-backdrop);
 		border: 1px solid var(--panel-border);
-		border-radius: var(--radius-row);
+		border-radius: 12px;
 		box-shadow: var(--panel-shadow);
 	}
 

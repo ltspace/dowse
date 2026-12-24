@@ -88,7 +88,13 @@
 	--radius-window: 8px;
 	--radius-row: 8px;
 	--radius-chip: 5px;
+	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+	--ease-in: cubic-bezier(0.4, 0, 1, 1);
 	--ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+	--ease-spring-pop: cubic-bezier(0.22, 1.32, 0.36, 1);
+	--dur-fast: 120ms;
+	--dur-base: 200ms;
+	--dur-panel: 240ms;
 }
 
 :root[data-theme='smoked-mica'] {
@@ -287,4 +293,191 @@ mark.hl {
 	padding: 0;
 	border-bottom: 1.5px solid var(--accent-border);
 	border-radius: 0;
+}
+
+/* ── 动态边缘渐隐遮罩（scrollFade action） ──────────────────────────────────
+   通过 @property 注册 <length> 自定义属性，让 Chromium / WebView2 平滑插值
+   顶/底渐隐高度，在亮色白昼画纸与暗色半透烟熏云母下均无缝融入背景。 */
+@property --fade-top {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+@property --fade-bottom {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+@property --fade-left {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+@property --fade-right {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+.scroll-fade {
+	--fade-top: 0px;
+	--fade-bottom: 0px;
+	--scroll-fade-top-size: 20px;
+	--scroll-fade-bottom-size: 34px;
+	-webkit-mask-image: linear-gradient(
+		to bottom,
+		transparent 0px,
+		#000 var(--fade-top),
+		#000 calc(100% - var(--fade-bottom)),
+		transparent 100%
+	);
+	mask-image: linear-gradient(
+		to bottom,
+		transparent 0px,
+		#000 var(--fade-top),
+		#000 calc(100% - var(--fade-bottom)),
+		transparent 100%
+	);
+	transition:
+		--fade-top 220ms var(--ease-out),
+		--fade-bottom 220ms var(--ease-out);
+}
+
+.scroll-fade-x {
+	--fade-left: 0px;
+	--fade-right: 0px;
+	--scroll-fade-left-size: 14px;
+	--scroll-fade-right-size: 28px;
+	-webkit-mask-image: linear-gradient(
+		to right,
+		transparent 0px,
+		#000 var(--fade-left),
+		#000 calc(100% - var(--fade-right)),
+		transparent 100%
+	);
+	mask-image: linear-gradient(
+		to right,
+		transparent 0px,
+		#000 var(--fade-left),
+		#000 calc(100% - var(--fade-right)),
+		transparent 100%
+	);
+	transition:
+		--fade-left 200ms var(--ease-out),
+		--fade-right 200ms var(--ease-out);
+}
+
+.scroll-fade-both {
+	--fade-top: 0px;
+	--fade-bottom: 0px;
+	--fade-left: 0px;
+	--fade-right: 0px;
+	--scroll-fade-top-size: 12px;
+	--scroll-fade-bottom-size: 22px;
+	--scroll-fade-left-size: 12px;
+	--scroll-fade-right-size: 26px;
+	-webkit-mask-image:
+		linear-gradient(
+			to bottom,
+			transparent 0px,
+			#000 var(--fade-top),
+			#000 calc(100% - var(--fade-bottom)),
+			transparent 100%
+		),
+		linear-gradient(
+			to right,
+			transparent 0px,
+			#000 var(--fade-left),
+			#000 calc(100% - var(--fade-right)),
+			transparent 100%
+		);
+	-webkit-mask-composite: source-in;
+	mask-image:
+		linear-gradient(
+			to bottom,
+			transparent 0px,
+			#000 var(--fade-top),
+			#000 calc(100% - var(--fade-bottom)),
+			transparent 100%
+		),
+		linear-gradient(
+			to right,
+			transparent 0px,
+			#000 var(--fade-left),
+			#000 calc(100% - var(--fade-right)),
+			transparent 100%
+		);
+	mask-composite: intersect;
+	transition:
+		--fade-top 200ms var(--ease-out),
+		--fade-bottom 200ms var(--ease-out),
+		--fade-left 200ms var(--ease-out),
+		--fade-right 200ms var(--ease-out);
+}
+
+.scroll-fade.is-scroll-top,
+.scroll-fade-both.is-scroll-top {
+	--fade-top: var(--scroll-fade-top-size);
+}
+
+.scroll-fade.is-scroll-bottom,
+.scroll-fade-both.is-scroll-bottom {
+	--fade-bottom: var(--scroll-fade-bottom-size);
+}
+
+.scroll-fade-x.is-scroll-left,
+.scroll-fade-both.is-scroll-left {
+	--fade-left: var(--scroll-fade-left-size);
+}
+
+.scroll-fade-x.is-scroll-right,
+.scroll-fade-both.is-scroll-right {
+	--fade-right: var(--scroll-fade-right-size);
+}
+
+/* ── 统一手风琴 / 渐进式披露容器 ─────────────────────────────────────────── */
+.disclosure-body {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 260ms var(--ease-out),
+		opacity 190ms var(--ease-out);
+}
+
+.disclosure-body.open {
+	grid-template-rows: 1fr;
+	opacity: 1;
+}
+
+.disclosure-inner {
+	overflow: hidden;
+	min-height: 0;
+}
+
+/* ── 统一无障碍聚焦环与减动效尊重 ────────────────────────────────────────── */
+button:focus-visible,
+summary:focus-visible,
+select:focus-visible {
+	outline: 1.5px solid var(--accent-border);
+	outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		scroll-behavior: auto !important;
+	}
+	.scroll-fade,
+	.scroll-fade-x,
+	.scroll-fade-both,
+	.disclosure-body {
+		transition-duration: 90ms !important;
+	}
 }

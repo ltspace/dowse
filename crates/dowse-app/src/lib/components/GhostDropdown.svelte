@@ -1,7 +1,8 @@
 <script lang="ts">
 	// 幽灵态下拉：默认收隐，悬停微亮；打开时从右上角做锚点微缩放展开 + 箭头翻转，
 	// 键盘焦点全程留在主搜索框中不打断输入。
-	import { fade, scale } from 'svelte/transition';
+	import { fade } from 'svelte/transition';
+	import { menuPop } from '../transitions';
 
 	let {
 		idleLabel,
@@ -53,8 +54,8 @@
 		<div
 			class="menu"
 			role="listbox"
-			in:scale={{ duration: 125, start: 0.95, opacity: 0 }}
-			out:fade={{ duration: 80 }}
+			in:menuPop={{ duration: 185, y: -4, start: 0.955 }}
+			out:fade={{ duration: 95 }}
 		>
 			{#each options as opt, i (opt.value)}
 				<button
@@ -130,7 +131,7 @@
 	.chevron {
 		flex-shrink: 0;
 		opacity: 0.78;
-		transition: transform 155ms var(--ease-spring);
+		transition: transform 200ms var(--ease-out);
 	}
 
 	.trigger.open .chevron {

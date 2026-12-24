@@ -65,10 +65,28 @@
 		gap: 8px;
 		flex-shrink: 0;
 		opacity: 0.9;
+		transition: opacity 160ms var(--ease-out);
+	}
+
+	.brand:hover {
+		opacity: 1;
 	}
 
 	.brand-mark {
 		flex-shrink: 0;
+	}
+
+	.brand-mark circle {
+		transition: transform 280ms var(--ease-spring-pop);
+		transform-origin: center;
+	}
+
+	.brand:hover .brand-mark circle:first-child {
+		transform: translate(0.7px, 0.5px);
+	}
+
+	.brand:hover .brand-mark circle:last-child {
+		transform: translate(-0.7px, -0.5px);
 	}
 
 	.brand-name {

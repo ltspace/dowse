@@ -5,6 +5,7 @@
 	import { colorizeCodeSegments } from '../codeHighlight';
 	import { extOf, kindOf } from '../fileKind';
 	import { middleEllipsis } from '../pathTruncate';
+	import { scrollFade } from '../scrollFade';
 	import ImageViewer from './ImageViewer.svelte';
 	import FileIcon from './FileIcon.svelte';
 	import Segments from './Segments.svelte';
@@ -148,7 +149,12 @@
 				</div>
 			{/if}
 		</div>
-		<div class="body" class:image-body={isImage} bind:this={bodyEl}>
+		<div
+			class="body"
+			class:image-body={isImage}
+			bind:this={bodyEl}
+			use:scrollFade={{ topSize: 16, bottomSize: 28, key: `${hit.path}:${clampedIdx}:${isImage}` }}
+		>
 			{#if isImage}
 				{#if imageSrc}
 					<button
@@ -183,7 +189,7 @@
 							<span class="ocr-match-badge">{t.ocrMatchedBadge}</span>
 						{/if}
 					</summary>
-					<div class="ocr-text-wrap">
+					<div class="ocr-text-wrap" use:scrollFade={{ topSize: 10, bottomSize: 18, key: activeSegments?.length ?? 0 }}>
 						{#if loading}
 							<p class="hint">{t.ocrLoading}</p>
 						{:else if activeSegments && activeSegments.length > 0}
@@ -566,7 +572,7 @@
 	.ocr-chev {
 		flex-shrink: 0;
 		opacity: 0.78;
-		transition: transform 150ms var(--ease-spring);
+		transition: transform 210ms var(--ease-out);
 	}
 
 	.ocr-details[open] .ocr-chev {
