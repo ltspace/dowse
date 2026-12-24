@@ -1200,7 +1200,7 @@
 
 			<!-- 版本号与发布页检查更新 -->
 			<div class="about-row">
-				<span class="version-label mono">{t.setVersionLabel(mcpInfo?.version ?? '1.5.1')}</span>
+				<span class="version-label mono">{t.setVersionLabel(mcpInfo?.version ?? '1.5.2')}</span>
 				<button type="button" class="mini-btn" onclick={openReleasesPage}>
 					{t.setCheckUpdates}
 				</button>

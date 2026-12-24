@@ -6,6 +6,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-24
+
+### Added
+
+- **Pre-index estimate modal & smart risk warnings**: Selecting a folder to index or add now opens a dry-run estimate dialog showing file counts, estimated index size, two-stage time breakdown, disk-space warnings, large chat-image queue alerts (naming the largest image subfolder), and nested-root conflict blocking before scanning starts.
+- **Two-stage progress & novice discovery UX**: Added explicit Step 1 / Step 2 badges showing when docs and code become searchable immediately while OCR continues in the background, one-click cold-start folder picks, subtle syntax filter chips, a one-click "Reset to All types" recovery button on zero-result filtered searches, OCR match/queued indicators in image preview, and per-root `OCR` / `.gitignore` toggle pills in Settings.
+- **Progressive disclosure, damped-spring motion & dynamic scroll-edge fades**: Added an analytical slightly-underdamped spring transition library (`transitions.ts`), CSS `@property`-driven vertical/horizontal/dual-axis scroll-edge fade masks (`scrollFade.ts`), staggered cold-start hero entrance, and compact warning-coupled disclosure layouts across `FolderInspectModal`, `SettingsPanel`, `ResultList`, `PreviewPane`, and `EmptyState`.
+
+### Fixed
+
+- **Whole-drive indexing resilience & tiled WinRT OCR**: Added tiled OCR recognition for tall scrolling screenshots and corrected EXIF orientation scaling; hardened writer lock recovery and shared OCR batch writes; stopped failed-OCR files from causing infinite startup reconcile loops; switched tokenizers to streaming extraction; added UTF-16 decoding and mixed-binary guards; skipped system trash/volume directories and zero-byte images; cached the index storage filter; accepted plain Windows paths in `preview` / `read_file_chunk`; and sped up startup reconciliation.
+- **UI copy & visual polish**: Fixed the `fiWarnLargeOcr` directional wording (zh & en), removed duplicate local/offline phrasing in Settings → AI / MCP, refined `rpGroupLimits` (`Size & behavior` / `体积与行为`), fixed Svelte 5 middle-dot spacing on the storage path line, tinted tight free-space readouts amber when `low_disk_space` triggers, and eliminated awkward Chinese orphan line wraps.
+
 ## [1.5.1] - 2026-12-24
 
 ### Added
@@ -607,7 +620,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/ltspace/dowse/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ltspace/dowse/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ltspace/dowse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ltspace/dowse/compare/v1.3.0...v1.4.0

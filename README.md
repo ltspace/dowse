@@ -11,7 +11,7 @@ English | [简体中文](docs/i18n/README.zh-CN.md) | [日本語](docs/i18n/READ
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Download v1.5.1 (~15 MB)</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>Download v1.5.2 (~15 MB)</strong></a> ·
   <a href="https://lter.space/dowse/en/">Website</a> ·
   <a href="https://lter.space/dowse/en/guide/">User Guide</a> ·
   <a href="#30-second-quick-start">MCP Setup</a>
@@ -73,7 +73,7 @@ codex mcp add dowse -- dowse mcp
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*(Note: `crates.io` currently hosts `v0.10.0`; install from Git or a local checkout for `v1.5.1`+ features.)*
+*(Note: `crates.io` currently hosts `v0.10.0`; install from Git or a local checkout for `v1.5.2`+ features.)*
 
 **Build desktop + CLI from source (Rust 1.89+ & Node.js LTS):**
 
@@ -226,7 +226,7 @@ Built-in MCP prompts (`AI / MCP` tab in `Ctrl+,` Settings): `inspect-latest-scre
 
 | Metric | Measured Result | Notes |
 |---|---|---|
-| **Windows installer (`v1.5.1`)** | **~15 MB** (`0 B` bundled models) | NSIS installer (desktop app + CLI/MCP sidecar) |
+| **Windows installer (`v1.5.2`)** | **~15 MB** (`0 B` bundled models) | NSIS installer (desktop app + CLI/MCP sidecar) |
 | **Warm query latency** | **`<15 ms`** search · **`<10 ms`** RRF | Local Tantivy snapshot (`k=60`) |
 | **CLI text build (10k files / 437.7 MB)** | **10.0–10.6 s** | `v0.7.0` CLI baseline (i7-13700K, 64 GB RAM) |
 | **CLI text + OCR (15.1k files, 5.1k PNGs)** | **~46.6 s** (single pass, **~327 MB** RAM) | Pre-schema `v6` / pre-generational `v0.7.0` baseline |
@@ -239,7 +239,7 @@ Built-in MCP prompts (`AI / MCP` tab in `Ctrl+,` Settings): `inspect-latest-scre
 - **Two crates**: `dowse` (Tantivy BM25 + RRF core, `jieba`/pinyin, `chardetng`, extractors, Secret Firewall, WinRT OCR, CLI & MCP) and `dowse-app` (Tauri 2 + Svelte 5 desktop overlay depending strictly on the library core).
 - **Two-tier sync**: Live file-watching (`500 ms` debounce) + startup reconciliation, transparently upgrading to NTFS MFT / USN Journal under admin rights; generational atomic rebuilds (`active_generation`) and safe `copy → verify → switch` storage migration.
 - **Design docs (Chinese)**: [M2 — Overlay](docs/DESIGN-M2-浮窗.md) · [M3 — Incremental Indexing](docs/DESIGN-M3-增量索引.md) · [M4 — OCR Pipeline](docs/DESIGN-M4-OCR管线.md) · [M5 — MCP Server](docs/DESIGN-M5-MCP.md) · [M6 — NTFS Fast Path](docs/DESIGN-M6-NTFS快速层.md) · [M7 — Multi-Root Indexing](docs/DESIGN-M7-多根索引.md)
-- **Roadmap**: M1–M8 + workspace hygiene, presets, `inspect`, per-root overrides, configurable editor line-jump & UI polish (`v1.5.1`) · Semantic search / hybrid ranking (exploring).
+- **Roadmap**: M1–M8 + workspace hygiene, presets, `inspect`, per-root overrides, configurable editor line-jump & UI polish (`v1.5.2`) · Semantic search / hybrid ranking (exploring).
 
 </details>
 
