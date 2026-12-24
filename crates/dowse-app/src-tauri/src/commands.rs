@@ -492,11 +492,12 @@ pub struct SettingsDto {
     pub autostart_enabled: bool,
     pub lang: String,
     pub theme: String,
+    pub ui_scale: f64,
     pub pinned: bool,
     pub window_position: Option<(i32, i32)>,
 }
 
-/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题/图钉/窗口位置）。
+/// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题/缩放/图钉/窗口位置）。
 #[tauri::command]
 pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
     let cfg = app.state::<ConfigState>().get();
@@ -506,6 +507,7 @@ pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
         autostart_enabled,
         lang: cfg.lang,
         theme: cfg.theme,
+        ui_scale: crate::config::normalize_ui_scale(cfg.ui_scale),
         pinned: cfg.pinned,
         window_position: cfg.window_position,
     }
@@ -586,6 +588,18 @@ pub fn set_theme(
     }
     window_fx::apply_window_theme(&window, &theme);
     config.set_theme(theme).map_err(|e| e.to_string())
+}
+
+/// 设置面板 / 快捷键"界面缩放"：即时通过 WebView 原生 `set_zoom` 生效并持久化到 config.json。
+#[tauri::command]
+pub fn set_ui_scale(
+    window: tauri::WebviewWindow,
+    config: State<ConfigState>,
+    scale: f64,
+) -> Result<f64, String> {
+    let normalized = crate::config::normalize_ui_scale(scale);
+    window_fx::apply_ui_scale(&window, normalized);
+    config.set_ui_scale(normalized).map_err(|e| e.to_string())
 }
 
 /// Esc 收起浮窗。前端原先直接调 JS 侧 `getCurrentWindow().hide()`，那是

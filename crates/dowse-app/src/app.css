@@ -75,9 +75,12 @@
 	--input-bg: #f8fafc;
 	--input-border: #d5dde7;
 
-	--toast-bg: rgba(15, 20, 28, 0.92);
+	--toast-bg: #141b26;
 	--toast-fg: #f4f7fb;
-	--toast-border: rgba(255, 255, 255, 0.12);
+	--toast-border: rgba(255, 255, 255, 0.08);
+	--toast-shadow:
+		0 10px 24px rgba(15, 23, 42, 0.22),
+		0 2px 6px rgba(15, 23, 42, 0.12);
 
 	--fg-placeholder: color-mix(in srgb, var(--fg-primary) 42%, transparent);
 
@@ -175,9 +178,12 @@
 	--input-bg: rgba(7, 11, 18, 0.5);
 	--input-border: rgba(255, 255, 255, 0.13);
 
-	--toast-bg: rgba(20, 28, 40, 0.92);
+	--toast-bg: #182232;
 	--toast-fg: #f3f7fc;
 	--toast-border: rgba(138, 214, 245, 0.24);
+	--toast-shadow:
+		0 12px 28px rgba(0, 0, 0, 0.48),
+		0 2px 6px rgba(0, 0, 0, 0.28);
 
 	--fg-placeholder: color-mix(in srgb, var(--fg-primary) 42%, transparent);
 }

@@ -123,6 +123,7 @@ export interface AppSettings {
 	autostart_enabled: boolean;
 	lang: LangOption;
 	theme: ThemeOption;
+	ui_scale?: number;
 	pinned?: boolean;
 	window_position?: [number, number] | null;
 }

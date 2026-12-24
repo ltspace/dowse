@@ -55,6 +55,8 @@
 		font-size: 11px;
 		color: var(--fg-secondary);
 		flex-shrink: 0;
+		white-space: nowrap;
+		overflow: hidden;
 	}
 
 	.brand {
@@ -80,6 +82,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+		flex-shrink: 0;
 		transition:
 			opacity 0.15s ease,
 			color 0.12s ease;
@@ -107,5 +110,19 @@
 		height: 14px;
 		background: var(--divider);
 		flex-shrink: 0;
+	}
+
+	@media (max-width: 560px) {
+		.bar {
+			gap: 10px;
+			padding: 0 12px;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.brand,
+		.hint.dim {
+			display: none;
+		}
 	}
 </style>

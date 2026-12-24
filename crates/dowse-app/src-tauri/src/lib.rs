@@ -151,6 +151,7 @@ pub fn run() {
             commands::set_autostart,
             commands::set_lang,
             commands::set_theme,
+            commands::set_ui_scale,
             commands::get_storage_info,
             commands::migrate_storage,
             commands::open_storage_dir,
@@ -167,6 +168,14 @@ pub fn run() {
             commands::report_search_perf,
             context_menu::show_result_context_menu,
         ])
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                && webview.label() == "main"
+            {
+                let scale = webview.app_handle().state::<ConfigState>().get().ui_scale;
+                window_fx::apply_webview_ui_scale(webview, scale);
+            }
+        })
         .setup(move |app| {
             // 快捷键抢注册失败（常见原因：被输入法或别的常驻工具占用了）
             // 不该让整个应用起不来——托盘的"呼出"菜单项还能用，把错误打到日志就行。
@@ -196,6 +205,7 @@ pub fn run() {
             #[cfg(windows)]
             window_fx::apply_rounded_corners(&window);
             window_fx::apply_window_theme(&window, &cfg.theme);
+            window_fx::apply_ui_scale(&window, cfg.ui_scale);
             window_fx::restore_saved_size(&window, &cfg);
             let _ = window_fx::restore_or_center_position(&window);
 

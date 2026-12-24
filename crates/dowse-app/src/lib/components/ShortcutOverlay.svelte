@@ -28,6 +28,7 @@
 			{ label: t.soFilterType, keys: ['Ctrl', 'P'] },
 			{ label: t.soSort, keys: ['Ctrl', 'S'] },
 			{ label: t.soPin, keys: ['Ctrl', 'D'] },
+			{ label: t.soUiZoom, keys: ['Ctrl', '+', '-', '0'] },
 			{ label: t.soCheatSheet, keys: ['Ctrl', '/'] },
 			{ label: t.soSettings, keys: ['Ctrl', ','] }
 		]
@@ -93,6 +94,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
+		max-width: calc(100% - 24px);
+		max-height: calc(100% - 24px);
+		overflow: auto;
 		padding: 20px 26px;
 		text-align: left;
 		background: var(--surface-elevated);
@@ -141,5 +145,19 @@
 		display: inline-flex;
 		gap: 4px;
 		flex-shrink: 0;
+	}
+
+	@media (max-width: 520px) {
+		.card {
+			padding: 16px 18px;
+		}
+
+		.columns {
+			gap: 20px;
+		}
+
+		.col {
+			min-width: 148px;
+		}
 	}
 </style>

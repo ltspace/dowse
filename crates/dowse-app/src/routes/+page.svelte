@@ -55,6 +55,13 @@
 		splitRatioFromWidth,
 		splitWidthFromRatio
 	} from '../lib/splitPane.js';
+	import {
+		DEFAULT_UI_SCALE,
+		formatUiScalePercent,
+		normalizeUiScale,
+		resolveZoomShortcutAction,
+		stepUiScale
+	} from '../lib/uiScale.js';
 
 	// 类型筛选 / 排序器两个幽灵态下拉的选项表——顺序即菜单里的显示顺序，
 	// 第一项永远是"默认值"（对应 GhostDropdown 的 defaultValue）。文案跟随系统语言。
@@ -158,6 +165,8 @@
 	let sortMenuIndex = $state(0);
 	let pinned = $state(false);
 	let maximized = $state(false);
+	let uiScale = $state(DEFAULT_UI_SCALE);
+	let uiScaleToken = 0;
 	let shortcutOverlayOpen = $state(false);
 	let hotkeyLabel = $state('Alt+`');
 	/** 设置面板（Ctrl+, 打开）。跟 shortcutOverlayOpen 不同，这个面板里有真实
@@ -432,11 +441,31 @@
 		return () => clearTimeout(timer);
 	});
 
+	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 	function showToast(msg: string) {
 		toast = msg;
-		setTimeout(() => {
+		if (toastTimer !== null) clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => {
+			toastTimer = null;
 			if (toast === msg) toast = '';
 		}, 2400);
+	}
+
+	async function applyUiScale(next: number, showFeedback = true) {
+		const normalized = normalizeUiScale(next);
+		const token = ++uiScaleToken;
+		uiScale = normalized;
+		if (showFeedback) {
+			showToast(t.toastUiScale(formatUiScalePercent(normalized)));
+		}
+		try {
+			const applied = await api.setUiScale(normalized);
+			if (token === uiScaleToken) {
+				uiScale = normalizeUiScale(applied);
+			}
+		} catch (err) {
+			console.error('setUiScale failed', err);
+		}
 	}
 
 	/// 全量重建的共同实现：`pickDirectoryAndRebuild`（先弹目录选择器）和
@@ -538,6 +567,11 @@
 		typeMenuOpen = false;
 		sortMenuOpen = false;
 		shortcutOverlayOpen = false;
+		toast = '';
+		if (toastTimer !== null) {
+			clearTimeout(toastTimer);
+			toastTimer = null;
+		}
 		settingsInitialTab = nextTab;
 		settingsPanelOpen = true;
 	}
@@ -572,6 +606,16 @@
 		// Dialogs and menus handle Escape first. Only unhandled events reach this
 		// fallback, including focus restored to the preview button after a viewer.
 		if (e.defaultPrevented || e.isComposing) return;
+		const zoomAction = resolveZoomShortcutAction(e);
+		if (zoomAction !== null && !shortcutOverlayOpen && !document.querySelector('dialog[open]')) {
+			e.preventDefault();
+			const target =
+				zoomAction === 'reset'
+					? DEFAULT_UI_SCALE
+					: stepUiScale(uiScale, zoomAction === 'in' ? 1 : -1);
+			void applyUiScale(target, !settingsPanelOpen);
+			return;
+		}
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			if (shortcutOverlayOpen) shortcutOverlayOpen = false;
@@ -1109,6 +1153,7 @@
 			.then((cfg) => {
 				if (cfg?.hotkey) hotkeyLabel = formatHotkey(cfg.hotkey);
 				if (typeof cfg?.pinned === 'boolean') pinned = cfg.pinned;
+				if (typeof cfg?.ui_scale === 'number') uiScale = normalizeUiScale(cfg.ui_scale);
 			})
 			.catch(() => {
 				api.getHotkey().then((raw) => {
@@ -1225,6 +1270,7 @@
 		return () => {
 			if (saveSizeTimer !== null) clearTimeout(saveSizeTimer);
 			if (pressedActionTimer !== null) clearTimeout(pressedActionTimer);
+			if (toastTimer !== null) clearTimeout(toastTimer);
 			window.removeEventListener('resize', handleWindowSizeChange);
 			splitResizeObserver.disconnect();
 			document.body.classList.remove('split-resizing');
@@ -1447,8 +1493,12 @@
 	{#if settingsPanelOpen}
 		<SettingsPanel
 			{roots}
+			{uiScale}
 			initialTab={settingsInitialTab}
 			onclose={closeSettingsPanel}
+			onuiscalechange={(next) => {
+				void applyUiScale(next, false);
+			}}
 			onrebuild={() => {
 				closeSettingsPanel();
 				void rebuildCurrentIndex();
@@ -1550,12 +1600,14 @@
 	.input-wrap {
 		position: relative;
 		flex: 1;
+		min-width: 0;
 		display: flex;
 		align-items: center;
 	}
 
 	.search-input {
 		flex: 1;
+		min-width: 0;
 		border: none;
 		outline: none;
 		background: transparent;
@@ -1604,11 +1656,11 @@
 
 	.body.has-results {
 		display: grid;
-		grid-template-columns: var(--results-width) 9px minmax(240px, 1fr);
+		grid-template-columns: var(--results-width) 9px minmax(0, 1fr);
 	}
 
 	.results {
-		min-width: 280px;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
@@ -1815,9 +1867,20 @@
 
 	.preview-col {
 		flex: 1;
-		min-width: 240px;
+		min-width: 0;
 		background: var(--preview-bg);
 		overflow: hidden;
+	}
+
+	@media (max-width: 560px) {
+		.search-row {
+			padding: 12px 14px;
+			gap: 8px;
+		}
+
+		.search-input {
+			font-size: 16px;
+		}
 	}
 
 	.toast {
@@ -1828,9 +1891,7 @@
 		background: var(--toast-bg);
 		color: var(--toast-fg);
 		border: 1px solid var(--toast-border);
-		box-shadow: var(--panel-shadow);
-		backdrop-filter: blur(10px);
-		-webkit-backdrop-filter: blur(10px);
+		box-shadow: var(--toast-shadow);
 		font-size: 12px;
 		font-weight: 500;
 		padding: 7px 15px;

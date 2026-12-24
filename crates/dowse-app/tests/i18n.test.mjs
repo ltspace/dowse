@@ -31,6 +31,9 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.setEditorLabel, '直达行号编辑器');
 		assert.equal(dictionary.t.setEditorAuto('Antigravity IDE'), '自动检测（Antigravity IDE）');
 		assert.equal(dictionary.t.setEditorAuto(null), '自动检测（未找到）');
+		assert.equal(dictionary.t.setUiScaleLabel, '界面缩放');
+		assert.equal(dictionary.t.toastUiScale('120%'), '界面缩放 120%');
+		assert.equal(dictionary.t.soUiZoom, '界面缩放');
 		assert.equal(
 			dictionary.t.esSearchHelp,
 			'可搜文件名、正文与截图文字，空格或逗号分隔多词取交集，text:词 仅搜正文。'
@@ -51,6 +54,9 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.setEditorLabel, 'Line-jump editor');
 		assert.equal(dictionary.t.setEditorAuto('VS Code'), 'Auto (VS Code)');
 		assert.equal(dictionary.t.setEditorCustomNamed('Notepad++'), 'Custom (Notepad++)');
+		assert.equal(dictionary.t.setUiScaleLabel, 'UI scale');
+		assert.equal(dictionary.t.toastUiScale('120%'), 'UI scale 120%');
+		assert.equal(dictionary.t.soUiZoom, 'UI zoom');
 		assert.equal(dictionary.t.previewPrevMatchHint, 'Previous match · Alt+↑');
 		assert.equal(cached, 'en');
 		dictionary.initializeLanguage('zh');

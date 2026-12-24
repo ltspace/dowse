@@ -53,6 +53,7 @@ interface Strings {
 	toastRebuildDone: (n: number) => string;
 	toastRebuildFailed: (err: string) => string;
 	toastFolderRemoved: (n: number) => string;
+	toastUiScale: (percent: string) => string;
 	// OCR 进度条
 	ocrProgressLabel: string;
 	// 预览区
@@ -148,6 +149,7 @@ interface Strings {
 	soFilterType: string;
 	soSort: string;
 	soPin: string;
+	soUiZoom: string;
 	soCheatSheet: string;
 	soSettings: string;
 	// 设置面板（Ctrl+, 打开）：分区标题 + 通用区各项
@@ -172,6 +174,13 @@ interface Strings {
 	setThemeAuto: string;
 	setThemeLight: string;
 	setThemeDark: string;
+	// 通用区 - 界面缩放
+	setUiScaleLabel: string;
+	setUiScaleDecrease: string;
+	setUiScaleIncrease: string;
+	setUiScaleReset: string;
+	setUiScaleResetHint: string;
+	setUiScaleHint: string;
 	// 通用区 - 界面语言
 	setLangLabel: string;
 	setLangAuto: string;
@@ -307,6 +316,7 @@ const zh: Strings = {
 	toastRebuildDone: (n) => `索引重建完成，收录 ${n} 个文件。`,
 	toastRebuildFailed: (err) => `索引重建失败：${err}`,
 	toastFolderRemoved: (n) => `已移除该文件夹，删除 ${n} 篇文档。`,
+	toastUiScale: (percent) => `界面缩放 ${percent}`,
 	ocrProgressLabel: '图片识别',
 	previewSelectHint: '选中结果后在此查看预览。',
 	ocrLoading: '识别文字加载中…',
@@ -394,6 +404,7 @@ const zh: Strings = {
 	soFilterType: '筛选类型',
 	soSort: '排序',
 	soPin: '固定',
+	soUiZoom: '界面缩放',
 	soCheatSheet: '速查',
 	soSettings: '设置',
 	setTitle: '设置',
@@ -414,6 +425,12 @@ const zh: Strings = {
 	setThemeAuto: '跟随系统',
 	setThemeLight: '白昼画纸',
 	setThemeDark: '烟熏云母',
+	setUiScaleLabel: '界面缩放',
+	setUiScaleDecrease: '缩小界面',
+	setUiScaleIncrease: '放大界面',
+	setUiScaleReset: '重置',
+	setUiScaleResetHint: '点击重置为 100%（Ctrl+0）',
+	setUiScaleHint: '支持 Ctrl+= / Ctrl+- 缩放、Ctrl+0 重置，仅作用于本窗口。',
 	setLangLabel: '界面语言',
 	setLangAuto: '跟随系统',
 	setLangZh: '中文',
@@ -553,6 +570,7 @@ const en: Strings = {
 	toastRebuildDone: (n) => `Index rebuilt. ${n} files indexed.`,
 	toastRebuildFailed: (err) => `Index rebuild failed: ${err}`,
 	toastFolderRemoved: (n) => `Folder removed. ${n} documents dropped.`,
+	toastUiScale: (percent) => `UI scale ${percent}`,
 	ocrProgressLabel: 'Image OCR',
 	previewSelectHint: 'Select a result to preview it here.',
 	ocrLoading: 'Loading recognized text…',
@@ -641,6 +659,7 @@ const en: Strings = {
 	soFilterType: 'Filter type',
 	soSort: 'Sort',
 	soPin: 'Pin',
+	soUiZoom: 'UI zoom',
 	soCheatSheet: 'Cheat sheet',
 	soSettings: 'Settings',
 	setTitle: 'Settings',
@@ -661,6 +680,12 @@ const en: Strings = {
 	setThemeAuto: 'System',
 	setThemeLight: 'Framed Sheet',
 	setThemeDark: 'Smoked Mica',
+	setUiScaleLabel: 'UI scale',
+	setUiScaleDecrease: 'Decrease UI scale',
+	setUiScaleIncrease: 'Increase UI scale',
+	setUiScaleReset: 'Reset',
+	setUiScaleResetHint: 'Reset to 100% (Ctrl+0)',
+	setUiScaleHint: 'Use Ctrl+= / Ctrl+- to zoom and Ctrl+0 to reset. Affects Dowse only.',
 	setLangLabel: 'Language',
 	setLangAuto: 'System',
 	setLangZh: '中文',

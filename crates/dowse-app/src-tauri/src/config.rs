@@ -62,6 +62,22 @@ pub struct AppConfig {
     /// 选择 `"custom"` 时使用的自定义编辑器可执行文件路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_line_editor_path: Option<PathBuf>,
+    /// 界面缩放比例（Issue #120），范围 0.8–1.5，默认 1.0（100%）。
+    /// 由 WebView 原生 `set_zoom` 执行，不修改系统 DPI 缩放。
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f64,
+}
+
+pub const DEFAULT_UI_SCALE: f64 = 1.0;
+pub const MIN_UI_SCALE: f64 = 0.8;
+pub const MAX_UI_SCALE: f64 = 1.5;
+
+/// 规范化界面缩放比例：非有限数或非正值回退 1.0，其余夹紧到 `[0.8, 1.5]` 并保留两位小数。
+pub fn normalize_ui_scale(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return DEFAULT_UI_SCALE;
+    }
+    (scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 100.0).round() / 100.0
 }
 
 pub const MAX_SEARCH_HISTORY: usize = 10;
@@ -98,6 +114,10 @@ fn default_line_editor() -> String {
     "auto".to_string()
 }
 
+fn default_ui_scale() -> f64 {
+    DEFAULT_UI_SCALE
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -113,6 +133,7 @@ impl Default for AppConfig {
             search_history: Vec::new(),
             line_editor: default_line_editor(),
             custom_line_editor_path: None,
+            ui_scale: default_ui_scale(),
         }
     }
 }
@@ -150,7 +171,9 @@ pub fn load() -> AppConfig {
     let Ok(bytes) = std::fs::read(&path) else {
         return AppConfig::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let mut cfg: AppConfig = serde_json::from_slice(&bytes).unwrap_or_default();
+    cfg.ui_scale = normalize_ui_scale(cfg.ui_scale);
+    cfg
 }
 
 pub fn save(cfg: &AppConfig) -> Result<()> {
@@ -288,6 +311,18 @@ impl ConfigState {
         }
         save(&guard)
     }
+
+    /// 持久化界面缩放比例（Issue #120），规范化到 0.8–1.5，相同值不重复落盘。
+    pub fn set_ui_scale(&self, scale: f64) -> Result<f64> {
+        let normalized = normalize_ui_scale(scale);
+        let mut guard = self.0.lock().expect("config mutex poisoned");
+        if (guard.ui_scale - normalized).abs() < 1e-6 {
+            return Ok(normalized);
+        }
+        guard.ui_scale = normalized;
+        save(&guard)?;
+        Ok(normalized)
+    }
 }
 
 #[cfg(test)]
@@ -416,5 +451,28 @@ mod tests {
             parsed.custom_line_editor_path,
             Some(PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"))
         );
+    }
+
+    #[test]
+    fn ui_scale_defaults_on_legacy_json_round_trips_and_normalizes() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"hotkey":"Alt+Backquote"}"#).unwrap();
+        assert!((legacy.ui_scale - DEFAULT_UI_SCALE).abs() < 1e-9);
+
+        let scaled = AppConfig {
+            ui_scale: 1.2,
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&scaled).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!((parsed.ui_scale - 1.2).abs() < 1e-9);
+
+        assert!((normalize_ui_scale(f64::NAN) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_scale(f64::INFINITY) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_scale(-0.5) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_scale(0.0) - 1.0).abs() < 1e-9);
+        assert!((normalize_ui_scale(0.5) - 0.8).abs() < 1e-9);
+        assert!((normalize_ui_scale(2.0) - 1.5).abs() < 1e-9);
+        assert!((normalize_ui_scale(1.2000000000000002) - 1.2).abs() < 1e-9);
+        assert!((normalize_ui_scale(1.25) - 1.25).abs() < 1e-9);
     }
 }

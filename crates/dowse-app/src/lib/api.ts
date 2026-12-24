@@ -203,6 +203,11 @@ export function setTheme(theme: ThemeOption): Promise<void> {
 	return invoke('set_theme', { theme });
 }
 
+/// 界面缩放比例（Issue #120）：通过 WebView 原生 `set_zoom` 即时生效并落盘到 config.json。
+export function setUiScale(scale: number): Promise<number> {
+	return invoke('set_ui_scale', { scale });
+}
+
 /// 查询当前索引存储目录、可用性、落盘占用与磁盘剩余空间。
 export function getStorageInfo(): Promise<StorageInfo> {
 	return invoke('get_storage_info');

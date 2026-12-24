@@ -161,6 +161,33 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 	let nextCallbackId = 1;
 	let nextListenerId = 1;
 	let mockMaximized = false;
+	let mockUiScale = 1.0;
+	let mockSearchHistory = [];
+	try {
+		const savedHistory = JSON.parse(localStorage.getItem('dowse:search-history') ?? '[]');
+		if (Array.isArray(savedHistory)) mockSearchHistory = savedHistory;
+	} catch {
+		mockSearchHistory = [];
+	}
+	let mockRules = {
+		exclude_dirs: ['node_modules', 'target', 'dist'],
+		exclude_exts: [],
+		extra_text_exts: ['rst', 'adoc'],
+		max_file_mb: 20,
+		max_text_file_mb: null,
+		skip_cloud_placeholders: true,
+		respect_gitignore: true
+	};
+	const mockStorageInfo = {
+		storage_dir: 'D:\\dev\\dowse-index',
+		default_storage_dir: 'C:\\Users\\dev\\AppData\\Local\\dowse\\data',
+		is_custom: true,
+		is_available: true,
+		total_bytes: 403_280_000,
+		index_bytes: 386_500_000,
+		ocr_queue_bytes: 16_780_000,
+		available_disk_bytes: 442_918_502_400
+	};
 	let mockEditorSelected = 'auto';
 	let mockCustomEditorPath = null;
 	const mockDetectedEditors = [
@@ -486,6 +513,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 						autostart_enabled: true,
 						lang,
 						theme,
+						ui_scale: mockUiScale,
 						pinned: false,
 						window_position: null
 					};
@@ -527,16 +555,31 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					return null;
 				case 'set_theme':
 					return null;
+				case 'set_ui_scale': {
+					const raw = Number(args.scale);
+					mockUiScale =
+						Number.isFinite(raw) && raw > 0
+							? Math.round(Math.min(1.5, Math.max(0.8, raw)) * 100) / 100
+							: 1.0;
+					return mockUiScale;
+				}
+				case 'get_search_history':
+					return [...mockSearchHistory];
+				case 'set_search_history':
+					mockSearchHistory = Array.isArray(args.entries) ? [...args.entries] : [];
+					return [...mockSearchHistory];
 				case 'get_storage_info':
+					return { ...mockStorageInfo };
+				case 'migrate_storage':
+					mockStorageInfo.is_custom = args.targetDir !== null && args.targetDir !== undefined;
+					mockStorageInfo.storage_dir = mockStorageInfo.is_custom
+						? String(args.targetDir)
+						: mockStorageInfo.default_storage_dir;
 					return {
-						storage_dir: 'D:\\dev\\dowse-index',
-						default_storage_dir: 'C:\\Users\\dev\\AppData\\Local\\dowse\\data',
-						is_custom: true,
-						is_available: true,
-						total_bytes: 403_280_000,
-						index_bytes: 386_500_000,
-						ocr_queue_bytes: 16_780_000,
-						available_disk_bytes: 442_918_502_400
+						info: { ...mockStorageInfo },
+						copied_bytes: 403_280_000,
+						had_existing_index: true,
+						cleanup_warning: null
 					};
 				case 'open_storage_dir':
 				case 'save_window_size':
@@ -547,12 +590,21 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 					mockMaximized = !mockMaximized;
 					return mockMaximized;
 				case 'get_rules':
-					return {
-						exclude_dirs: ['node_modules', 'target', 'dist'],
-						extra_text_exts: ['rst', 'adoc'],
-						max_file_mb: 20,
-						skip_cloud_placeholders: true
+					return { ...mockRules };
+				case 'set_rules':
+					mockRules = {
+						exclude_dirs: Array.isArray(args.excludeDirs) ? [...args.excludeDirs] : [],
+						exclude_exts: Array.isArray(args.excludeExts) ? [...args.excludeExts] : [],
+						extra_text_exts: Array.isArray(args.extraTextExts) ? [...args.extraTextExts] : [],
+						max_file_mb: Number(args.maxFileMb ?? 20),
+						max_text_file_mb:
+							args.maxTextFileMb === null || args.maxTextFileMb === undefined
+								? null
+								: Number(args.maxTextFileMb),
+						skip_cloud_placeholders: Boolean(args.skipCloudPlaceholders ?? true),
+						respect_gitignore: Boolean(args.respectGitignore ?? true)
 					};
+					return { ...mockRules };
 				case 'file_icon':
 					return null;
 				case 'detect_line_editor':

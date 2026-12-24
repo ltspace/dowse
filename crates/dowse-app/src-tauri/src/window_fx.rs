@@ -160,6 +160,22 @@ pub fn apply_window_theme(window: &WebviewWindow, theme: &str) {
     }
 }
 
+/// 应用界面缩放比例（Issue #120）：走 WebView 原生 `set_zoom`，不修改系统 DPI 缩放。
+pub fn apply_ui_scale(window: &WebviewWindow, scale: f64) {
+    let normalized = crate::config::normalize_ui_scale(scale);
+    if let Err(err) = window.set_zoom(normalized) {
+        crate::logging::log_warn("window", &format!("设置界面缩放 {normalized} 失败: {err}"));
+    }
+}
+
+/// 在页面加载完成钩子中重新应用界面缩放，防止 WebView2 导航或刷新后重置为 100%。
+pub fn apply_webview_ui_scale<R: tauri::Runtime>(webview: &tauri::Webview<R>, scale: f64) {
+    let normalized = crate::config::normalize_ui_scale(scale);
+    if let Err(err) = webview.set_zoom(normalized) {
+        crate::logging::log_warn("window", &format!("设置界面缩放 {normalized} 失败: {err}"));
+    }
+}
+
 /// 在工作区范围内计算居中偏上的窗口坐标：
 /// - 默认窗口放在屏幕工作区约 22% 高度处；
 /// - 用户把窗口拉高后（Issue #64），底部绝不超出工作区下沿（优先保证整窗完整可见）。

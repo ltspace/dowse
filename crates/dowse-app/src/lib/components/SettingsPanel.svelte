@@ -38,6 +38,14 @@
 	import { formatHotkey } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
+	import {
+		DEFAULT_UI_SCALE,
+		MAX_UI_SCALE,
+		MIN_UI_SCALE,
+		formatUiScalePercent,
+		normalizeUiScale,
+		stepUiScale
+	} from '../uiScale.js';
 
 	const RELEASES_URL = 'https://github.com/ltspace/dowse/releases/latest';
 
@@ -45,8 +53,10 @@
 
 	let {
 		roots,
+		uiScale = DEFAULT_UI_SCALE,
 		initialTab = 'general',
 		onclose,
+		onuiscalechange,
 		onrebuild,
 		onrootschanged,
 		onstoragechanged,
@@ -54,8 +64,10 @@
 	}: {
 		/** 父组件当前已知的已注册索引根列表（初始兜底展示用，挂载后会拉取带文档计数的权威列表）。 */
 		roots: string[];
+		uiScale?: number;
 		initialTab?: SettingsTab;
 		onclose: () => void;
+		onuiscalechange?: (scale: number) => void;
 		/** 保存规则后触发全部已注册目录重建——父组件负责关闭面板并展示全屏实时进度引导层。 */
 		onrebuild: () => void;
 		/** 面板内增删或单根重建完成后通知父组件刷新索引状态与当前搜索结果。 */
@@ -83,6 +95,16 @@
 	let langChanged = $state(false); // 改过语言 → 显示"重启后生效"
 	let hasCustomWindowPosition = $state(false);
 	let windowPosMsg = $state('');
+
+	let normalizedUiScale = $derived(normalizeUiScale(uiScale));
+	let uiScaleLabel = $derived(formatUiScalePercent(normalizedUiScale));
+	let canZoomOut = $derived(normalizedUiScale > MIN_UI_SCALE + 1e-6);
+	let canZoomIn = $derived(normalizedUiScale < MAX_UI_SCALE - 1e-6);
+	let isCustomUiScale = $derived(Math.abs(normalizedUiScale - DEFAULT_UI_SCALE) > 1e-6);
+
+	function changeUiScale(next: number) {
+		onuiscalechange?.(normalizeUiScale(next));
+	}
 
 	// ── 直达行号编辑器状态 ──────────────────────────────────────────────────
 	let editorSettings = $state<LineEditorSettings | null>(null);
@@ -299,8 +321,8 @@
 	let excludeDirsText = $state('');
 	let excludeExtsText = $state('');
 	let extraExtsText = $state('');
-	let maxFileMbText = $state('20');
-	let maxTextFileMbText = $state('');
+	let maxFileMbText = $state<string | number>('20');
+	let maxTextFileMbText = $state<string | number | null>('');
 	let skipCloudPlaceholders = $state(true);
 	let respectGitignore = $state(true);
 
@@ -333,8 +355,11 @@
 		saveError = '';
 		try {
 			const raw = Number(maxFileMbText);
-			const mb = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
-			const trimmedTextMb = maxTextFileMbText.trim();
+			const mb = Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
+			const trimmedTextMb =
+				maxTextFileMbText === null || maxTextFileMbText === undefined
+					? ''
+					: String(maxTextFileMbText).trim();
 			let textMb: number | null = null;
 			if (trimmedTextMb !== '') {
 				const parsedTextMb = Number(trimmedTextMb);
@@ -913,6 +938,43 @@
 				</div>
 			</div>
 
+			<!-- 界面缩放（Issue #120：即时生效并持久化到 config.json） -->
+			<div class="field">
+				<div class="field-inline">
+					<span class="field-label">{t.setUiScaleLabel}</span>
+					<div class="scale-actions">
+						<div class="scale-stepper" role="group" aria-label={t.setUiScaleLabel}>
+							<button
+								type="button"
+								class="scale-btn"
+								aria-label={t.setUiScaleDecrease}
+								disabled={!canZoomOut}
+								onclick={() => changeUiScale(stepUiScale(normalizedUiScale, -1))}
+							>−</button>
+							<output class="scale-value">{uiScaleLabel}</output>
+							<button
+								type="button"
+								class="scale-btn"
+								aria-label={t.setUiScaleIncrease}
+								disabled={!canZoomIn}
+								onclick={() => changeUiScale(stepUiScale(normalizedUiScale, 1))}
+							>+</button>
+						</div>
+						{#if isCustomUiScale}
+							<button
+								type="button"
+								class="mini-btn"
+								title={t.setUiScaleResetHint}
+								onclick={() => changeUiScale(DEFAULT_UI_SCALE)}
+							>
+								{t.setUiScaleReset}
+							</button>
+						{/if}
+					</div>
+				</div>
+				<p class="field-hint">{t.setUiScaleHint}</p>
+			</div>
+
 			<!-- 开机自启 -->
 			<div class="field">
 				<div class="field-inline">
@@ -1233,7 +1295,7 @@
 					type="number"
 					min="1"
 					step="1"
-					placeholder={maxFileMbText}
+					placeholder={String(maxFileMbText ?? '')}
 					bind:value={maxTextFileMbText}
 					disabled={loading}
 				/>
@@ -1444,8 +1506,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
-		width: min(452px, calc(100% - 48px));
-		max-height: calc(100% - 36px);
+		width: min(452px, calc(100% - 28px));
+		max-height: calc(100% - 24px);
 		overflow-y: auto;
 		padding: 18px 22px 20px;
 		text-align: left;
@@ -1547,7 +1609,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		flex-wrap: wrap;
 		gap: 12px;
+		row-gap: 6px;
 	}
 
 	.field-label {
@@ -1620,6 +1684,59 @@
 
 	.seg-btn:disabled {
 		opacity: 0.45;
+	}
+
+	.scale-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.scale-stepper {
+		display: inline-flex;
+		align-items: center;
+		padding: 2px;
+		background: var(--seg-track-bg);
+		border: 1px solid var(--panel-border);
+		border-radius: 7px;
+	}
+
+	.scale-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 24px;
+		padding: 0;
+		border: none;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--fg-secondary);
+		font: inherit;
+		font-size: 13px;
+		line-height: 1;
+		cursor: default;
+		transition:
+			background-color 120ms ease-out,
+			color 120ms ease-out;
+	}
+
+	.scale-btn:hover:not(:disabled) {
+		background: var(--row-hover);
+		color: var(--fg-primary);
+	}
+
+	.scale-btn:disabled {
+		opacity: 0.38;
+	}
+
+	.scale-value {
+		min-width: 44px;
+		text-align: center;
+		font-size: 11.5px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		color: var(--fg-primary);
 	}
 
 	/* 改键：当前键 chip + 改键/确认/取消 迷你按钮；捕获态是一颗占满的按钮。 */
