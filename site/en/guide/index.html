@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dowse User Guide for Windows</title>
-  <meta name="description" content="Practical guide to Dowse v1.5.0 for Windows: quick-pick folders, search scanned PDFs, Office, code &amp; screenshots, jump to editor lines, and connect AI agents via MCP.">
+  <meta name="description" content="Practical guide to Dowse v1.5.1 for Windows: quick-pick folders, search scanned PDFs, Office, code &amp; screenshots, jump to editor lines, and connect AI agents via MCP.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/en/guide/">
@@ -23,14 +23,14 @@
       <a href="#shortcuts">Shortcuts</a>
       <a href="#troubleshooting">Troubleshooting</a>
       <a href="../../guide/" hreflang="zh-CN">中文</a>
-      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.5.0</a>
+      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.5.1</a>
     </div>
   </div></nav>
 
   <header class="doc-header"><div class="doc-wrap">
     <h1>Search your local files with Dowse</h1>
     <p class="lead">Pick your working folders, let the initial pass finish, and press <code>Alt+`</code> anytime to search filenames (including Chinese pinyin), scanned PDFs, Office docs, 75+ code formats, and screenshots—or connect AI coding agents over read-only MCP.</p>
-    <p class="meta">Dowse desktop user guide · For v1.5.0 · Interface languages: English / 中文</p>
+    <p class="meta">Dowse desktop user guide · For v1.5.1 · Interface languages: English / 中文</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -50,7 +50,7 @@
 
     <h2 id="start">Install and build the first index</h2>
     <ol>
-      <li><strong>Install Dowse.</strong> Download <code>dowse_*_x64-setup.exe</code> (<code>~15 MB</code> for <code>v1.5.0</code>, with <code>checksums.txt</code> for SHA-256 verification) from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The installer bundles the <code>dowse</code> CLI sidecar and adds it to your user <code>PATH</code> automatically, so <code>dowse</code> and <code>dowse mcp</code> work from any terminal right away. The installer is currently unsigned: if SmartScreen prompts, verify the hash on the release page, then choose “More info” and “Run anyway.”</li>
+      <li><strong>Install Dowse.</strong> Download <code>dowse_*_x64-setup.exe</code> (<code>~15 MB</code> for <code>v1.5.1</code>, with <code>checksums.txt</code> for SHA-256 verification) from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The installer bundles the <code>dowse</code> CLI sidecar and adds it to your user <code>PATH</code> automatically, so <code>dowse</code> and <code>dowse mcp</code> work from any terminal right away. The installer is currently unsigned: if SmartScreen prompts, verify the hash on the release page, then choose “More info” and “Run anyway.”</li>
       <li><strong>Open the search window.</strong> Dowse lives in the system tray after launch. Press <code>Alt+`</code> (the backtick key next to 1) to summon it, or left-click the tray icon.</li>
       <li><strong>Quick-pick your first folder.</strong> On cold start, click one of the <strong>Desktop / Documents / Downloads</strong> quick-pick pills, or click “Choose folder…” for a custom path (selecting an entire drive root prompts for confirmation so you don’t accidentally scan system temp folders). Dowse only indexes folders you explicitly add.</li>
       <li><strong>Let the text pass finish.</strong> The window reports live staged progress (<code>Scanning → Indexing → Committing → Merging</code>), processed file counts, and the current path. Text is searchable as soon as that pass completes; standalone images and textless scanned PDFs continue through background offline OCR, with a live bottom strip showing remaining items.</li>

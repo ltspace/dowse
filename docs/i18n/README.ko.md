@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.5.0 다운로드 (~15 MB)</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>v1.5.1 다운로드 (~15 MB)</strong></a> ·
   <a href="https://lter.space/dowse/en/">웹사이트</a> ·
   <a href="https://lter.space/dowse/en/guide/">사용자 가이드</a> ·
   <a href="#30초-빠른-시작">MCP 설정</a>
@@ -225,7 +225,7 @@ dowse mcp                                           # 읽기 전용 stdio MCP �
 
 | 지표 | 측정 결과 | 비고 |
 |---|---|---|
-| **Windows 설치 프로그램 (`v1.5.0`)** | **약 15 MB** (번들 모델 `0 B`) | NSIS 설치 파일 (앱 + CLI/MCP 포함) |
+| **Windows 설치 프로그램 (`v1.5.1`)** | **약 15 MB** (번들 모델 `0 B`) | NSIS 설치 파일 (앱 + CLI/MCP 포함) |
 | **대화형 · MCP 지연 시간** | **어휘 `<15 ms`** · **RRF `<10 ms`** | 로컬 Tantivy 스냅샷 (`k=60`) |
 | **CLI 텍스트 구축 (10,000건 / 437.7 MB)** | **10.0–10.6 s** | `v0.7.0` 기준선 (i7-13700K / 64 GB RAM) |
 | **CLI 텍스트 + OCR (15,100건, 5,100장)** | **~46.6 s** (피크 **~327 MB**) | 스키마 `v6`·세대별 재구축 이전 단일 패스 기준 |

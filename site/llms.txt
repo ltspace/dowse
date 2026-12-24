@@ -1,20 +1,20 @@
 # Dowse
 
-> Open-source (`MIT / Apache-2.0`) local full-text, Office, scanned PDF, and screenshot OCR search for Windows (`v1.5.0`). Dowse ships as an ~`15 MB` Windows installer that bundles the desktop hotkey overlay (`Framed Sheet` & `Smoked Mica` themes) and adds the `dowse` CLI (including `dowse mcp`) to user `PATH`. It indexes file names (including Chinese full pinyin, initials, and common heteronyms), text & scanned image-only PDFs, Office Open XML documents, Jupyter `.ipynb` notebooks, 78+ source/config formats, and offline image OCR text in a persistent Tantivy BM25 index with `jieba` Chinese segmentation, `chardetng` GBK detection, a non-overridable Secret Firewall, and 6 read-only MCP tools + 3 built-in MCP prompts. All files, indexes, and OCR stay 100% offline on the user's machine with zero telemetry.
+> Open-source (`MIT / Apache-2.0`) local full-text, Office, scanned PDF, and screenshot OCR search for Windows (`v1.5.1`). Dowse ships as an ~`15 MB` Windows installer that bundles the desktop hotkey overlay (`Framed Sheet` & `Smoked Mica` themes) and adds the `dowse` CLI (including `dowse mcp`) to user `PATH`. It indexes file names (including Chinese full pinyin, initials, and common heteronyms), text & scanned image-only PDFs, Office Open XML documents, Jupyter `.ipynb` notebooks, 78+ source/config formats, and offline image OCR text in a persistent Tantivy BM25 index with `jieba` Chinese segmentation, `chardetng` GBK detection, a non-overridable Secret Firewall, and 6 read-only MCP tools + 3 built-in MCP prompts. All files, indexes, and OCR stay 100% offline on the user's machine with zero telemetry.
 
 ## Primary pages
 
-- [Chinese product page](https://lter.space/dowse/): Current `v1.5.0` desktop features, dual themes, scanned PDF OCR, pinyin & line-jump workflow, MCP setup, and FAQ.
+- [Chinese product page](https://lter.space/dowse/): Current `v1.5.1` desktop features, dual themes, scanned PDF OCR, pinyin & line-jump workflow, MCP setup, and FAQ.
 - [English product page](https://lter.space/dowse/en/): English overview of the Windows desktop app, local indexing, scanned PDF & screenshot OCR, and RRF/timeline MCP.
 - [Chinese user guide](https://lter.space/dowse/guide/): Cold-start quick-pick, multi-root management, query syntax, `Alt+↑/↓` match stepping, `Ctrl+Shift+Enter` editor line-jump, storage migration, and MCP configuration.
 - [English user guide](https://lter.space/dowse/en/guide/): Practical desktop-app instructions, MCP setup, and troubleshooting in English.
-- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): 2026 comparison of Windows Search, Everything 1.4/1.5α, AnyTXT Searcher, DocFetcher/sist2, and Dowse `v1.5.0`.
+- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): 2026 comparison of Windows Search, Everything 1.4/1.5α, AnyTXT Searcher, DocFetcher/sist2, and Dowse `v1.5.1`.
 - [Source repository](https://github.com/ltspace/dowse): Rust / Tauri 2 / Svelte 5 source, issues, releases, and design documents.
 - [Latest Windows release](https://github.com/ltspace/dowse/releases/latest): ~`15 MB` NSIS installer (with bundled `dowse` CLI sidecar) and SHA-256 `checksums.txt`.
 - [Rust API documentation](https://docs.rs/dowse): Library and CLI documentation.
 - [Privacy statement](https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md): Local storage, Secret Firewall, zero telemetry, and MCP boundaries.
 
-## Verified capabilities (`v1.5.0`)
+## Verified capabilities (`v1.5.1`)
 
 - **Installer & CLI sidecar**: ~`15 MB` Windows installer (`0 B` bundled OCR/vector models) bundles the `dowse` CLI and adds it to user `PATH`, enabling `dowse` and `dowse mcp` immediately after installation.
 - **Persistent full-text index & Chinese pinyin**: On-disk Tantivy BM25 index over file names and extracted content, `jieba` Chinese segmentation, filename-only full-pinyin + initial-letter + heteronym recall (`name_autocomplete_prefix`, schema `v6` compatible, zero body-index bloat), and `chardetng` encoding detection (UTF-8 BOM and legacy GBK).

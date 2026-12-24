@@ -6,6 +6,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-24
+
+### Added
+
+- **UI font size / zoom control (#120)**: Added independent WebView2 zoom (`80%`–`150%`, `10%` step) via `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (including numpad equivalents) and a stepper + Reset control under **Settings → General**, persisted to `config.json` as `ui_scale` and restored on startup/page load without changing Windows display scaling. Hardened narrow zoomed viewports (`427×280` CSS px), and isolated zoom shortcuts from `ImageViewer` dialogs, shortcut cheat sheet, and hotkey capture mode. Thanks to `@peakzhaojngit` for the suggestion!
+- **Global index overwrite guard**: `dowse index` now blocks unisolated writes from system temp directories and refuses single-root overwrites when the global index has `>= 2` registered roots unless `DOWSE_INDEX_DIR` or `--force` is explicitly provided.
+- **Microsoft Store MSIX packaging & privacy pages (#110)**: Added MSIX build scripts, AppX manifest template, container adapters, and bilingual privacy policy pages on the site.
+- **Three-layer pre-release verification suite**: Added the full-button UI E2E matrix (`npm run test:controls` / `test:e2e`), reusable isolated real-binary CLI/Guard/OCR/Watch/MCP smoke scripts wired into `ci.yml` and `release.yml` (with `verify-frontend` gating, Rust test/clippy/fmt gates, and installer size budget checks), and local `scripts/pre-release-check.ps1`.
+
+### Fixed
+
+- **Watch resilience, code-symbol queries & cached MCP `Searcher` (#119)**: Tolerated missing/offline registered roots during file watching, added resilient lowercase literal fallback for code-symbol and punctuation queries (e.g. `billing:ledger`, `{billing}:ledger`, IPv6 addresses, unbalanced tokens), isolated failing `multi_search` subqueries, accepted both CSV strings and JSON arrays for MCP `ext` / `exclude_ext`, and cached the MCP `Searcher` with live incremental/generation reload.
+- **Zoom toast ghosting & Settings overlap**: Replaced the semi-transparent `.toast` backdrop and light-theme inner highlight shadow with dedicated opaque `--toast-bg` / `--toast-shadow` tokens, cleared lingering toasts when opening Settings, and silenced toast creation when zooming inside Settings.
+- **Index & Rules numeric input save crash**: Fixed a `TypeError` on `maxTextFileMbText.trim()` when saving or clearing the "Max plain-text size (MB)" field in `SettingsPanel.svelte` under Svelte 5 numeric input binding.
+
+### Changed
+
+- **Dependency updates**: Upgraded `notify` to `9.0.0` (#118), `windows` to `0.101.0`, `tokio`, and frontend development dependencies; ignored Tauri `2.13+` in Cargo Dependabot until paired upgrades land.
+
 ## [1.5.0] - 2026-12-17
 
 ### Added
@@ -588,7 +607,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/ltspace/dowse/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ltspace/dowse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/ltspace/dowse/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/ltspace/dowse/compare/v1.2.1...v1.3.0
