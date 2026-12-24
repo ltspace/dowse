@@ -14,7 +14,7 @@
 //! 字节就是切串 panic，不只是搜错。所以汉字段喂给 jieba 后要把它给出的
 //! 段内 offset 加回该段在原串里的字节基址。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_script::{Script, UnicodeScript};
@@ -49,103 +49,149 @@ impl MixedTokenizer {
             jieba: tantivy_jieba::JiebaTokenizer::new(),
         }
     }
-
-    /// 汉字段：喂给 jieba，把段内 offset 加上基址后原样收下（保持 jieba 的
-    /// 中文切词质量不变），position 用外部的顺序计数器覆盖。
-    fn emit_cjk(&mut self, run: &str, base: usize, out: &mut Vec<Token>, position: &mut usize) {
-        let mut stream = self.jieba.token_stream(run);
-        while stream.advance() {
-            let tok = stream.token();
-            out.push(Token {
-                offset_from: base + tok.offset_from,
-                offset_to: base + tok.offset_to,
-                position: *position,
-                text: tok.text.to_lowercase(),
-                position_length: 1,
-            });
-            *position += 1;
-        }
-    }
-
-    /// 非汉字段：每一段极大连续的 `char::is_alphanumeric()` 字符成一个词
-    /// （对齐 tantivy `SimpleTokenizer` 的口径），连字符/点/空白/ASCII 标点
-    /// 都是分隔符、不产 token。offset 是 `base + 段内字节下标`。
-    fn emit_non_cjk(run: &str, base: usize, out: &mut Vec<Token>, position: &mut usize) {
-        let mut span_start: Option<usize> = None;
-        for (i, ch) in run.char_indices() {
-            if ch.is_alphanumeric() {
-                if span_start.is_none() {
-                    span_start = Some(i);
-                }
-            } else if let Some(start) = span_start.take() {
-                out.push(Token {
-                    offset_from: base + start,
-                    offset_to: base + i,
-                    position: *position,
-                    text: run[start..i].to_lowercase(),
-                    position_length: 1,
-                });
-                *position += 1;
-            }
-        }
-        if let Some(start) = span_start {
-            out.push(Token {
-                offset_from: base + start,
-                offset_to: base + run.len(),
-                position: *position,
-                text: run[start..].to_lowercase(),
-                position_length: 1,
-            });
-            *position += 1;
-        }
-    }
 }
 
 impl Tokenizer for MixedTokenizer {
-    type TokenStream<'a> = VecTokenStream;
+    type TokenStream<'a> = MixedTokenStream<'a>;
 
-    fn token_stream(&mut self, text: &str) -> VecTokenStream {
-        let mut tokens: Vec<Token> = Vec::new();
-        let mut position: usize = 0;
-
-        // 单趟扫描：把原串切成一段段极大的"同类"run（同为汉字或同为非汉字），
-        // 记住每段在原串里的字节基址，逐段产 token。position 是贯穿全程的
-        // 顺序计数器，每产一个 token +1，跟 run 类型/跨了几个字无关——tantivy
-        // 的短语查询要求相邻词位置差 1，不能用 jieba 的段内字符偏移。
-        let mut run_start = 0usize;
-        let mut run_is_cjk: Option<bool> = None;
-        for (idx, ch) in text.char_indices() {
-            let cjk = is_jieba_han(ch);
-            match run_is_cjk {
-                None => run_is_cjk = Some(cjk),
-                Some(prev) if prev != cjk => {
-                    let run = &text[run_start..idx];
-                    if prev {
-                        self.emit_cjk(run, run_start, &mut tokens, &mut position);
-                    } else {
-                        Self::emit_non_cjk(run, run_start, &mut tokens, &mut position);
-                    }
-                    run_start = idx;
-                    run_is_cjk = Some(cjk);
-                }
-                _ => {}
-            }
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> MixedTokenStream<'a> {
+        MixedTokenStream {
+            jieba: &mut self.jieba,
+            text,
+            cursor: 0,
+            position: 0,
+            non_cjk_range: None,
+            cjk_queue: VecDeque::new(),
+            token: Token::default(),
         }
-        if let Some(prev) = run_is_cjk {
-            let run = &text[run_start..];
-            if prev {
-                self.emit_cjk(run, run_start, &mut tokens, &mut position);
-            } else {
-                Self::emit_non_cjk(run, run_start, &mut tokens, &mut position);
-            }
-        }
-
-        VecTokenStream { tokens, index: 0 }
     }
 }
 
-/// 把整段分词结果先算成一个拥有所有权的 `Vec<Token>`，再按下标顺序吐出来。
-/// 这样就不用把 jieba 借用原串的零拷贝 token 穿过自己的生命周期，简单稳妥。
+/// 惰性混合分词流：非汉字段逐词原地复用单个 `Token`（O(1) 内存），汉字段按
+/// 连续汉字 run（通常被标点/空白切开）交给 jieba 分词，避免把整份 20 MB 文件
+/// 一次性物化成上千万个 `Token` 的 `Vec`。
+pub(crate) struct MixedTokenStream<'a> {
+    jieba: &'a mut tantivy_jieba::JiebaTokenizer,
+    text: &'a str,
+    cursor: usize,
+    position: usize,
+    non_cjk_range: Option<(usize, usize)>,
+    cjk_queue: VecDeque<Token>,
+    token: Token,
+}
+
+impl<'a> MixedTokenStream<'a> {
+    fn next_non_cjk_token(&mut self) -> bool {
+        let Some((mut cur, end)) = self.non_cjk_range else {
+            return false;
+        };
+        let slice = &self.text[cur..end];
+        let mut span_start: Option<usize> = None;
+        for (rel, ch) in slice.char_indices() {
+            if ch.is_alphanumeric() {
+                span_start.get_or_insert(rel);
+            } else if let Some(start) = span_start.take() {
+                let offset_from = cur + start;
+                let offset_to = cur + rel;
+                cur = offset_to + ch.len_utf8();
+                self.non_cjk_range = if cur < end { Some((cur, end)) } else { None };
+                self.token.offset_from = offset_from;
+                self.token.offset_to = offset_to;
+                self.token.position = self.position;
+                self.token.position_length = 1;
+                self.token.text.clear();
+                for lower in self.text[offset_from..offset_to].chars().flat_map(char::to_lowercase) {
+                    self.token.text.push(lower);
+                }
+                self.position += 1;
+                return true;
+            }
+        }
+        if let Some(start) = span_start {
+            let offset_from = cur + start;
+            self.non_cjk_range = None;
+            self.token.offset_from = offset_from;
+            self.token.offset_to = end;
+            self.token.position = self.position;
+            self.token.position_length = 1;
+            self.token.text.clear();
+            for lower in self.text[offset_from..end].chars().flat_map(char::to_lowercase) {
+                self.token.text.push(lower);
+            }
+            self.position += 1;
+            return true;
+        }
+        self.non_cjk_range = None;
+        false
+    }
+
+    fn load_next_run(&mut self) -> bool {
+        if self.cursor >= self.text.len() {
+            return false;
+        }
+        let run_start = self.cursor;
+        let rest = &self.text[run_start..];
+        let mut chars = rest.char_indices();
+        let Some((_, first_ch)) = chars.next() else {
+            return false;
+        };
+        let is_han_run = is_jieba_han(first_ch);
+        let mut run_end = self.text.len();
+        for (rel, ch) in chars {
+            if is_jieba_han(ch) != is_han_run {
+                run_end = run_start + rel;
+                break;
+            }
+        }
+        self.cursor = run_end;
+        if is_han_run {
+            let run = &self.text[run_start..run_end];
+            let mut stream = self.jieba.token_stream(run);
+            while stream.advance() {
+                let tok = stream.token();
+                self.cjk_queue.push_back(Token {
+                    offset_from: run_start + tok.offset_from,
+                    offset_to: run_start + tok.offset_to,
+                    position: self.position,
+                    text: tok.text.to_lowercase(),
+                    position_length: 1,
+                });
+                self.position += 1;
+            }
+        } else {
+            self.non_cjk_range = Some((run_start, run_end));
+        }
+        true
+    }
+}
+
+impl TokenStream for MixedTokenStream<'_> {
+    fn advance(&mut self) -> bool {
+        loop {
+            if let Some(tok) = self.cjk_queue.pop_front() {
+                self.token = tok;
+                return true;
+            }
+            if self.next_non_cjk_token() {
+                return true;
+            }
+            if !self.load_next_run() {
+                return false;
+            }
+        }
+    }
+
+    fn token(&self) -> &Token {
+        &self.token
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.token
+    }
+}
+
+/// 把整段分词结果先算成一个拥有所有权的 `Vec<Token>`，再按下标顺序吐出来
+/// （仅用于短文件名拼音前缀 `NameAutocompletePrefixTokenizer`）。
 pub(crate) struct VecTokenStream {
     tokens: Vec<Token>,
     index: usize,
@@ -157,23 +203,45 @@ pub(crate) struct VecTokenStream {
 pub(crate) struct CjkCharTokenizer;
 
 impl Tokenizer for CjkCharTokenizer {
-    type TokenStream<'a> = VecTokenStream;
+    type TokenStream<'a> = CjkCharTokenStream<'a>;
 
-    fn token_stream(&mut self, text: &str) -> VecTokenStream {
-        let mut tokens = Vec::new();
-        for (position, (offset_from, ch)) in text.char_indices().enumerate() {
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> CjkCharTokenStream<'a> {
+        CjkCharTokenStream {
+            chars: text.char_indices().enumerate(),
+            token: Token::default(),
+        }
+    }
+}
+
+/// 惰性 CJK 逐字分词流：原地复用单个 `Token`，零 `Vec` 堆分配。
+pub(crate) struct CjkCharTokenStream<'a> {
+    chars: std::iter::Enumerate<std::str::CharIndices<'a>>,
+    token: Token,
+}
+
+impl TokenStream for CjkCharTokenStream<'_> {
+    fn advance(&mut self) -> bool {
+        for (position, (offset_from, ch)) in self.chars.by_ref() {
             if !is_cjk(ch) {
                 continue;
             }
-            tokens.push(Token {
-                offset_from,
-                offset_to: offset_from + ch.len_utf8(),
-                position,
-                text: ch.to_string(),
-                position_length: 1,
-            });
+            self.token.offset_from = offset_from;
+            self.token.offset_to = offset_from + ch.len_utf8();
+            self.token.position = position;
+            self.token.position_length = 1;
+            self.token.text.clear();
+            self.token.text.push(ch);
+            return true;
         }
-        VecTokenStream { tokens, index: 0 }
+        false
+    }
+
+    fn token(&self) -> &Token {
+        &self.token
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.token
     }
 }
 
@@ -184,55 +252,123 @@ impl Tokenizer for CjkCharTokenizer {
 pub(crate) struct AutocompletePrefixTokenizer;
 
 impl AutocompletePrefixTokenizer {
-    fn emit_prefixes(
-        text: &str,
-        offset_from: usize,
-        offset_to: usize,
-        position: usize,
-        tokens: &mut Vec<Token>,
-    ) {
-        let word = &text[offset_from..offset_to];
-        for (index, (relative, ch)) in word.char_indices().enumerate() {
-            if index >= AUTOCOMPLETE_MAX_PREFIX_CHARS {
-                break;
+    fn collect_non_cjk_prefixes(text: &str, tokens: &mut Vec<Token>) -> usize {
+        let mut tokenizer = AutocompletePrefixTokenizer;
+        let mut stream = tokenizer.token_stream(text);
+        let mut next_pos = 0usize;
+        while stream.advance() {
+            let tok = stream.token();
+            next_pos = tok.position + 1;
+            tokens.push(tok.clone());
+        }
+        next_pos
+    }
+}
+
+/// 惰性非 CJK 前缀分词流：流式逐词、逐字符原地累加前缀到单个复用 `Token` 中，
+/// 将 20 MB 日志/CSV/HTML 的 `Vec<Token>` 内存峰值（1–2+ GiB）压降至 O(1)。
+pub(crate) struct AutocompletePrefixTokenStream<'a> {
+    text: &'a str,
+    scan_offset: usize,
+    word_start: usize,
+    word_end: usize,
+    word_rel_byte: usize,
+    word_char_idx: usize,
+    next_pos: usize,
+    in_word: bool,
+    token: Token,
+}
+
+impl<'a> AutocompletePrefixTokenStream<'a> {
+    fn find_next_word(&mut self) -> bool {
+        if self.scan_offset >= self.text.len() {
+            return false;
+        }
+        let slice = &self.text[self.scan_offset..];
+        let mut start_rel: Option<usize> = None;
+        for (rel, ch) in slice.char_indices() {
+            if ch.is_alphanumeric() && !is_cjk(ch) {
+                start_rel.get_or_insert(rel);
+            } else if let Some(s) = start_rel.take() {
+                self.enter_word(self.scan_offset + s, self.scan_offset + rel);
+                return true;
             }
-            let prefix_to = relative + ch.len_utf8();
-            tokens.push(Token {
-                offset_from,
-                offset_to: offset_from + prefix_to,
-                position,
-                text: word[..prefix_to].to_lowercase(),
-                position_length: 1,
-            });
+        }
+        if let Some(s) = start_rel {
+            self.enter_word(self.scan_offset + s, self.text.len());
+            return true;
+        }
+        self.scan_offset = self.text.len();
+        false
+    }
+
+    fn enter_word(&mut self, start: usize, end: usize) {
+        self.word_start = start;
+        self.word_end = end;
+        self.scan_offset = end;
+        self.word_rel_byte = 0;
+        self.word_char_idx = 0;
+        self.in_word = true;
+        self.token.offset_from = start;
+        self.token.offset_to = start;
+        self.token.position = self.next_pos;
+        self.token.position_length = 1;
+        self.token.text.clear();
+        self.next_pos += 1;
+    }
+}
+
+impl TokenStream for AutocompletePrefixTokenStream<'_> {
+    fn advance(&mut self) -> bool {
+        loop {
+            if !self.in_word && !self.find_next_word() {
+                return false;
+            }
+            if self.word_char_idx >= AUTOCOMPLETE_MAX_PREFIX_CHARS
+                || self.word_start + self.word_rel_byte >= self.word_end
+            {
+                self.in_word = false;
+                continue;
+            }
+            let pos = self.word_start + self.word_rel_byte;
+            let Some(ch) = self.text[pos..self.word_end].chars().next() else {
+                self.in_word = false;
+                continue;
+            };
+            self.word_rel_byte += ch.len_utf8();
+            self.word_char_idx += 1;
+            self.token.offset_to = self.word_start + self.word_rel_byte;
+            for lower in ch.to_lowercase() {
+                self.token.text.push(lower);
+            }
+            return true;
         }
     }
-    fn collect_non_cjk_prefixes(text: &str, tokens: &mut Vec<Token>) -> usize {
-        let mut start: Option<usize> = None;
-        let mut position = 0usize;
 
-        for (offset, ch) in text.char_indices() {
-            if ch.is_alphanumeric() && !is_cjk(ch) {
-                start.get_or_insert(offset);
-            } else if let Some(offset_from) = start.take() {
-                Self::emit_prefixes(text, offset_from, offset, position, tokens);
-                position += 1;
-            }
-        }
-        if let Some(offset_from) = start {
-            Self::emit_prefixes(text, offset_from, text.len(), position, tokens);
-            position += 1;
-        }
-        position
+    fn token(&self) -> &Token {
+        &self.token
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.token
     }
 }
 
 impl Tokenizer for AutocompletePrefixTokenizer {
-    type TokenStream<'a> = VecTokenStream;
+    type TokenStream<'a> = AutocompletePrefixTokenStream<'a>;
 
-    fn token_stream(&mut self, text: &str) -> VecTokenStream {
-        let mut tokens = Vec::new();
-        Self::collect_non_cjk_prefixes(text, &mut tokens);
-        VecTokenStream { tokens, index: 0 }
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> AutocompletePrefixTokenStream<'a> {
+        AutocompletePrefixTokenStream {
+            text,
+            scan_offset: 0,
+            word_start: 0,
+            word_end: 0,
+            word_rel_byte: 0,
+            word_char_idx: 0,
+            next_pos: 0,
+            in_word: false,
+            token: Token::default(),
+        }
     }
 }
 
@@ -498,5 +634,46 @@ mod tests {
         for (i, t) in tokens.iter().enumerate() {
             assert_eq!(t.position, i);
         }
+    }
+
+    #[test]
+    fn streaming_tokenizers_process_megabyte_text_accurately() {
+        let unit = "2026-12-24 request_id=abcdef0123456789 中文日志条目 ";
+        let reps = 40_000;
+        let text = unit.repeat(reps);
+        assert!(text.len() > 2 * 1024 * 1024);
+
+        let mut auto = AutocompletePrefixTokenizer;
+        let mut auto_stream = auto.token_stream(&text);
+        let mut auto_count = 0usize;
+        let mut last_auto_pos = 0usize;
+        while auto_stream.advance() {
+            let tok = auto_stream.token();
+            assert!(!tok.text.is_empty() && tok.text.chars().count() <= AUTOCOMPLETE_MAX_PREFIX_CHARS);
+            last_auto_pos = tok.position;
+            auto_count += 1;
+        }
+        // Each unit has "2026"(4) + "12"(2) + "24"(2) + "request"(7) + "id"(2) + "abcdef0123456789"(16) = 33 prefixes
+        assert_eq!(auto_count, reps * 33);
+        assert_eq!(last_auto_pos, reps * 6 - 1);
+
+        let mut cjk = CjkCharTokenizer;
+        let mut cjk_stream = cjk.token_stream(&text);
+        let mut cjk_count = 0usize;
+        while cjk_stream.advance() {
+            cjk_count += 1;
+        }
+        // "中文日志条目" = 6 CJK chars per unit
+        assert_eq!(cjk_count, reps * 6);
+
+        let mut mixed = MixedTokenizer::new();
+        let mut mixed_stream = mixed.token_stream(&text);
+        let mut mixed_count = 0usize;
+        while mixed_stream.advance() {
+            let tok = mixed_stream.token();
+            assert!(tok.offset_from < tok.offset_to && tok.offset_to <= text.len());
+            mixed_count += 1;
+        }
+        assert!(mixed_count > reps * 6);
     }
 }

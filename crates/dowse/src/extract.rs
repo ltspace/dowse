@@ -300,7 +300,8 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     // 若畸形输入触发深度递归把线程栈撑爆，那是栈溢出，走的是 SIGABRT/进程 abort，
     // `catch_unwind` 接不住，进程仍会整体退出——这一类只能靠上游解析库自身的
     // 递归深度限制来防，不在本函数的兜底范围内。
-    run_caught_extract(|| match ext.as_deref() {
+    let extract_started = std::time::Instant::now();
+    let result = run_caught_extract(|| match ext.as_deref() {
         _ if safe_dotenv_template => read_text_smart(path),
         Some("pdf") => extract_pdf(path),
         Some("docx") => extract_docx(path),
@@ -312,7 +313,20 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
         Some(e) if rules.is_extra_text_ext(e) => read_text_smart(path),
         None => read_text_smart(path),
         _ => None,
-    })
+    });
+    let elapsed = extract_started.elapsed();
+    if elapsed >= std::time::Duration::from_secs(3) {
+        crate::diag::log_warn(
+            "extract",
+            format!(
+                "单文件抽取耗时较长 ({}ms, {} bytes): {}",
+                elapsed.as_millis(),
+                meta.len(),
+                crate::display_path(&path.to_string_lossy())
+            ),
+        );
+    }
+    result
 }
 
 /// 从 PDF 按页抽文本，页与页之间用 `\n\x0C\n` 分隔（剥除页内可能混入的 `\x0C`，保证
@@ -612,6 +626,87 @@ fn read_text_head_smart(path: &Path, max_head_bytes: u64) -> Option<String> {
 
 fn decode_text_smart(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
+        return None;
+    }
+
+    // 优先跳过 UTF-32 BOM：UTF-32LE 前两字节与 UTF-16LE BOM 相同，必须先排除，
+    // 否则 encoding_rs::Encoding::for_bom 会误判为 UTF-16LE 并混入成对 NUL。
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
+    {
+        return None;
+    }
+
+    // 1) BOM 精准探测：chardetng 不识别 UTF-16LE / UTF-16BE，Windows 下常见于
+    // PowerShell Out-File、.reg、SQL/日志等文件。
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        let payload = &bytes[bom_len..];
+        if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+            let aligned = &payload[..payload.len() & !1];
+            if aligned.is_empty() {
+                return None;
+            }
+            let (text, _) = enc.decode_without_bom_handling(aligned);
+            if text.contains('\0') || text.trim().is_empty() {
+                return None;
+            }
+            return Some(text.into_owned());
+        }
+        if enc == encoding_rs::UTF_8 {
+            if payload.contains(&0) && payload.iter().any(|&b| b != 0) {
+                return None;
+            }
+            let (text, _) = encoding_rs::UTF_8.decode_without_bom_handling(payload);
+            return Some(text.into_owned());
+        }
+    }
+
+    // 2) 无 BOM UTF-16LE / UTF-16BE 启发式识别：前 8KB 偶数对齐样本里若一侧字节
+    // 严格无 NUL、另一侧高比例为 NUL 且配对字节多为可打印 ASCII/空白，按 UTF-16 解码。
+    let sample_len = bytes.len().min(8192) & !1;
+    if sample_len >= 4 {
+        let sample = &bytes[..sample_len];
+        if sample.contains(&0) {
+            let pairs = sample_len / 2;
+            let mut even_zeros = 0usize;
+            let mut odd_zeros = 0usize;
+            let mut even_ascii = 0usize;
+            let mut odd_ascii = 0usize;
+            for chunk in sample.chunks_exact(2) {
+                let (b0, b1) = (chunk[0], chunk[1]);
+                if b0 == 0 {
+                    even_zeros += 1;
+                }
+                if b1 == 0 {
+                    odd_zeros += 1;
+                }
+                if matches!(b0, b'\t' | b'\n' | b'\r' | 0x20..=0x7E) {
+                    even_ascii += 1;
+                }
+                if matches!(b1, b'\t' | b'\n' | b'\r' | 0x20..=0x7E) {
+                    odd_ascii += 1;
+                }
+            }
+            if even_zeros == 0 && odd_zeros * 10 >= pairs * 5 && even_ascii * 10 >= odd_zeros * 8 {
+                let aligned = &bytes[..bytes.len() & !1];
+                let (text, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(aligned);
+                if !text.contains('\0') && !text.trim().is_empty() {
+                    return Some(text.into_owned());
+                }
+            }
+            if odd_zeros == 0 && even_zeros * 10 >= pairs * 5 && odd_ascii * 10 >= even_zeros * 8 {
+                let aligned = &bytes[..bytes.len() & !1];
+                let (text, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(aligned);
+                if !text.contains('\0') && !text.trim().is_empty() {
+                    return Some(text.into_owned());
+                }
+            }
+        }
+    }
+
+    // 3) 混合二进制 NUL 守卫：拒绝披着 .log/.cfg/.ini 等后缀的 SQLite/崩溃转储/二进制文件，
+    // 同时保留纯全零稀疏文件在 read_text_smart 中与既有单测语义一致。
+    let probe = &bytes[..bytes.len().min(8192)];
+    if probe.contains(&0) && bytes.iter().any(|&b| b != 0) {
         return None;
     }
 
@@ -961,6 +1056,74 @@ mod tests {
             !text.contains("国标中文"),
             "若走了正常 GBK 解码就会出现真中文，说明没命中回退分支: {text}"
         );
+    }
+
+    #[test]
+    fn utf16_bom_and_bomless_text_decode_cleanly_while_binary_nul_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1) UTF-16LE with BOM (Chinese + ASCII)
+        let le_content = "Windows 注册表导出的中文条目 utf16le-sentinel";
+        let mut le_bytes = vec![0xFF, 0xFE];
+        for unit in le_content.encode_utf16() {
+            le_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let le_path = dir.path().join("export_le.reg");
+        fs::write(&le_path, &le_bytes).unwrap();
+        let le_text = read_text_smart(&le_path).expect("UTF-16LE BOM 应正确解码");
+        assert!(le_text.contains("utf16le-sentinel"));
+        assert!(le_text.contains("Windows 注册表导出的中文条目"));
+        assert!(!le_text.contains('\0'));
+
+        // 2) UTF-16BE with BOM
+        let be_content = "UTF16BE 日志内容 utf16be-sentinel";
+        let mut be_bytes = vec![0xFE, 0xFF];
+        for unit in be_content.encode_utf16() {
+            be_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        let be_path = dir.path().join("export_be.log");
+        fs::write(&be_path, &be_bytes).unwrap();
+        let be_text = read_text_smart(&be_path).expect("UTF-16BE BOM 应正确解码");
+        assert!(be_text.contains("utf16be-sentinel"));
+        assert!(be_text.contains("日志内容"));
+        assert!(!be_text.contains('\0'));
+
+        // 3) BOM-less UTF-16LE ASCII text
+        let bomless_content = "INFO service started cleanly bomless-utf16-ok\r\n";
+        let mut bomless_bytes = Vec::new();
+        for unit in bomless_content.encode_utf16() {
+            bomless_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let bomless_path = dir.path().join("bomless.log");
+        fs::write(&bomless_path, &bomless_bytes).unwrap();
+        let bomless_text = read_text_smart(&bomless_path).expect("无 BOM UTF-16LE 应能启发式解码");
+        assert!(bomless_text.contains("bomless-utf16-ok"));
+        assert!(!bomless_text.contains('\0'));
+
+        // 4) read_text_head_smart on oversized UTF-16LE CSV/log
+        let mut big_le = vec![0xFF, 0xFE];
+        let mut big_str = String::from("id,msg,utf16-head-sentinel\n");
+        for i in 0..4000 {
+            big_str.push_str(&format!("{i},row_payload_value\n"));
+        }
+        for unit in big_str.encode_utf16() {
+            big_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let big_le_path = dir.path().join("big_le.log");
+        fs::write(&big_le_path, &big_le).unwrap();
+        let head = read_text_head_smart(&big_le_path, 4096).expect("UTF-16LE 头部样本应能解码");
+        assert!(head.contains("utf16-head-sentinel"));
+        assert!(!head.contains('\0'));
+
+        // 5) Mixed binary file wearing .log extension should return None
+        let bin_path = dir.path().join("DumpStack.log");
+        fs::write(&bin_path, b"SQLite format 3\0\x10\0\x01\x01\0@  \0\0\x01\x02").unwrap();
+        assert!(read_text_smart(&bin_path).is_none());
+
+        // 6) UTF-32LE BOM must not be misread as UTF-16LE
+        let utf32_path = dir.path().join("utf32.txt");
+        fs::write(&utf32_path, b"\xFF\xFE\x00\x00A\x00\x00\x00").unwrap();
+        assert!(read_text_smart(&utf32_path).is_none());
     }
 
     // --- 畸形 Office 文件 ---

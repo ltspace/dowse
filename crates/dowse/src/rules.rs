@@ -176,11 +176,14 @@ impl IndexRules {
         self.head_only_text_kb.saturating_mul(1024)
     }
 
-    /// 这个目录名是否该整棵跳过：命中排除列表，或者以 `.` 开头（隐藏目录）。
-    /// 后者是内建结构规则，等于抽出前 `walk_index_files` 里 `name.starts_with('.')`
-    /// 那一条，跟可配置的排除列表叠加生效。
+    /// 这个目录名是否该整棵跳过：命中排除列表，或者以 `.` 开头（隐藏目录），
+    /// 或者属于 Windows / NAS 的系统回收站与卷元数据目录。后两者是内建结构规则，
+    /// 等于抽出前 `walk_index_files` 里 `name.starts_with('.')` 那一条的扩展，
+    /// 跟可配置的排除列表叠加生效。Windows 下排除目录匹配大小写不敏感。
     pub(crate) fn is_dir_excluded(&self, name: &str) -> bool {
-        name.starts_with('.') || self.exclude_dirs.iter().any(|d| d == name)
+        name.starts_with('.')
+            || is_builtin_system_or_trash_dir(name)
+            || self.exclude_dirs.iter().any(|d| dir_name_matches(d, name))
     }
 
     /// 这个扩展名是否在排除列表里（调用方保证传进来的是小写、不含点）。
@@ -236,6 +239,42 @@ impl IndexRules {
             }
         }
         false
+    }
+}
+
+/// Windows / NAS 系统回收站与卷元数据目录：即便用户直接选整盘根目录（如 `D:\`、`E:\`）
+/// 建索引，也不应把已删除文件或卷恢复元数据索引出来。不放入 `DEFAULT_EXCLUDE_DIRS`，
+/// 避免破坏默认配置的既有序列化断言。
+fn is_builtin_system_or_trash_dir(name: &str) -> bool {
+    const BUILTIN_SYSTEM_DIRS: &[&str] = &[
+        "$recycle.bin",
+        "$nsec.recycle.bin",
+        "system volume information",
+        "#recycle",
+        "@eadir",
+        "$sysreset",
+        "$winreagent",
+        "$windows.~bt",
+        "$windows.~ws",
+        "found.000",
+    ];
+    BUILTIN_SYSTEM_DIRS
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(name))
+}
+
+fn dir_name_matches(rule_entry: &str, candidate: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if rule_entry.is_ascii() && candidate.is_ascii() {
+            rule_entry.eq_ignore_ascii_case(candidate)
+        } else {
+            rule_entry.to_lowercase() == candidate.to_lowercase()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        rule_entry == candidate
     }
 }
 
@@ -545,6 +584,36 @@ mod tests {
         assert!(!rules.is_dir_excluded("src"));
         // 不在自定义列表里的默认目录名不再被排除——列表是整体替换语义。
         assert!(!rules.is_dir_excluded("node_modules"));
+    }
+
+    #[test]
+    fn is_dir_excluded_blocks_system_trash_and_matches_case_insensitively_on_windows() {
+        let rules = IndexRules {
+            exclude_dirs: vec!["Node_Modules".into(), "Target".into()],
+            ..IndexRules::default()
+        };
+        for sys_dir in [
+            "$RECYCLE.BIN",
+            "$Recycle.Bin",
+            "$NSEC.RECYCLE.BIN",
+            "System Volume Information",
+            "#recycle",
+            "@eaDir",
+            "$SysReset",
+            "$WinREAgent",
+            "$Windows.~BT",
+            "$Windows.~WS",
+            "found.000",
+        ] {
+            assert!(
+                rules.is_dir_excluded(sys_dir),
+                "系统/回收站目录应被内建规则排除: {sys_dir}"
+            );
+        }
+        if cfg!(windows) {
+            assert!(rules.is_dir_excluded("node_modules"));
+            assert!(rules.is_dir_excluded("TARGET"));
+        }
     }
 
     #[test]

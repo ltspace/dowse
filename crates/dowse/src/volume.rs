@@ -148,6 +148,18 @@ pub fn ntfs_fast_path_available(root: &Path) -> bool {
     matches!(probe_root_capability(root), RootCapability::Fast { .. })
 }
 
+/// 判定路径所在卷的驱动器类型，返回稳定小写枚举字符串：
+/// `"fixed"` / `"removable"` / `"network"` / `"cdrom"` / `"ramdisk"` / `"unknown"`。
+pub(crate) fn drive_kind(path: &Path) -> &'static str {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(prefix)) = path.components().next()
+        && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        return "network";
+    }
+    platform::drive_kind(path)
+}
+
 /// 打开一个原始卷句柄（`\\.\C:` 形式），mft.rs/usn.rs 共用。只在 Windows 上
 /// 存在——调用方（indexer.rs/watcher.rs 的 fast-path 分支）本身也是
 /// `#[cfg(windows)]` 限定的，不需要跨平台桩实现。
@@ -164,7 +176,7 @@ mod platform {
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
         GetVolumeInformationW, GetVolumePathNameW, OPEN_EXISTING,
     };
     use windows::core::PCWSTR;
@@ -233,6 +245,39 @@ mod platform {
         }
     }
 
+    pub(super) fn drive_kind(path: &Path) -> &'static str {
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+        const DRIVE_REMOTE: u32 = 4;
+        const DRIVE_CDROM: u32 = 5;
+        const DRIVE_RAMDISK: u32 = 6;
+
+        let root_wide: Option<Vec<u16>> = volume_key(path)
+            .map(|vol| {
+                format!(r"{vol}\")
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect()
+            })
+            .or_else(|| {
+                let mut v = volume_root_path(path)?;
+                v.push(0);
+                Some(v)
+            });
+        let Some(root_wide) = root_wide else {
+            return "unknown";
+        };
+        let kind = unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) };
+        match kind {
+            DRIVE_FIXED => "fixed",
+            DRIVE_REMOVABLE => "removable",
+            DRIVE_REMOTE => "network",
+            DRIVE_CDROM => "cdrom",
+            DRIVE_RAMDISK => "ramdisk",
+            _ => "unknown",
+        }
+    }
+
     pub(super) fn probe(root: &Path) -> RootCapability {
         let Some(volume_root) = volume_root_path(root) else {
             return RootCapability::Fallback {
@@ -269,6 +314,10 @@ mod platform {
 
     use super::RootCapability;
 
+    pub(super) fn drive_kind(_path: &Path) -> &'static str {
+        "fixed"
+    }
+
     pub(super) fn probe(_root: &Path) -> RootCapability {
         RootCapability::Fallback {
             reason: "非 Windows 平台".to_string(),
@@ -298,6 +347,18 @@ mod tests {
     #[test]
     fn volume_key_of_relative_path_is_none() {
         assert_eq!(volume_key(&PathBuf::from("relative/path")), None);
+    }
+
+    #[test]
+    fn drive_kind_classifies_unc_as_network() {
+        if cfg!(windows) {
+            assert_eq!(drive_kind(Path::new(r"\\server\share\docs")), "network");
+            assert_eq!(
+                drive_kind(Path::new(r"\\?\UNC\server\share\docs")),
+                "network"
+            );
+            assert_eq!(drive_kind(Path::new(r"C:\Windows")), "fixed");
+        }
     }
 
     #[cfg(not(windows))]

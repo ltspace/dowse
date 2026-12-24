@@ -126,6 +126,12 @@ pub struct InspectReport {
     pub top_largest_files: Vec<FileSizeStat>,
     /// 预计收录文件的扩展名分布（按文件数降序，至多 10 项）。
     pub ext_breakdown: Vec<ExtBreakdownStat>,
+    /// 目标目录所在卷类型：`"fixed"` / `"removable"` / `"network"` / `"cdrom"` / `"ramdisk"` / `"unknown"`。
+    #[serde(default)]
+    pub drive_kind: String,
+    /// 粗略预估的阶段 1（文件名与文档正文建库）耗时（秒）。
+    #[serde(default)]
+    pub estimated_text_seconds: u64,
     /// 粗略预估的 Tantivy 索引落盘体积（字节）。
     pub estimated_index_bytes: u64,
     /// 粗略预估的后台图片 OCR 耗时（秒）。
@@ -343,6 +349,21 @@ pub fn inspect_dir(
     } else {
         0
     };
+    let scan_ms = start.elapsed().as_millis() as u64;
+    let total_indexable = text_files
+        .saturating_add(head_only_text_files)
+        .saturating_add(doc_files)
+        .saturating_add(image_files);
+    let estimated_text_seconds = if total_indexable == 0 {
+        0
+    } else {
+        (scan_ms / 1000)
+            .saturating_add(text_bytes / (24 * 1024 * 1024))
+            .saturating_add(doc_bytes / (6 * 1024 * 1024))
+            .saturating_add((total_indexable as u64) / 2500)
+            .max(1)
+    };
+    let drive_kind = crate::volume::drive_kind(&root).to_string();
 
     Ok(InspectReport {
         target_dir: root,
@@ -370,9 +391,11 @@ pub fn inspect_dir(
         top_dirs_by_images: image_dirs,
         top_largest_files: largest_files,
         ext_breakdown,
+        drive_kind,
+        estimated_text_seconds,
         estimated_index_bytes,
         estimated_ocr_seconds,
-        scan_ms: start.elapsed().as_millis() as u64,
+        scan_ms,
     })
 }
 
@@ -439,6 +462,8 @@ mod tests {
         assert_eq!(with_ocr.skipped_secret, 1); // .env
         assert_eq!(with_ocr.top_dirs_by_images.len(), 1);
         assert_eq!(with_ocr.top_largest_files[0].mode, "head-only");
+        assert!(!with_ocr.drive_kind.is_empty());
+        assert!(with_ocr.estimated_text_seconds >= 1);
 
         let no_ocr = inspect_dir(
             root,

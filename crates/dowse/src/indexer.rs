@@ -248,6 +248,8 @@ pub(crate) fn collect_index_files_with_options_and_progress(
     on_progress: &mut impl FnMut(IndexProgress),
 ) -> (Vec<PathBuf>, HashMap<VolumeKey, UsnCursor>) {
     let respect_gitignore = root_opts.effective_respect_gitignore(&rules);
+    let storage_filter = crate::storage::StorageFilter::new(index_dir);
+    let check_storage = storage_filter.overlaps_root(target_dir);
     on_progress(IndexProgress {
         stage: IndexStage::Scanning,
         processed: 0,
@@ -258,10 +260,14 @@ pub(crate) fn collect_index_files_with_options_and_progress(
         && let Some((files, cursors)) =
             collect_via_mft(&volume, target_dir, &rules, respect_gitignore)
     {
-        let files: Vec<PathBuf> = files
-            .into_iter()
-            .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
-            .collect();
+        let files: Vec<PathBuf> = if check_storage {
+            files
+                .into_iter()
+                .filter(|p| !storage_filter.is_artifact(p))
+                .collect()
+        } else {
+            files
+        };
         if !files.is_empty() {
             on_progress(IndexProgress {
                 stage: IndexStage::Scanning,
@@ -275,8 +281,10 @@ pub(crate) fn collect_index_files_with_options_and_progress(
     let mut files = Vec::new();
     for path in
         walk_index_files_under_root_with_ignore(target_dir, target_dir, rules, respect_gitignore)
-            .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
     {
+        if check_storage && storage_filter.is_artifact(&path) {
+            continue;
+        }
         files.push(path);
         if files.len().is_multiple_of(SCAN_PROGRESS_INTERVAL) {
             on_progress(IndexProgress {
@@ -407,10 +415,23 @@ pub(crate) fn add_file_document_with_options(
     rules: &crate::rules::IndexRules,
     ocr_enabled: bool,
 ) -> Result<AddOutcome> {
-    if crate::secret_guard::is_sensitive_path(path) {
+    if crate::storage::is_storage_artifact(path, index_dir) {
         return Ok(AddOutcome::Skipped);
     }
-    if crate::storage::is_storage_artifact(path, index_dir) {
+    add_file_document_unchecked_storage(writer, fields, path, index_dir, rules, ocr_enabled)
+}
+
+/// 同 [`add_file_document_with_options`]，但假设调用方已通过 [`crate::storage::StorageFilter`]
+/// 排除当前索引自身的存储产物，避免在数万文件的批量重建/补扫循环中重复执行 `canonicalize()`。
+pub(crate) fn add_file_document_unchecked_storage(
+    writer: &IndexWriter,
+    fields: &Fields,
+    path: &Path,
+    index_dir: &Path,
+    rules: &crate::rules::IndexRules,
+    ocr_enabled: bool,
+) -> Result<AddOutcome> {
+    if crate::secret_guard::is_sensitive_path(path) {
         return Ok(AddOutcome::Skipped);
     }
     if crate::cloud::should_skip_path(path, rules) {
@@ -906,7 +927,7 @@ fn rebuild_index_attempt(
     });
 
     for path in files {
-        match add_file_document_with_options(
+        match add_file_document_unchecked_storage(
             &writer,
             &fields,
             &path,

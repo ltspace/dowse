@@ -217,6 +217,109 @@ fn normalize_for_compare(path: &Path) -> PathBuf {
     }
 }
 
+/// 预计算并缓存索引产物路径的快速过滤器。
+///
+/// 避免遍历/补扫数万文件时反复对 `index_dir` 与不存在的兄弟文件（如 `-rules.json` /
+/// `-ocr-queue.json`）调用 `std::fs::canonicalize()`，当 `index_dir` 与被扫描根目录
+/// 完全不相交时直接 O(1) 短路跳过全部逐文件检查。
+#[derive(Debug, Clone)]
+pub(crate) struct StorageFilter {
+    index_dir_norm: PathBuf,
+    meta_norm: PathBuf,
+    rules_norm: PathBuf,
+    ocr_norm: PathBuf,
+    meta_name_lower: String,
+    rules_name_lower: String,
+    ocr_name_lower: String,
+    storage_parent_norm: Option<PathBuf>,
+}
+
+impl StorageFilter {
+    pub(crate) fn new(index_dir: &Path) -> Self {
+        let meta = meta_sibling_path(index_dir);
+        let rules = rules_sibling_path(index_dir);
+        let ocr = ocr_queue_sibling_path(index_dir);
+        let name_lower = |p: &Path| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| {
+                    if cfg!(windows) {
+                        s.to_ascii_lowercase()
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            index_dir_norm: normalize_for_compare(index_dir),
+            meta_name_lower: name_lower(&meta),
+            rules_name_lower: name_lower(&rules),
+            ocr_name_lower: name_lower(&ocr),
+            meta_norm: normalize_for_compare(&meta),
+            rules_norm: normalize_for_compare(&rules),
+            ocr_norm: normalize_for_compare(&ocr),
+            storage_parent_norm: index_dir.parent().map(normalize_for_compare),
+        }
+    }
+
+    /// 一次性判断 `root` 是否与当前索引存储目录（或其兄弟元数据文件）存在包含/重叠关系。
+    /// 若返回 `false`，遍历 `root` 下的任何子文件都绝不可能命中索引产物，可跳过逐文件检查。
+    pub(crate) fn overlaps_root(&self, root: &Path) -> bool {
+        let root_norm = normalize_for_compare(root);
+        if self.index_dir_norm.starts_with(&root_norm) || root_norm.starts_with(&self.index_dir_norm)
+        {
+            return true;
+        }
+        if let Some(sp) = &self.storage_parent_norm
+            && (sp.starts_with(&root_norm) || root_norm.starts_with(sp))
+        {
+            return true;
+        }
+        false
+    }
+
+    /// 判断路径是否为当前索引存储产物；先按文件名/纯路径快速短路，尽量避免系统调用。
+    pub(crate) fn is_artifact(&self, path: &Path) -> bool {
+        let cand_raw_lower = if cfg!(windows) {
+            PathBuf::from(
+                crate::display_path(&path.to_string_lossy())
+                    .to_ascii_lowercase(),
+            )
+        } else {
+            PathBuf::from(crate::display_path(&path.to_string_lossy()))
+        };
+        if cand_raw_lower == self.index_dir_norm || cand_raw_lower.starts_with(&self.index_dir_norm) {
+            return true;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let check_name = if cfg!(windows) {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_string()
+            };
+            let matches_sibling = check_name == self.meta_name_lower
+                || check_name == self.rules_name_lower
+                || check_name == self.ocr_name_lower
+                || name.starts_with(MIGRATE_STAGING_PREFIX);
+            if matches_sibling {
+                let norm = normalize_for_compare(path);
+                if norm == self.meta_norm || norm == self.rules_norm || norm == self.ocr_norm {
+                    return true;
+                }
+                if let (Some(sp), Some(parent)) = (&self.storage_parent_norm, norm.parent())
+                    && parent == sp.as_path()
+                    && name.starts_with(MIGRATE_STAGING_PREFIX)
+                {
+                    return true;
+                }
+            }
+        }
+        let norm = normalize_for_compare(path);
+        norm == self.index_dir_norm || norm.starts_with(&self.index_dir_norm)
+    }
+}
+
 /// 判断给定路径是否属于当前 `index_dir` 自身的存储产物（`index/` 目录及其内部文件、
 /// `<stem>-meta.json`、`<stem>-rules.json`、`<stem>-ocr-queue.json`，以及迁移期
 /// 暂存文件）。
@@ -231,15 +334,31 @@ pub fn is_storage_artifact(path: &Path, index_dir: &Path) -> bool {
     let meta = meta_sibling_path(index_dir);
     let rules = rules_sibling_path(index_dir);
     let ocr = ocr_queue_sibling_path(index_dir);
-    if same_root_path(path, &meta) || same_root_path(path, &rules) || same_root_path(path, &ocr) {
+    let Some(cand_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let eq_name = |target: &Path| {
+        target.file_name().and_then(|n| n.to_str()).is_some_and(|t| {
+            if cfg!(windows) {
+                t.eq_ignore_ascii_case(cand_name)
+            } else {
+                t == cand_name
+            }
+        })
+    };
+    let is_staging = cand_name.starts_with(MIGRATE_STAGING_PREFIX);
+    if !eq_name(&meta) && !eq_name(&rules) && !eq_name(&ocr) && !is_staging {
+        return false;
+    }
+    if (eq_name(&meta) && same_root_path(path, &meta))
+        || (eq_name(&rules) && same_root_path(path, &rules))
+        || (eq_name(&ocr) && same_root_path(path, &ocr))
+    {
         return true;
     }
-    if let (Some(storage_parent), Some(path_parent), Some(name)) = (
-        index_dir.parent(),
-        path.parent(),
-        path.file_name().and_then(|n| n.to_str()),
-    ) && same_root_path(path_parent, storage_parent)
-        && name.starts_with(MIGRATE_STAGING_PREFIX)
+    if is_staging
+        && let (Some(storage_parent), Some(path_parent)) = (index_dir.parent(), path.parent())
+        && same_root_path(path_parent, storage_parent)
     {
         return true;
     }
@@ -773,6 +892,29 @@ mod tests {
         assert!(!new_index.exists());
         assert!(!meta_sibling_path(&new_index).exists());
         assert!(old_index.join("garbage.bin").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn storage_filter_short_circuits_disjoint_roots_and_catches_nested_artifacts() -> Result<()> {
+        let root_a = tempfile::tempdir()?;
+        let storage = tempfile::tempdir()?;
+        let disjoint_index = storage.path().join("index");
+        let filter = StorageFilter::new(&disjoint_index);
+        assert!(!filter.overlaps_root(root_a.path()));
+
+        let nested_index = root_a.path().join("dowse-data").join("index");
+        let nested_filter = StorageFilter::new(&nested_index);
+        assert!(nested_filter.overlaps_root(root_a.path()));
+        assert!(nested_filter.is_artifact(&nested_index.join("seg.term")));
+        assert!(nested_filter.is_artifact(&meta_sibling_path(&nested_index)));
+        assert!(nested_filter.is_artifact(&rules_sibling_path(&nested_index)));
+        assert!(nested_filter.is_artifact(&ocr_queue_sibling_path(&nested_index)));
+        assert!(
+            nested_filter
+                .is_artifact(&root_a.path().join("dowse-data").join(".dowse-migrate-123"))
+        );
+        assert!(!nested_filter.is_artifact(&root_a.path().join("notes.md")));
         Ok(())
     }
 

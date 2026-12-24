@@ -120,8 +120,9 @@ pub use inspect::{
     DirBucketStat, ExtBreakdownStat, FileSizeStat, InspectOptions, InspectReport, inspect_dir,
 };
 pub use meta::{
-    IndexMetaState, RootOptions, active_tantivy_dir, all_root_options, cleanup_stale_generations,
-    inspect_index_meta, registered_roots, root_options_for, same_root_path, set_root_options,
+    IndexMetaState, RootOptions, active_tantivy_dir, all_root_options, assert_no_root_nesting,
+    cleanup_stale_generations, inspect_index_meta, registered_roots, root_options_for,
+    same_root_path, set_root_options,
 };
 pub use multi_search::{
     MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, MultiSearchResult, QueryHitStat, RRF_K,

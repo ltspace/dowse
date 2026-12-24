@@ -206,7 +206,8 @@ pub fn index_root_incremental_with_options_and_progress(
         &mut on_progress,
     );
 
-    let (indexed, skipped, skipped_oversize) = updater.upsert_files_with_options_and_progress(
+    let (indexed, skipped, skipped_oversize) = updater.upsert_root_files_with_options_and_progress(
+        &new_root,
         &files,
         effective_opts.effective_ocr_enabled(),
         on_progress,

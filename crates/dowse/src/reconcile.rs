@@ -5,13 +5,14 @@
 //! 搜索侧不受影响，进行期间索引照常可搜。
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tantivy::collector::DocSetCollector;
-use tantivy::query::AllQuery;
-use tantivy::schema::Value;
-use tantivy::{ReloadPolicy, TantivyDocument};
+use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, RangeQuery, TermQuery};
+use tantivy::schema::{IndexRecordOption, Value};
+use tantivy::{ReloadPolicy, TantivyDocument, Term};
 
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
@@ -59,10 +60,12 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     let root_opts = crate::meta::root_options_for(&index_dir, root).unwrap_or_default();
     let respect_gitignore = root_opts.effective_respect_gitignore(&rules);
     let ocr_enabled = root_opts.effective_ocr_enabled();
+    let storage_filter = crate::storage::StorageFilter::new(&index_dir);
+    let check_storage = storage_filter.overlaps_root(root);
     let mut requeued_ocr = false;
     for path in
         walk_index_files_under_root_with_ignore(root, root, rules.clone(), respect_gitignore)
-            .filter(|p| !crate::storage::is_storage_artifact(p, &index_dir))
+            .filter(|p| !check_storage || !storage_filter.is_artifact(p))
             .filter(|p| !crate::secret_guard::is_sensitive_path(p))
             .filter(|p| !rules.is_path_ext_excluded(p))
             .filter(|p| is_extractable_with(p, &rules) || (ocr_enabled && is_image(p)))
@@ -70,6 +73,9 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
         let Some((mtime, size)) = file_stat(&path) else {
             continue;
         };
+        if size == 0 {
+            continue;
+        }
         let max_bytes = if is_image(&path) {
             crate::ocr::MAX_IMAGE_BYTES
         } else {
@@ -197,7 +203,8 @@ struct IndexedDocSnap {
 }
 
 /// 读出索引里 root 前缀下所有文档的 (path -> (mtime, size, content_blank))。
-/// 用手动重载的只读 reader（不起后台线程），AllQuery 收集全部存活文档。
+/// 使用 `TermQuery` + `RangeQuery` 仅命中该根子树（与 `updater::delete_tree` 同款），
+/// 避免多根场景下对每个根都执行一次 `AllQuery` 并解压全索引所有文档。
 fn snapshot_indexed(
     updater: &IndexUpdater,
     root: &Path,
@@ -210,7 +217,30 @@ fn snapshot_indexed(
     let searcher = reader.searcher();
     let fields = updater.fields();
 
-    let hits = searcher.search(&AllQuery, &DocSetCollector)?;
+    let exact = root.to_string_lossy().into_owned();
+    let mut prefix = exact.clone();
+    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+        prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    let upper = format!("{prefix}\u{10FFFF}");
+    let query = BooleanQuery::new(vec![
+        (
+            Occur::Should,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.path, &exact),
+                IndexRecordOption::Basic,
+            )) as Box<dyn Query>,
+        ),
+        (
+            Occur::Should,
+            Box::new(RangeQuery::new(
+                Bound::Included(Term::from_field_text(fields.path, &prefix)),
+                Bound::Excluded(Term::from_field_text(fields.path, &upper)),
+            )) as Box<dyn Query>,
+        ),
+    ]);
+
+    let hits = searcher.search(&query, &DocSetCollector)?;
     let mut map = HashMap::with_capacity(hits.len());
     for addr in hits {
         let doc: TantivyDocument = searcher.doc(addr)?;
@@ -218,10 +248,6 @@ fn snapshot_indexed(
             continue;
         };
         let pbuf = PathBuf::from(path);
-        // 只对账这个根下的文档，多个根各扫各的，互不干扰。
-        if !pbuf.starts_with(root) {
-            continue;
-        }
         let mtime = doc
             .get_first(fields.mtime)
             .and_then(|v| v.as_i64())
@@ -230,10 +256,13 @@ fn snapshot_indexed(
             .get_first(fields.size)
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        let content_blank = doc
-            .get_first(fields.content)
-            .and_then(|v| v.as_str())
-            .is_none_or(|s| s.trim().is_empty());
+        let content_blank = if is_image(&pbuf) || is_pdf(&pbuf) {
+            doc.get_first(fields.content)
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.trim().is_empty())
+        } else {
+            false
+        };
         map.insert(
             pbuf,
             IndexedDocSnap {

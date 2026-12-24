@@ -17,8 +17,8 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Te
 use crate::events::{PendingChange, PendingOp};
 use crate::indexer::PROGRESS_INTERVAL;
 use crate::indexer::{
-    AddOutcome, add_file_document_with_options, add_ocr_document_with_content, commit_index_tail,
-    is_transient_writer_killed,
+    AddOutcome, add_file_document_unchecked_storage, add_file_document_with_options,
+    add_ocr_document_with_content, commit_index_tail, is_transient_writer_killed,
 };
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
@@ -64,6 +64,7 @@ pub struct IndexUpdater {
     writer: Option<IndexWriter>,
     fields: Fields,
     index_dir: PathBuf,
+    storage_filter: crate::storage::StorageFilter,
 }
 
 impl IndexUpdater {
@@ -79,11 +80,13 @@ impl IndexUpdater {
         let (_, fields) = build_schema();
         // 50MB 写缓冲：增量场景一批就几个到几千个文件，不用像全量重建那样开 200MB。
         let writer = index.writer(WRITER_HEAP_BYTES)?;
+        let storage_filter = crate::storage::StorageFilter::new(index_dir);
         Ok(Self {
             index,
             writer: Some(writer),
             fields,
             index_dir: index_dir.to_path_buf(),
+            storage_filter,
         })
     }
 
@@ -418,14 +421,19 @@ impl IndexUpdater {
     ///
     /// 撞上杀软扫描瞬时冲突时整批重做（同 [`apply_with_progress`](Self::apply_with_progress)），
     /// `upsert_one` 全是先删后加，重做无害；进度计数在重做时从头重新累计。
-    pub(crate) fn upsert_files_with_options_and_progress(
+    /// 增量补扫单个新根专用：在重试块开头用一次 `delete_tree(root)` 代替数万次逐文件
+    /// `delete_exact`，并跳过已经在 `collect_index_files` 阶段排除过的存储产物检查。
+    pub(crate) fn upsert_root_files_with_options_and_progress(
         &mut self,
+        root: &Path,
         files: &[PathBuf],
         ocr_enabled: bool,
         mut on_progress: impl FnMut(IndexProgress),
     ) -> Result<(usize, usize, usize)> {
         self.commit_with_retry(|this| {
             let rules = crate::rules::load_rules(&this.index_dir);
+            let check_storage = this.storage_filter.overlaps_root(root);
+            this.delete_tree(root)?;
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut skipped_oversize = 0usize;
@@ -438,14 +446,30 @@ impl IndexUpdater {
                 path: files.first().cloned().unwrap_or_default(),
             });
             for (i, path) in files.iter().enumerate() {
-                match this.upsert_one_with_ocr(path, &rules, ocr_enabled, &mut touched_ocr_queue)? {
-                    AddOutcome::Indexed => indexed += 1,
-                    // 超限跳过既计入总跳过数，也单独累加一份明细——跟
-                    // `rebuild_index_attempt` 的收录循环同一口径。
-                    AddOutcome::Skipped => skipped += 1,
-                    AddOutcome::SkippedOversize => {
-                        skipped += 1;
-                        skipped_oversize += 1;
+                if check_storage && this.storage_filter.is_artifact(path) {
+                    skipped += 1;
+                } else {
+                    if (is_image(path) || is_pdf(path))
+                        && (ocr_enabled
+                            || OcrQueue::for_index_dir(&this.index_dir).cancel_pending(path))
+                    {
+                        touched_ocr_queue = true;
+                    }
+                    let writer = this.writer_ref()?;
+                    match add_file_document_unchecked_storage(
+                        writer,
+                        &this.fields,
+                        path,
+                        &this.index_dir,
+                        &rules,
+                        ocr_enabled,
+                    )? {
+                        AddOutcome::Indexed => indexed += 1,
+                        AddOutcome::Skipped => skipped += 1,
+                        AddOutcome::SkippedOversize => {
+                            skipped += 1;
+                            skipped_oversize += 1;
+                        }
                     }
                 }
                 let processed = i + 1;
@@ -464,7 +488,6 @@ impl IndexUpdater {
                 total: Some(total),
                 path: PathBuf::new(),
             });
-            // 顺序不变量同 `apply_with_progress`：OCR 队列必须先于 commit 落盘。
             let index_dir = this.index_dir.clone();
             commit_index_tail(
                 || {

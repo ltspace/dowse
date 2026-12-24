@@ -450,7 +450,7 @@ pub(crate) fn best_effort_normalize(path: &Path) -> PathBuf {
 /// 嵌套。这里对 `candidate` 和每一个 `existing` 都跑同一套 [`best_effort_normalize`]，
 /// 把两侧拉到同一种拼法再比较；报错文案仍然用 `root`/`candidate` 的原始值，
 /// 不把内部的归一形态暴露给用户。
-pub(crate) fn assert_no_root_nesting(existing: &[PathBuf], candidate: &Path) -> Result<()> {
+pub fn assert_no_root_nesting(existing: &[PathBuf], candidate: &Path) -> Result<()> {
     let candidate_norm = best_effort_normalize(candidate);
     for root in existing {
         let root_norm = best_effort_normalize(root);
