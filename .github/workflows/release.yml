@@ -23,13 +23,52 @@ permissions:
   contents: write
 
 jobs:
+  verify-frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/dowse-app
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/dowse-app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Check Tauri Rust and npm version alignment
+        run: npm run check:tauri
+
+      - name: Test frontend state
+        run: npm run test:unit
+
+      - name: Check Svelte and TypeScript
+        run: npm run check
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test image viewer and window keyboard interactions
+        run: npm run test:ui
+
+      - name: Test all UI buttons and controls
+        run: npm run test:controls
+
   release:
+    needs: [verify-frontend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -54,9 +93,52 @@ jobs:
           New-Item -ItemType Directory -Force crates/dowse-app/src-tauri/binaries | Out-Null
           Copy-Item target/release/dowse.exe crates/dowse-app/src-tauri/binaries/dowse-x86_64-pc-windows-msvc.exe
 
+      - name: Verify Rust format, clippy, and workspace tests
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test release CLI, guard, watch, and MCP binary
+        shell: pwsh
+        run: node scripts/smoke/cli-mcp-smoke.mjs --bin target/release/dowse.exe
+
       - name: Build Tauri bundle
         working-directory: crates/dowse-app
         run: npm run tauri build
+
+      - name: Check installer size budget
+        shell: pwsh
+        run: |
+          $warnBytes = 16 * 1024 * 1024
+          $maxBytes = 20 * 1024 * 1024
+          $patterns = @(
+            "target/release/bundle/nsis/*-setup.exe",
+            "target/release/bundle/msi/*.msi"
+          )
+          $installers = @()
+          foreach ($pattern in $patterns) {
+            $installers += Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue
+          }
+          if ($installers.Count -eq 0) {
+            Write-Error "No installers found under target/release/bundle"
+            exit 1
+          }
+          foreach ($installer in $installers) {
+            $mb = [Math]::Round($installer.Length / 1MB, 2)
+            Write-Host "Installer: $($installer.Name) = $mb MB ($($installer.Length) bytes)"
+            if ($installer.Length -gt $maxBytes) {
+              Write-Error "Installer $($installer.Name) exceeds hard size budget of 20 MB ($mb MB)"
+              exit 1
+            }
+            if ($installer.Length -gt $warnBytes) {
+              Write-Host "::warning::Installer $($installer.Name) exceeds 16 MB soft budget ($mb MB)"
+            }
+          }
 
       - name: Build Microsoft Store MSIX package
         shell: pwsh

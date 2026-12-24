@@ -55,6 +55,9 @@ jobs:
       - name: Test image viewer and window keyboard interactions
         run: npm run test:ui
 
+      - name: Test all UI buttons and controls
+        run: npm run test:controls
+
   test:
     runs-on: windows-latest
     steps:
@@ -64,6 +67,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -85,6 +93,9 @@ jobs:
 
       - name: Format check
         run: cargo fmt --check
+
+      - name: Smoke test compiled CLI, guard, watch, and MCP binary
+        run: node scripts/smoke/cli-mcp-smoke.mjs --bin target/debug/dowse.exe
 
   audit:
     runs-on: ubuntu-latest
