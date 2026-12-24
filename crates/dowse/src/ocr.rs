@@ -364,6 +364,11 @@ mod engine_impl {
             let orig_h = decoder
                 .OrientedPixelHeight()
                 .map_err(|e| anyhow::anyhow!("读取图片高度失败 {}: {e}", path.display()))?;
+            let raw_w = decoder.PixelWidth().unwrap_or(orig_w);
+            let raw_h = decoder.PixelHeight().unwrap_or(orig_h);
+            // WinRT `BitmapTransform` 先在原始像素方向上应用 ScaledWidth/ScaledHeight，
+            // 再做 EXIF 旋转并应用 Bounds；90°/270° 旋转图需要互换缩放宽高。
+            let exif_swapped = orig_w != raw_w && orig_h != raw_h;
             let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(512);
             let plan = super::plan_ocr_tiles(orig_w, orig_h, max_dim);
 
@@ -386,10 +391,15 @@ mod engine_impl {
                     anyhow::anyhow!("创建图片裁剪变换失败 {}: {e}", path.display())
                 })?;
                 if plan.needs_scale {
-                    transform.SetScaledWidth(plan.scaled_w).map_err(|e| {
+                    let (sw, sh) = if exif_swapped {
+                        (plan.scaled_h, plan.scaled_w)
+                    } else {
+                        (plan.scaled_w, plan.scaled_h)
+                    };
+                    transform.SetScaledWidth(sw).map_err(|e| {
                         anyhow::anyhow!("设置缩放宽度失败 {}: {e}", path.display())
                     })?;
-                    transform.SetScaledHeight(plan.scaled_h).map_err(|e| {
+                    transform.SetScaledHeight(sh).map_err(|e| {
                         anyhow::anyhow!("设置缩放高度失败 {}: {e}", path.display())
                     })?;
                     transform

@@ -1151,6 +1151,49 @@ impl Searcher {
         self.reader.reload().context("索引 reader 重载失败")
     }
 
+    fn path_lookup_candidates(path: &str) -> Vec<String> {
+        let mut out = Vec::with_capacity(4);
+        let push_unique = |list: &mut Vec<String>, s: String| {
+            if !s.is_empty() && !list.iter().any(|x| x == &s) {
+                list.push(s);
+            }
+        };
+        push_unique(&mut out, path.to_string());
+        let norm = path.replace('/', "\\");
+        push_unique(&mut out, norm.clone());
+        if let Some(rest) = norm.strip_prefix(r"\\?\UNC\") {
+            push_unique(&mut out, format!(r"\\{rest}"));
+        } else if let Some(rest) = norm.strip_prefix(r"\\?\") {
+            push_unique(&mut out, rest.to_string());
+        } else if let Some(rest) = norm.strip_prefix(r"\\") {
+            push_unique(&mut out, format!(r"\\?\UNC\{rest}"));
+        } else {
+            push_unique(&mut out, format!(r"\\?\{norm}"));
+        }
+        if let Ok(canon) = std::path::Path::new(path).canonicalize() {
+            push_unique(&mut out, canon.to_string_lossy().into_owned());
+        }
+        out
+    }
+
+    fn resolve_indexed_path(
+        &self,
+        searcher: &tantivy::Searcher,
+        path: &str,
+    ) -> Result<Option<(String, tantivy::DocAddress)>> {
+        for cand in Self::path_lookup_candidates(path) {
+            let path_query = TermQuery::new(
+                Term::from_field_text(self.fields.path, &cand),
+                IndexRecordOption::Basic,
+            );
+            let docs = searcher.search(&path_query, &TopDocs::with_limit(1).order_by_score())?;
+            if let Some((_, addr)) = docs.into_iter().next() {
+                return Ok(Some((cand, addr)));
+            }
+        }
+        Ok(None)
+    }
+
     /// 按精确路径分块读取已索引正文。
     ///
     /// `offset_chars` 和 `max_chars` 都按 Unicode 字符计数，避免调用方处理 UTF-8 字节
@@ -1165,12 +1208,7 @@ impl Searcher {
             bail!("max_chars 必须大于 0");
         }
         let searcher = self.reader.searcher();
-        let path_query = TermQuery::new(
-            Term::from_field_text(self.fields.path, path),
-            IndexRecordOption::Basic,
-        );
-        let docs = searcher.search(&path_query, &TopDocs::with_limit(1).order_by_score())?;
-        let Some((_, addr)) = docs.into_iter().next() else {
+        let Some((_, addr)) = self.resolve_indexed_path(&searcher, path)? else {
             return Ok(None);
         };
 
@@ -1221,7 +1259,10 @@ impl Searcher {
     pub fn preview(&self, path: &str, query_str: &str) -> Result<Option<PreviewHit>> {
         let searcher = self.reader.searcher();
         let typeahead_prefix = typeahead_prefix_token(query_str);
-        let path_term = Term::from_field_text(self.fields.path, path);
+        let Some((matched_path, _)) = self.resolve_indexed_path(&searcher, path)? else {
+            return Ok(None);
+        };
+        let path_term = Term::from_field_text(self.fields.path, &matched_path);
         let path_query = TermQuery::new(path_term, IndexRecordOption::Basic);
 
         // path 精确匹配 AND 用户查询词的**内容词部分**：既锁定这一篇文档，又让
@@ -1300,12 +1341,7 @@ impl Searcher {
         max_windows: usize,
     ) -> Result<Option<PreviewDetail>> {
         let searcher = self.reader.searcher();
-        let path_query = TermQuery::new(
-            Term::from_field_text(self.fields.path, path),
-            IndexRecordOption::Basic,
-        );
-        let top_docs = searcher.search(&path_query, &TopDocs::with_limit(1).order_by_score())?;
-        let Some((_, addr)) = top_docs.into_iter().next() else {
+        let Some((_, addr)) = self.resolve_indexed_path(&searcher, path)? else {
             return Ok(None);
         };
 
@@ -3971,6 +4007,32 @@ func wire() {
         // 显式内联过滤器语法错误仍必须严格报错
         assert!(searcher.search("mtime:>abc", 5).is_err());
         assert!(searcher.search("size:>10tb", 5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_and_read_chunk_accept_both_verbatim_and_plain_paths() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-pathnorm-").tempdir()?;
+        let file = root.path().join("note.md");
+        std::fs::write(&file, "第一行内容 path_norm_probe\n第二行正文")?;
+        let canon_root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &canon_root)?;
+
+        let searcher = Searcher::open_manual_reload(index_dir.path())?;
+        let hits = searcher.search("path_norm_probe", 5)?;
+        assert_eq!(hits.len(), 1);
+        let verbatim = &hits[0].path;
+        let plain = crate::display_path(verbatim);
+
+        for candidate in [verbatim.as_str(), plain.as_str()] {
+            let p1 = searcher.preview(candidate, "path_norm_probe")?;
+            assert!(p1.as_ref().is_some_and(|h| h.snippet.contains("path_norm_probe")));
+            let p2 = searcher.preview_windows(candidate, "path_norm_probe", 3)?;
+            assert!(p2.as_ref().is_some_and(|d| d.match_count >= 1));
+            let c = searcher.read_indexed_content_chunk(candidate, 0, 50)?;
+            assert!(c.as_ref().is_some_and(|ch| ch.content.contains("path_norm_probe")));
+        }
         Ok(())
     }
 }

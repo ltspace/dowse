@@ -263,17 +263,14 @@ fn worker_loop(
     };
 
     loop {
-        let next_job = {
-            let item = queue.pop_pending();
-            if item.is_some() {
-                in_flight.fetch_add(1, Ordering::AcqRel);
-            }
-            item
-        };
+        // 先占位 in_flight 再 pop_pending，杜绝在 pop 与 fetch_add 之间的空窗期
+        // 被其他 worker 误判为 pending==0 && in_flight==0 而提前刷出半批。
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        let guard = InFlightGuard(in_flight.clone());
+        let next_job = queue.pop_pending();
 
         match next_job {
             Some((path, mtime, size)) => {
-                let guard = InFlightGuard(in_flight.clone());
                 if crate::cloud::should_skip_path(&path, &crate::rules::active_rules()) {
                     crate::diag::log_info(
                         "ocr",
@@ -337,6 +334,7 @@ fn worker_loop(
                 );
             }
             None => {
+                drop(guard);
                 let idle_and_drained =
                     queue.pending_len() == 0 && in_flight.load(Ordering::Acquire) == 0;
                 maybe_flush_shared(
