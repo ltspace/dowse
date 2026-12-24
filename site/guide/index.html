@@ -122,6 +122,7 @@
         <tr><td><code>Ctrl+D</code></td><td>固定或取消固定窗口</td></tr>
         <tr><td><code>Ctrl+/</code></td><td>显示应用内快捷键速查</td></tr>
         <tr><td><code>Ctrl+,</code></td><td>从窗口任意位置打开设置</td></tr>
+        <tr><td><code>Ctrl+=</code> / <code>Ctrl+-</code> / <code>Ctrl+0</code></td><td>独立缩放界面字号（<code>80%</code>–<code>150%</code>，含小键盘按键）或重置为 <code>100%</code></td></tr>
         <tr><td><code>Esc</code></td><td>关闭图片缩放查看器、菜单或面板，再按一次隐藏窗口</td></tr>
       </tbody>
     </table></div>
@@ -132,6 +133,7 @@
     <h3>通用</h3>
     <ul>
       <li><strong>外观主题：</strong>支持在<strong>白昼画纸</strong>（浅色）、<strong>烟熏云母</strong>（深色）与<strong>跟随系统</strong>之间实时无闪烁切换；窗口始终保持不透明渲染以保证文字锐利。</li>
+      <li><strong>界面字号缩放：</strong>支持独立于 Windows 系统缩放调整 <code>80%</code>–<code>150%</code> 界面比例，可通过 <code>Ctrl+=</code> / <code>Ctrl+-</code> / <code>Ctrl+0</code>（含小键盘按键）或本页步进器调节，自动写入 <code>config.json</code>。</li>
       <li><strong>呼出快捷键与开机自启：</strong>点“改键”按下含 Ctrl / Alt / Shift / Win 的新组合即可更新；可开关登录 Windows 时自动驻留托盘。</li>
       <li><strong>直达行号编辑器：</strong>可选择<code>自动检测</code>、本机已探测到的 IDE（如 VS Code、Antigravity IDE、Cursor、PyCharm 等）、自定义程序 <code>.exe</code>，或<code>仅用系统默认程序</code>；切换后预览区即刻生效。</li>
       <li><strong>界面语言与窗口位置：</strong>可跟随系统或固定中文 / English（重启生效）；拖拽过窗口后支持一键重置回默认居中偏上位置。</li>
@@ -167,7 +169,7 @@
     <p>索引或 OCR 进行时仍可隐藏窗口。托盘图标的提示文字和再次打开后的进度会反映当前状态。</p>
 
     <h2 id="ocr-privacy">扫描件 PDF、OCR 与隐私</h2>
-    <p>Dowse 使用 Windows 原生 <code>Windows.Media.Ocr</code> 离线识别 PNG、JPG、WebP 和 BMP 图片中的文字；对于没有任何内嵌文字层的<strong>纯图片扫描版 PDF</strong>（如盖章合同、扫描发票、通知扫描件），Dowse 会自动通过系统自带的 <code>Windows.Data.Pdf</code> 在后台逐页渲染并送入离线 OCR 管线（单个扫描 PDF 最多识别前 25 页），安装包无需捆绑任何外部模型文件。中文系统的 <code>zh-Hans</code> 语言包可离线处理中英混排内容。</p>
+    <p>Dowse 使用 Windows 原生 <code>Windows.Media.Ocr</code> 离线识别 PNG、JPG、WebP 和 BMP 图片中的文字；对于没有任何内嵌文字层的<strong>纯图片扫描版 PDF</strong>（如合同、发票、通知扫描件），Dowse 会自动通过系统自带的 <code>Windows.Data.Pdf</code> 在后台逐页渲染并送入离线 OCR 管线（单个扫描 PDF 最多识别前 25 页），安装包无需捆绑任何外部模型文件。中文系统的 <code>zh-Hans</code> 语言包可离线处理中英混排内容。</p>
     <div class="callout"><p><strong>扫描件页数与格式边界。</strong>带原生文字层的 PDF 不限页数且支持按页定位；无文字层的扫描版 PDF 自动识别前 25 页以兼顾后台 CPU 预算；加密/密码保护文档及旧式二进制 <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> 会安全跳过。</p></div>
     <p>文件解析、索引、搜索和最近搜索记录都留在本机。索引和配置默认位于 <code>%LOCALAPPDATA%\dowse\data</code>（也可在设置中迁移至其他本地文件夹）；索引包含从文件中提取的正文（<code>.env*</code> 与常见私钥已被密钥防火墙默认排除），应像原文件一样受到保护。Dowse 不包含遥测，也不会上传搜索词。完整说明见<a href="https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md">隐私政策</a>。</p>
 

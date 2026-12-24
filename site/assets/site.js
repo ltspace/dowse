@@ -529,12 +529,12 @@
     const syncOcr = (triggerBeam) => {
       ocrToggle.setAttribute("aria-pressed", String(highlighted));
       ocrToggle.textContent = highlighted
-        ? (isZh ? "重播扫描高亮" : "Replay OCR scan")
-        : (isZh ? "显示识别高亮" : "Show OCR highlights");
+        ? (isZh ? "重播扫描高亮" : "Replay text scan")
+        : (isZh ? "显示识别高亮" : "Show text highlights");
       ocrReadout.textContent = highlighted
         ? (isZh
-            ? "本机已识别图中 4 行文字，可在侧栏点选复制命中词"
-            : "4 lines recognized locally via Windows.Media.Ocr · copy straight from the drawer")
+            ? "本机已识别图中 4 行文字，可在侧栏点选复制"
+            : "4 lines recognized locally · copy straight from the drawer")
         : (isZh
             ? "支持 1%–800% 无级放大拖拽，密排小字也能逐行核对"
             : "Zoom from 1% to 800% to verify tiny text on dense screenshots");
@@ -658,11 +658,11 @@
           ext: "PNG",
           path: "D:\\WeChat\\Screenshots\\微信截图_报销驳回说明.png",
           kind: "ocr",
-          ocrBadge: "Windows.Media.Ocr 本地识别",
+          ocrBadge: "图中文字自动识别",
           ocrVisual: "企业微信财务审批驳回：发票抬头需填写公司全称，错误码 ERR_TAX_403，请在周五 18:00 前补传电子发票 PDF",
           snippet: "财务审核驳回 · 发票抬头需填写全称 · 错误码 ERR_TAX_403 · 请在周五 18:00 前补传电子发票 PDF",
           preview: "企业微信 · 报销审批通知\n财务审核驳回 · 发票抬头需填写全称\n错误码 ERR_TAX_403 · 请在周五 18:00 前补传电子发票 PDF\n报销单号：BX-2026-0418 · 金额：¥1,480.00",
-          meta: ["PNG · 312 KB", "已跳过云盘占位", "命中：图片 OCR"]
+          meta: ["PNG · 312 KB", "本机离线识别", "命中：截图文字"]
         },
         {
           name: "2026差旅与报销规范.pdf",
@@ -671,18 +671,18 @@
           kind: "doc",
           snippet: "第 4.2 条 报销凭证与电子发票要求：提交报销须上传增值税电子发票 PDF，错误码 ERR_TAX_403 对应税号缺失。",
           preview: "第 4.2 条 报销凭证与电子发票要求\n\n1. 提交差旅或办公报销单时，必须上传完整的增值税电子发票 PDF 原件。\n2. 发票抬头须与公司工商注册全称一致；若系统提示 ERR_TAX_403，请核对纳税人识别号后重开。",
-          meta: ["PDF 文本层 · 1.4 MB", "jieba + BM25", "2026-11-18"]
+          meta: ["PDF · 1.4 MB", "第 4 页", "2026-11-18"]
         },
         {
           name: "网关504报错截图.png",
           ext: "PNG",
           path: "D:\\Logs\\排障\\网关504报错截图.png",
           kind: "ocr",
-          ocrBadge: "Windows.Media.Ocr 本地识别",
+          ocrBadge: "图中文字自动识别",
           ocrVisual: "504 Gateway Timeout /api/v1/invoice/verify upstream timed out after 30000ms",
           snippet: "504 Gateway Timeout on /api/v1/invoice/verify · 报销发票校验接口超时",
           preview: "GET /api/v1/invoice/verify 504 Gateway Timeout\nupstream timed out (10060) after 30000ms\nrequest_id=req_89a4f · retry_after=5s",
-          meta: ["PNG · 480 KB", "已跳过云盘占位", "命中：图片 OCR"]
+          meta: ["PNG · 480 KB", "本机离线识别", "命中：截图文字"]
         },
         {
           name: "2024合同补充协议_GBK.txt",
@@ -690,8 +690,8 @@
           path: "D:\\Docs\\归档_GBK\\2024合同补充协议_GBK.txt",
           kind: "doc",
           snippet: "关于年度差旅服务结算与增值税电子发票开具周期的补充条款：收到发票后 15 个工作日内结算。",
-          preview: "【chardetng 自动识别为 GBK】\n\n第 2 条 费用结算周期\n甲方应在收到乙方合规增值税电子发票及报销明细清单后 15 个工作日内完成对公付款。",
-          meta: ["TXT (GBK) · 28 KB", "chardetng 识别", "2024-09-02"]
+          preview: "【自动识别旧版 GBK 编码】\n\n第 2 条 费用结算周期\n甲方应在收到乙方合规增值税电子发票及报销明细清单后 15 个工作日内完成对公付款。",
+          meta: ["TXT (GBK) · 28 KB", "GBK 自动识别", "2024-09-02"]
         },
         {
           name: "search.rs",
@@ -700,7 +700,7 @@
           kind: "code",
           snippet: "pub fn search_index(query: &str, mode: SearchMode) -> Result<SearchResponse> // text:/content: body-only filter",
           preview: "pub fn parse_query_modifiers(raw: &str) -> ParsedQuery {\n    // comma & whitespace both split AND terms unless quoted\n    // text:/content: limits matching to body + ocr_text\n}",
-          meta: ["Rust · 19 KB", "37 种代码格式", "本地索引"]
+          meta: ["Rust · 19 KB", "75+ 种代码格式", "本地索引"]
         }
       ]
     : [
@@ -709,11 +709,11 @@
           ext: "PNG",
           path: "D:\\Screenshots\\slack-expense-rejection.png",
           kind: "ocr",
-          ocrBadge: "Windows.Media.Ocr local text",
+          ocrBadge: "Text recognized from image",
           ocrVisual: "Finance thread: expense rejected with ERR_TAX_403. Re-upload e-invoice PDF with full legal entity title before Friday 18:00.",
           snippet: "Finance bot: rejected · error ERR_TAX_403 · re-upload PDF invoice with full company name",
           preview: "Finance Ops · Slack screenshot\nStatus: Rejected · Reason: Tax ID mismatch\nCode: ERR_TAX_403 · Claim: BX-2026-0418 ($1,480.00)\nAction: Attach VAT PDF invoice before Friday 18:00",
-          meta: ["PNG · 312 KB", "Cloud placeholder safe", "Hit: Screenshot OCR"]
+          meta: ["PNG · 312 KB", "Recognized offline", "Match: screenshot text"]
         },
         {
           name: "2026-travel-expense-policy.pdf",
@@ -722,18 +722,18 @@
           kind: "doc",
           snippet: "Section 4.2 Reimbursement & VAT Invoices: Claims missing legal entity tax ID return ERR_TAX_403 until PDF attachment is updated.",
           preview: "Section 4.2 Reimbursement & VAT Invoices\n\n1. Every travel expense claim must include the full machine-readable e-invoice PDF.\n2. Portal validation error ERR_TAX_403 occurs when the tax registration number is missing.",
-          meta: ["PDF text layer · 1.4 MB", "BM25 ranking", "2026-11-18"]
+          meta: ["PDF · 1.4 MB", "Page 4", "2026-11-18"]
         },
         {
           name: "gateway-504-timeout.png",
           ext: "PNG",
           path: "D:\\Logs\\Incidents\\gateway-504-timeout.png",
           kind: "ocr",
-          ocrBadge: "Windows.Media.Ocr local text",
+          ocrBadge: "Text recognized from image",
           ocrVisual: "504 Gateway Timeout on /api/v1/invoice/verify upstream timed out after 30000ms request_id=req_89a4f",
           snippet: "504 Gateway Timeout on /api/v1/invoice/verify · upstream timed out after 30000ms",
           preview: "GET /api/v1/invoice/verify -> 504 Gateway Timeout\nupstream timed out after 30000ms\nrequest_id=req_89a4f · invoice validator unreachable",
-          meta: ["PNG · 480 KB", "Cloud placeholder safe", "Hit: Screenshot OCR"]
+          meta: ["PNG · 480 KB", "Recognized offline", "Match: screenshot text"]
         },
         {
           name: "2024-vendor-addendum-gbk.txt",
@@ -741,8 +741,8 @@
           path: "D:\\Docs\\Legacy\\2024-vendor-addendum-gbk.txt",
           kind: "doc",
           snippet: "Settlement window for travel & invoice batches: net 15 business days after verified PDF receipt.",
-          preview: "[Auto-detected legacy encoding via chardetng]\n\nClause 2 - Settlement Schedule\nPayment completes within 15 business days once the compliant invoice PDF clears Finance review.",
-          meta: ["TXT · 28 KB", "chardetng", "2024-09-02"]
+          preview: "[Auto-detected legacy GBK encoding]\n\nClause 2 - Settlement Schedule\nPayment completes within 15 business days once the compliant invoice PDF clears Finance review.",
+          meta: ["TXT · 28 KB", "GBK auto-detected", "2024-09-02"]
         },
         {
           name: "search.rs",
@@ -751,7 +751,7 @@
           kind: "code",
           snippet: "pub fn search_index(query: &str, mode: SearchMode) -> Result<SearchResponse> // text:/content: body-only scope",
           preview: "pub fn parse_query_modifiers(raw: &str) -> ParsedQuery {\n    // splits comma/whitespace AND terms while keeping quoted text exact\n    // text:/content: restricts matching to body and ocr_text\n}",
-          meta: ["Rust · 19 KB", "37 code formats", "Local Tantivy index"]
+          meta: ["Rust · 19 KB", "75+ code formats", "Line 14"]
         }
       ];
 
@@ -835,7 +835,7 @@
             <div class="cmd-ocr-mock">${highlightText(item.ocrVisual, terms)}</div>
           </div>
           <div class="cmd-ocr-drawer">
-            <div class="cmd-ocr-label">${isZh ? "图中文字（OCR 提取结果）" : "Extracted OCR text"}</div>
+            <div class="cmd-ocr-label">${isZh ? "识别出的图中文字" : "Text inside screenshot"}</div>
             <div>${highlightText(item.preview, terms).replace(/\n/g, "<br>")}</div>
           </div>`
         : `<pre class="cmd-code-preview">${highlightText(item.preview, terms)}</pre>`;

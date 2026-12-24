@@ -7,7 +7,7 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>PDF, 스캔 계약서, 코드, 스크린샷 속 텍스트까지 파일명처럼 빠르게 — 약 15 MB, 100% 오프라인, 사람과 AI 에이전트를 위한 Windows 검색기.</strong>
+  <strong>PDF, Office 문서, 코드, 스크린샷 속 텍스트까지 즉시 검색 — 약 15 MB, 100% 오프라인, 사람과 AI 에이전트를 위한 Windows 검색기.</strong>
 </p>
 
 <p align="center">
@@ -93,7 +93,7 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ### 1. ~15 MB · 모델 용량 `0 B`로 스크린샷과 스캔 PDF까지 오프라인 OCR
 
-날짜로만 저장된 오류 스크린샷이나 텍스트 층이 없는 도장 찍힌 스캔 계약서도 바로 검색됩니다. Windows 내장 `Windows.Data.Pdf` + `Windows.Media.Ocr`를 백그라운드에서 실행하며(파일당 최대 25페이지), **GB급 AI 모델도 Copilot+ NPU도 네트워크 업로드도 필요 없습니다.**
+날짜로만 저장된 오류 스크린샷이나 텍스트 층이 없는 스캔 PDF도 바로 검색됩니다. Windows 내장 텍스트 인식을 백그라운드에서 실행하며(파일당 최대 25페이지), **GB급 AI 모델도 Copilot+ NPU도 네트워크 업로드도 필요 없습니다.**
 
 <p align="center">
   <img src="../screenshots/demo-ocr-pdf.gif" alt="오프라인 OCR로 Slack 스크린샷의 ERR_TAX_403을 찾고 관련 PDF로 바로 이동하는 데모">
@@ -172,6 +172,7 @@ cd crates\dowse-app && npm install && npx tauri build
 | `Ctrl+Enter` / `Ctrl+C` | 파일 탐색기에서 열기 / 전체 경로 복사 |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | 형식 필터(`전체`/`문서`/`코드`/`이미지`) / 정렬 / 항상 위 고정 |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | 최대화 / 설정 / 단축키 안내 / 닫기 또는 숨기기 |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | UI 확대/축소 (`80%`–`150%`, 숫자 패드 지원) / `100%` 초기화 |
 
 **검색 문법 (데스크톱 · CLI · MCP 공통):**
 

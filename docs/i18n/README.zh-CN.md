@@ -7,14 +7,14 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>忘掉文件名，像搜文件名一样秒搜 PDF、代码、盖章扫描件与截图 —— 约 15 MB、100% 离线，人类与 AI Agent 共用。</strong>
+  <strong>秒搜电脑里的文件内容 —— 不管是 PDF、Office 文档、代码还是截图。约 15 MB，全程离线，你和 AI 助手都能用。</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/ltspace/dowse/releases/latest"><strong>下载 v1.5.1（约 15 MB）</strong></a> ·
   <a href="https://lter.space/dowse/">官网</a> ·
   <a href="https://lter.space/dowse/guide/">使用指南</a> ·
-  <a href="https://lter.space/dowse/windows-file-content-search/">全文搜索原理</a> ·
+  <a href="https://lter.space/dowse/windows-file-content-search/">Windows 搜索方法</a> ·
   <a href="#30-秒快速上手">MCP 接入</a>
 </p>
 
@@ -90,11 +90,11 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ---
 
-## 为什么选 Dowse？三件传统桌面搜索和本地向量库做不到的事
+## 核心亮点
 
-### 1. 约 15 MB 零额外模型，连微信截图与盖章扫描 PDF 都能离线秒搜
+### 1. 截图和扫描版 PDF 里的字，不用联网也能直接搜
 
-聊天报错截图只有时间戳文件名、盖章合同/发票扫描件连一层文字都没有？Dowse 直接串联 Windows 原生 `Windows.Data.Pdf` 与 `Windows.Media.Ocr` 在后台离线识字（扫描 PDF 自动识别前 25 页）——**0 字节模型膨胀、无需 Copilot+ NPU、零联网上传**。
+聊天报错截图文件名往往只剩一串日期，扫描出来的 PDF 文档里也没有现成文字。Dowse 调用 Windows 系统自带的本机识字能力在后台提取文字（扫描 PDF 自动识别前 25 页）——**不上传云端、不用额外下载几百 MB 的识别模型，也不需要 Copilot+ NPU**。
 
 <p align="center">
   <img src="../screenshots/demo-ocr-pdf.zh-CN.gif" alt="dowse 实景演示：输入「报销 发票」秒搜微信报销驳回截图中的 OCR 文字，放大核对细节并下切至中文 PDF 财务制度">
@@ -104,31 +104,31 @@ cd crates\dowse-app && npm install && npx tauri build
   <tr>
     <td width="50%" align="center">
       <img src="../screenshots/ocr-preview.zh-CN.png" alt="dowse 图片 OCR 预览：1%–800% 缩放查看器与高亮 OCR 文本抽屉">
-      <br><sub><b>1%–800% 看图与高亮 OCR 抽屉</b> — 密排小字无级放大核对，一键复制识别文本</sub>
+      <br><sub><b>1%–800% 放大看图与文字提取</b> — 密排小字放大核对，一键复制图中文字</sub>
     </td>
     <td width="50%" align="center">
       <img src="../screenshots/settings.zh-CN.png" alt="dowse 三栏设置面板（通用、索引与规则、AI / MCP）">
-      <br><sub><b>三栏设置（<code>Ctrl+,</code>）</b> — 实时切换主题与跳行编辑器、筛选管理多目录与一键 MCP</sub>
+      <br><sub><b>三栏设置（<code>Ctrl+,</code>）</b> — 主题与 80%–150% 字号缩放、跳行编辑器、多文件夹与一键接入 AI</sub>
     </td>
   </tr>
 </table>
 
-### 2. `Alt+\`` 毫秒搜全文，直接跳进你常用编辑器的第 N 行
+### 2. 按 `Alt+\`` 毫秒搜出原文，一键跳到编辑器对应行
 
-支持中文全拼/首字母搜文件名（`baoxiao`、`bxgf`）、中英分词与旧版 GBK 自动识别。长文档内多处命中可用 `Alt+↑/↓` 步进切换，标注精确 PDF `第 N 页` 或语法高亮 `第 N 行`，按 **`Ctrl+Shift+Enter`** 直接在**你自选的编辑器**中打开 `file:line`（支持 VS Code、Antigravity IDE、Cursor、Windsurf、Trae、Zed、Sublime Text、Notepad++、JetBrains 全家桶及任意自定义程序）。
+支持中文全拼/首字母搜文件名（`baoxiao`、`bxgf`）、中英分词与旧版 GBK 自动识别，高分屏下可按 `Ctrl+=` / `Ctrl+-` 独立调整界面字号（`80%`–`150%`）。长文档内多处命中可用 `Alt+↑/↓` 步进切换，标注精确 PDF `第 N 页` 或语法高亮 `第 N 行`，按 **`Ctrl+Shift+Enter`** 直接在**你自选的编辑器**中打开 `file:line`（支持 VS Code、Antigravity IDE、Cursor、Windsurf、Trae、Zed、Sublime Text、Notepad++、JetBrains 全家桶及任意自定义程序）。
 
-担心把代码仓接进全文索引会体积爆炸？Dowse 默认尊重 **`.gitignore` / `.dowseignore`**，对超限大 CSV/日志仅截取**前 32 KB 头部**，自动跳过云盘未下载占位符，并提供 **4 套内置与可导出 JSON 规则预设**及 `dowse inspect` 干跑体检。
+担心把大代码仓加进来会卡顿或占空间？Dowse 默认遵守 **`.gitignore` / `.dowseignore`**，超大 CSV 和日志只读取**前 32 KB**，自动跳过网盘里未下载的在线占位文件，还自带 **4 套目录规则预设**与 `dowse inspect` 容量预估。
 
 <p align="center">
   <img src="../screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果、语法高亮预览、文内命中步进与行号跳转胶囊">
 </p>
 
-### 3. 一行命令，给 Claude Code / Codex / Antigravity 装上本机多模态记忆
+### 3. 一行命令接给 Claude Code / Codex / Antigravity，毫秒查本机资料
 
-不必折腾动辄上 GB 的本地向量模型，也不用让 Agent 拿裸 `filesystem` 在硬盘上盲 `grep`。接入只读 `dowse mcp` 后，你的编码助手可以直接响应：
+不用部署动辄上 GB 的本地向量库，也不用让 AI 助手在硬盘上漫无目的地扫文件。接入只读 `dowse mcp` 后，你的编码助手可以直接响应：
 
-- *“帮我修一下刚刚截的那张报错图。”*（`3.25 ms` `recent_files` 零关键词时间线 + 内联 OCR 文本）
-- *“找出我电脑里和限流有关的 PDF 方案和对应代码实现。”*（`<10 ms` RRF `multi_search` + `first_line`/`first_page` 与 `char_offset` 锚点跳读）
+- *“帮我修一下刚刚截的那张报错图。”*（`3.25 ms` 按修改时间找最新截图，直接附带图中文字）
+- *“找出我电脑里和限流有关的 PDF 方案和对应代码实现。”*（`<10 ms` 并发同义词检索，直接给出所在页码与代码行号）
 - *“根据这周改过的文档帮我起草周报。”*（内置 `weekly-work-digest` Prompt）
 
 **26 个真实项目、9,911 份文件实测（Windows）：**
@@ -142,19 +142,19 @@ cd crates\dowse-app && npm install && npx tauri build
 
 [查看完整测试方法、Token 节省对比与原始数据 →](../BENCHMARKS.md)
 
-**严格只读且默认防泄漏：** `read_file_chunk` 只读取已索引快照，内置不可绕过的**密钥防火墙**在索引阶段即阻断 `.env*`（放行 `.env.example`）、`.ssh`、`.aws`、`.kube`、`.npmrc`、`terraform.tfstate` 与私钥（`*.pem`、`*.key`、`id_rsa`）。
+**严格只读且自动避开敏感文件：** `read_file_chunk` 只读取已入库的内容，不会越权访问未添加的目录；建立索引时默认排除 `.env*`（保留 `.env.example`）、`.ssh`、`.aws`、`.kube`、`.npmrc`、`terraform.tfstate` 与私钥（`*.pem`、`*.key`、`id_rsa`）。
 
 ---
 
-## 一眼看懂定位差异
+## 和常见搜索工具的区别
 
 | 核心能力 | dowse | Everything | Windows 自带搜索 | 本地向量 RAG / 裸 grep |
 |---|---|---|---|---|
 | **开源且零遥测** | ✅ `MIT / Apache-2.0` | ❌ 闭源免费软件 | ❌ 系统内置 | ✅ 视方案而定 |
-| **持久化文档全文索引** | ✅ Tantivy BM25（`<15 ms`） | ⚠️ 1.4 按需 / 1.5α 内存 | ⚠️ 依赖 IFilter | ⚠️ 现扫慢或模型上 GB |
-| **截图与扫描 PDF 离线 OCR** | ✅ 系统原生 WinRT（`0 B` 模型） | ❌ 无原生 OCR | ❌ 几乎不可用 | ❌ 需额外搭 OCR 管线 |
+| **文档与代码内容搜索** | ✅ 本地持久索引（`<15 ms`） | ⚠️ 1.4 按需 / 1.5α 内存 | ⚠️ 依赖 IFilter | ⚠️ 现扫慢或模型上 GB |
+| **截图与扫描 PDF 识字** | ✅ 内置本机离线识别（无需另下模型） | ❌ 无原生 OCR | ❌ 几乎不可用 | ❌ 需额外搭 OCR 管线 |
 | **全局浮窗与编辑器跳行** | ✅ `Alt+\`` + 自选编辑器跳行 | ⚠️ 仅文件名窗口 | ⚠️ `Win` 键面板 | ❌ 仅命令行 / API |
-| **AI MCP 与密钥防火墙** | ✅ 6 工具 RRF MCP + `.env*` 隔离 | ❌ 仅 `es` 命令行 | ❌ 无 | ❌ 易扫进密钥 / 吃显存 |
+| **AI 接入与敏感文件隔离** | ✅ 只读 MCP + 自动排除 `.env*`/私钥 | ❌ 仅 `es` 命令行 | ❌ 无 | ❌ 易扫进密钥 / 吃显存 |
 | **安装包与运行时体量** | ✅ **约 15 MB** | ✅ 极轻 | ✅ 系统自带 | ❌ 1 GB+ 权重与运行时 |
 
 ---
@@ -173,6 +173,7 @@ cd crates\dowse-app && npm install && npx tauri build
 | `Ctrl+Enter` / `Ctrl+C` | 资源管理器定位 / 复制完整路径 |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | 筛选类型（`全部`/`文档`/`代码`/`图片`） / 排序 / 固定置顶 |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | 最大化 / 打开设置 / 快捷键速查 / 关闭或收起 |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 独立缩放界面字号（`80%`–`150%`，含小键盘） / 重置为 `100%` |
 
 **查询语法（桌面端、CLI、MCP 共用）：**
 

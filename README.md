@@ -7,7 +7,7 @@ English | [简体中文](docs/i18n/README.zh-CN.md) | [日本語](docs/i18n/READ
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>Search inside PDFs, scanned contracts, code, and screenshots as fast as filenames — ~15 MB, 100% offline, for you and your AI agents.</strong>
+  <strong>Instantly search inside your files — PDFs, Office docs, code, and screenshots — in ~15 MB, 100% offline, for you and your AI agents.</strong>
 </p>
 
 <p align="center">
@@ -89,11 +89,11 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ---
 
-## Why Dowse? Three Things Launchers & Vector RAG Can't Do
+## Why Dowse
 
-### 1. Offline OCR for Screenshots & Scanned PDFs — in ~15 MB with `0 B` Bundled Models
+### 1. Search Text Inside Screenshots & Scanned PDFs — Offline, in ~15 MB
 
-Chat error screenshots saved as `Screenshot (42).png` and stamped PDF contracts without a text layer are invisible to filename launchers. Dowse chains Windows' built-in `Windows.Data.Pdf` and `Windows.Media.Ocr` locally in the background (up to 25 pages/file) — **no GB-sized AI model downloads, no Copilot+ NPU required, and zero cloud uploads**.
+Chat error screenshots saved as `Screenshot (42).png` and scanned PDFs with no selectable text are invisible to filename launchers. Dowse uses Windows' built-in text recognition locally in the background (up to 25 pages per scanned PDF) — **no extra AI model downloads, no Copilot+ NPU required, and zero cloud uploads**.
 
 <p align="center">
   <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Dowse demo: find an error code inside a Slack screenshot via offline OCR and jump straight to the matching PDF policy">
@@ -103,18 +103,18 @@ Chat error screenshots saved as `Screenshot (42).png` and stamped PDF contracts 
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/ocr-preview.png" alt="Dowse image OCR preview with 1%-800% zoom viewer and highlighted OCR text drawer">
-      <br><sub><b>1%–800% Zoom Viewer &amp; OCR Drawer</b> — inspect tiny text and copy matched lines</sub>
+      <br><sub><b>1%–800% Zoom Viewer &amp; Text Panel</b> — inspect tiny text and copy matched lines</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/settings.png" alt="Dowse 3-tab Settings panel with General, Index & Rules, and AI / MCP">
-      <br><sub><b>3-Tab Settings (`Ctrl+,`)</b> — live themes, line-jump editor, multi-root &amp; 1-click MCP</sub>
+      <br><sub><b>3-Tab Settings (`Ctrl+,`)</b> — themes, 80%–150% UI zoom, line-jump editor, multi-folder &amp; 1-click MCP</sub>
     </td>
   </tr>
 </table>
 
-### 2. `Alt+\`` Full-Text in `<15 ms`, Straight to Your Editor's Line
+### 2. Press `Alt+\`` for Instant Previews, Then Jump Straight to the Matched Line
 
-Type Chinese pinyin (`baoxiao`, `bxgf`), CJK, legacy GBK, or English code symbols. Step across multiple hits inside long files (`Alt+↑/↓`) with exact `Page N` / syntax-highlighted `Line N` badges, then press **`Ctrl+Shift+Enter`** to jump straight to `file:line` in **your chosen editor** — VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDEs, or any custom app.
+Type Chinese pinyin (`baoxiao`, `bxgf`), CJK, legacy GBK, or English code symbols. Step across multiple hits inside long files (`Alt+↑/↓`) with exact `Page N` / syntax-highlighted `Line N` badges, scale the UI independently (`Ctrl+=` / `Ctrl+-`, `80%–150%`), and press **`Ctrl+Shift+Enter`** to jump straight to `file:line` in **your chosen editor** — VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDEs, or any custom app.
 
 Worried about giant code workspaces? Dowse honors **`.gitignore` / `.dowseignore`**, caps noisy logs/CSVs at a **32 KB head-only prefix**, skips cloud-only placeholders (OneDrive / iCloud / Synology), and ships with **4 built-in & shareable JSON rule presets** plus `dowse inspect` dry-runs.
 
@@ -122,12 +122,12 @@ Worried about giant code workspaces? Dowse honors **`.gitignore` / `.dowseignore
   <img src="docs/screenshots/hero.png" alt="Dowse desktop overlay showing live search results, syntax-highlighted preview, match stepper, and editor line-jump pill">
 </p>
 
-### 3. Local Multimodal Memory for AI Agents — Zero 1 GB Embeddings, Zero Secret Leaks
+### 3. Instant Local Search for AI Agents — Without 1 GB Models or Secret Leaks
 
-Stop burning context tokens with blind filesystem greps or heavy 1 GB local vector stacks. `dowse mcp` serves your local Tantivy + OCR snapshot over `stdio` so agents can handle prompts like:
+Stop burning context tokens with blind filesystem greps or heavy 1 GB local vector stacks. `dowse mcp` serves your local index over `stdio` so agents can handle prompts like:
 
-- *"Fix the error in the screenshot I just saved."* (`3.25 ms` `recent_files` timeline + inline OCR)
-- *"Find the rate-limiter PDF spec and matching implementation in this workspace."* (`<10 ms` RRF `multi_search` + `first_line`/`first_page` & `char_offset` jump reading)
+- *"Fix the error in the screenshot I just saved."* (`3.25 ms` recent-file lookup with extracted screenshot text)
+- *"Find the rate-limiter PDF spec and matching implementation in this workspace."* (`<10 ms` parallel synonym search with exact page & line locations)
 - *"Draft my weekly update from docs I edited this week."* (built-in `weekly-work-digest` prompt)
 
 **Measured on 26 real projects (9,911 files) on Windows:**
@@ -141,7 +141,7 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 
 [Full benchmark methodology, token breakdown & raw numbers →](docs/BENCHMARKS.md)
 
-**Strictly read-only & safe by design:** `read_file_chunk` only reads indexed snapshots, and an unbypassable **Secret Firewall** blocks `.env*` (allowing `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, and private keys (`*.pem`, `*.key`, `id_rsa`) at index time.
+**Strictly read-only & safe around secrets:** `read_file_chunk` only reads indexed text (never arbitrary paths on disk), and indexing automatically excludes `.env*` (allowing `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, and private keys (`*.pem`, `*.key`, `id_rsa`).
 
 ---
 
@@ -150,10 +150,10 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 | Capability | dowse | Everything | Windows Search | Local Vector RAG / raw grep |
 |---|---|---|---|---|
 | **Open source & zero telemetry** | ✅ `MIT / Apache-2.0` | ❌ Closed freeware | ❌ OS built-in | ✅ Varies |
-| **Persistent document full-text** | ✅ Tantivy BM25 (`<15 ms`) | ⚠️ 1.4 on-demand / 1.5α RAM | ⚠️ Depends on IFilters | ⚠️ Slow on-demand or GB weights |
-| **Offline screenshot & scanned PDF OCR** | ✅ Native WinRT (`0 B` models) | ❌ No native OCR | ⚠️ OS dependent | ❌ Requires extra OCR stack |
+| **Persistent document content search** | ✅ Local on-disk index (`<15 ms`) | ⚠️ 1.4 on-demand / 1.5α RAM | ⚠️ Depends on IFilters | ⚠️ Slow on-demand or GB weights |
+| **Screenshot & scanned PDF text** | ✅ Built-in offline recognition | ❌ No native OCR | ⚠️ OS dependent | ❌ Requires extra OCR stack |
 | **Hotkey overlay & editor line-jump** | ✅ `Alt+\`` + configurable editor | ⚠️ Filenames only | ⚠️ `Win` key UI | ❌ CLI / API only |
-| **AI MCP & Secret Firewall** | ✅ 6-tool RRF MCP + `.env*`/key guard | ❌ `es` CLI only | ❌ None | ❌ Greps secrets / heavy GPU |
+| **AI MCP & secret exclusion** | ✅ Read-only MCP + `.env*`/key guard | ❌ `es` CLI only | ❌ None | ❌ Greps secrets / heavy GPU |
 | **Footprint** | ✅ **~15 MB** installer | ✅ Tiny | ✅ OS built-in | ❌ 1 GB+ models & runtime |
 
 ---
@@ -172,6 +172,7 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 | `Ctrl+Enter` / `Ctrl+C` | Reveal in File Explorer / Copy full path |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | Type filter (`All`/`Docs`/`Code`/`Images`) / Sort / Pin window |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | Maximize / Settings / Shortcut sheet / Close or hide |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom UI size (`80%`–`150%`, numpad supported) / Reset to `100%` |
 
 **Query syntax (shared across overlay, CLI, and MCP):**
 

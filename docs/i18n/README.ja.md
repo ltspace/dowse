@@ -7,7 +7,7 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>PDF・スキャン契約書・コード・スクリーンショットの中身をファイル名と同じ速さで検索 — 約 15 MB・完全オフライン・あなたと AI エージェントのために。</strong>
+  <strong>PDF・Office 文書・コード・スクリーンショットの中身を即座に検索 — 約 15 MB・完全オフライン・あなたと AI エージェントのために。</strong>
 </p>
 
 <p align="center">
@@ -93,7 +93,7 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ### 1. 約 15 MB・追加モデル 0 B でスクリーンショットとスキャン PDF をオフライン OCR
 
-日付名だけのエラー画面スクショや、テキスト層のない押印済み PDF 契約書も検索可能。Windows 標準の `Windows.Data.Pdf` と `Windows.Media.Ocr` をバックグラウンドで連携し（1 ファイル最大 25 ページ）、**1 GB のモデルダウンロードも Copilot+ NPU もクラウド送信も不要**です。
+日付名だけのエラー画面スクショや、テキスト層のないスキャン PDF も検索可能。Windows 標準のテキスト認識をバックグラウンドで連携し（1 ファイル最大 25 ページ）、**1 GB のモデルダウンロードも Copilot+ NPU もクラウド送信も不要**です。
 
 <p align="center">
   <img src="../screenshots/demo-ocr-pdf.gif" alt="スクリーンショット内エラーコード ERR_TAX_403 を OCR 検索し該当 PDF 規定へ移動するデモ">
@@ -172,6 +172,7 @@ cd crates\dowse-app && npm install && npx tauri build
 | `Ctrl+Enter` / `Ctrl+C` | エクスプローラーで開く / フルパスをコピー |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | 種別フィルター（`すべて`/`文書`/`コード`/`画像`） / 並び替え / ピン留め |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | 最大化 / 設定 / ショートカット一覧 / 閉じる・隠す |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | UI ズーム（`80%`–`150%`、テンキー対応） / `100%` にリセット |
 
 **クエリ構文（UI・CLI・MCP 共通）：**
 

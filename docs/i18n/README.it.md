@@ -7,7 +7,7 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>Cerca dentro PDF, contratti scansionati, codice e schermate alla velocità di un nome file — ~15 MB, 100% offline, per te e i tuoi agenti IA.</strong>
+  <strong>Cerca all'istante dentro PDF, documenti Office, codice e schermate — ~15 MB, 100% offline, per te e i tuoi agenti IA.</strong>
 </p>
 
 <p align="center">
@@ -93,7 +93,7 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ### 1. OCR offline su schermate e PDF scansionati — in ~15 MB con `0 B` di modelli inclusi
 
-Gli screenshot salvati come `Screenshot (42).png` e i contratti PDF scansionati senza livello testo sono invisibili ai launcher di nomi file. Dowse integra localmente `Windows.Data.Pdf` e `Windows.Media.Ocr` in background (fino a 25 pagine/file) — **zero download di modelli da gigabyte, nessuna NPU Copilot+ richiesta, zero caricamenti cloud**.
+Gli screenshot salvati come `Screenshot (42).png` e i PDF scansionati senza livello testo sono invisibili ai launcher di nomi file. Dowse sfrutta il riconoscimento testo integrato di Windows in background (fino a 25 pagine/file) — **zero download di modelli da gigabyte, nessuna NPU Copilot+ richiesta, zero caricamenti cloud**.
 
 <p align="center">
   <img src="../screenshots/demo-ocr-pdf.gif" alt="Demo dowse che individua un codice di errore in uno screenshot Slack tramite OCR offline e apre il PDF corrispondente">
@@ -172,6 +172,7 @@ Smetti di sprecare token con `grep` alla cieca o pesanti stack vettoriali. Con `
 | `Ctrl+Enter` / `Ctrl+C` | Mostra in Esplora file / Copia percorso completo |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | Filtra tipo (`Tutti`/`Documenti`/`Codice`/`Immagini`) / Ordine / Fissa |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | Ingrandisci / Impostazioni / Riepilogo scorciatoie / Chiudi o nascondi |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom interfaccia (`80%`–`150%`, tastierino numerico supportato) / Ripristina `100%` |
 
 **Sintassi condivisa (UI, CLI e MCP):**
 

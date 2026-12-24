@@ -122,6 +122,7 @@
         <tr><td><code>Ctrl+D</code></td><td>Pin or unpin the window</td></tr>
         <tr><td><code>Ctrl+/</code></td><td>Show the in-app shortcut sheet</td></tr>
         <tr><td><code>Ctrl+,</code></td><td>Open Settings from anywhere in the window</td></tr>
+        <tr><td><code>Ctrl+=</code> / <code>Ctrl+-</code> / <code>Ctrl+0</code></td><td>Zoom UI size independently (<code>80%</code>–<code>150%</code>, numpad keys included) or reset to <code>100%</code></td></tr>
         <tr><td><code>Esc</code></td><td>Close the image zoom viewer, menu, or panel, then hide the search window</td></tr>
       </tbody>
     </table></div>
@@ -132,6 +133,7 @@
     <h3>General</h3>
     <ul>
       <li><strong>Appearance:</strong> switch live between <strong>Framed Sheet</strong> (light), <strong>Smoked Mica</strong> (dark), or <strong>System</strong> without summon flicker; the window stays opaque so text and code previews remain razor-sharp.</li>
+      <li><strong>UI zoom:</strong> scale Dowse independently from Windows display scaling (<code>80%</code>–<code>150%</code>) using <code>Ctrl+=</code> / <code>Ctrl+-</code> / <code>Ctrl+0</code> (including numpad keys) or the stepper here; persisted automatically in <code>config.json</code>.</li>
       <li><strong>Toggle shortcut &amp; startup:</strong> rebind the global hotkey (any Ctrl / Alt / Shift / Win modifier + main key) and toggle launch at Windows sign-in.</li>
       <li><strong>Line-jump editor:</strong> choose Auto, any detected editor (VS Code, Antigravity IDE, Cursor, PyCharm, etc.), a custom executable, or System default (disables line-jump pill); changes apply live without restarting.</li>
       <li><strong>Language &amp; window position:</strong> follow system or pin English / 中文 (restart required); reset custom dragged window coordinates back to the default center-top position in one click.</li>
@@ -167,7 +169,7 @@
     <p>You can hide the window while indexing or OCR is in progress. The tray tooltip and the progress view shown when you reopen Dowse reflect the current state.</p>
 
     <h2 id="ocr-privacy">Scanned PDFs, OCR, and privacy</h2>
-    <p>Dowse uses Windows’ built-in <code>Windows.Media.Ocr</code> engine locally for PNG, JPG, WebP, and BMP images, and automatically renders textless <strong>image-only scanned PDFs</strong> (stamped contracts, scanned invoices, notices, up to 25 pages per file) through native <code>Windows.Data.Pdf</code> into <code>Windows.Media.Ocr</code> in the background—adding zero bytes of bundled model bloat to the ~15 MB installer. With the <code>zh-Hans</code> Windows language pack installed, mixed Chinese and English text is recognized offline.</p>
+    <p>Dowse uses Windows’ built-in <code>Windows.Media.Ocr</code> engine locally for PNG, JPG, WebP, and BMP images, and automatically renders textless <strong>image-only scanned PDFs</strong> (contracts, invoices, notices, up to 25 pages per file) through native <code>Windows.Data.Pdf</code> into <code>Windows.Media.Ocr</code> in the background—adding zero bytes of bundled model bloat to the ~15 MB installer. With the <code>zh-Hans</code> Windows language pack installed, mixed Chinese and English text is recognized offline.</p>
     <div class="callout"><p><strong>Scanned PDF page budget &amp; boundaries.</strong> PDFs with embedded text layers are indexed in full with per-page numbers; textless scanned PDFs automatically OCR up to the first 25 pages per file to keep background CPU bounded; encrypted/password-protected files and legacy binary <code>.doc</code> / <code>.xls</code> / <code>.ppt</code> formats are skipped.</p></div>
     <p>File parsing, indexing, queries, and recent-search history stay on your device under <code>%LOCALAPPDATA%\dowse\data</code> by default (or your migrated folder). Because the index stores extracted text (with <code>.env*</code> and private keys excluded by the Secret Firewall), protect it as you would your source files. Dowse has zero telemetry and never uploads queries. See the full <a href="https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md">privacy policy</a>.</p>
 
