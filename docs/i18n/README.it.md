@@ -35,10 +35,10 @@
 
 ## Avvio rapido in 30 secondi
 
-### App Desktop (`Alt+\`` ovunque)
+### App Desktop (`` Alt+` `` ovunque)
 
 1. Scarica `dowse_*_x64-setup.exe` (`~15 MB`) dall'**[ultima release](https://github.com/ltspace/dowse/releases/latest)**.
-2. Avvialo e premi **`Alt+\``** — seleziona **Desktop / Documents / Downloads** in un clic (o scegli qualsiasi cartella).
+2. Avvialo e premi **`` Alt+` ``** — seleziona **Desktop / Documents / Downloads** in un clic (o scegli qualsiasi cartella).
 3. L'installer **aggiunge automaticamente la CLI `dowse` e il server `dowse mcp` al tuo `PATH` utente**.
 
 > [!NOTE]
@@ -112,7 +112,7 @@ Gli screenshot salvati come `Screenshot (42).png` e i PDF scansionati senza live
   </tr>
 </table>
 
-### 2. Full-text con `Alt+\`` in `<15 ms`, dritto alla riga del tuo editor
+### 2. Full-text con `` Alt+` `` in `<15 ms`, dritto alla riga del tuo editor
 
 Cerca nomi file in pinyin cinese (`baoxiao`, `bxgf`), testo CJK, codifica GBK o simboli di codice. Scorri le occorrenze nei file lunghi (`Alt+↑/↓`) con badge esatti `Page N` / `Line N` e premi **`Ctrl+Shift+Enter`** per aprire `file:line` direttamente nel **tuo editor preferito**: VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, IDE JetBrains o un eseguibile personalizzato.
 
@@ -152,7 +152,7 @@ Smetti di sprecare token con `grep` alla cieca o pesanti stack vettoriali. Con `
 | **Open source e zero telemetria** | ✅ `MIT / Apache-2.0` | ❌ Freeware chiuso | ❌ Integrato SO | ✅ Dipende |
 | **Full-text persistente sui documenti** | ✅ Tantivy BM25 (`<15 ms`) | ⚠️ 1.4 su richiesta / 1.5α RAM | ⚠️ Dipende da IFilter | ⚠️ Lento o modelli GB |
 | **OCR offline (schermate e PDF)** | ✅ WinRT nativo (`0 B` extra) | ❌ Nessun OCR | ❌ Quasi assente | ❌ Richiede OCR separato |
-| **Overlay e salto alla riga nell'editor** | ✅ `Alt+\`` + editor configurabile | ⚠️ Solo nomi file | ⚠️ Tasto `Win` | ❌ Solo CLI / API |
+| **Overlay e salto alla riga nell'editor** | ✅ `` Alt+` `` + editor configurabile | ⚠️ Solo nomi file | ⚠️ Tasto `Win` | ❌ Solo CLI / API |
 | **MCP per IA e firewall segreti** | ✅ MCP RRF 6 tool + `.env*` | ❌ Solo CLI `es` | ❌ Nessuno | ❌ Espone segreti / GPU |
 | **Impronta totale** | ✅ **~15 MB** | ✅ Minima | ✅ Di sistema | ❌ 1 GB+ modelli e runtime |
 
@@ -165,7 +165,7 @@ Smetti di sprecare token con `grep` alla cieca o pesanti stack vettoriali. Con `
 
 | Scorciatoia | Azione |
 |---|---|
-| `Alt+\`` | Mostra / nascondi overlay (personalizzabile) |
+| `` Alt+` `` | Mostra / nascondi overlay (personalizzabile) |
 | `Ctrl+Shift+Enter` (o clic su `Line N`) | Apri a `file:line` nell'editor configurato |
 | `Alt+↑` / `Alt+↓` | Scorri le occorrenze (`1 / N`) nel file attivo |
 | `↑` / `↓` / `Enter` | Seleziona (attraversa pagine da 50) / Apri con app predefinita |

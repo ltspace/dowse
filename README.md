@@ -7,7 +7,7 @@ English | [简体中文](docs/i18n/README.zh-CN.md) | [日本語](docs/i18n/READ
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>Instantly search inside your files — PDFs, Office docs, code, and screenshots — in ~15 MB, 100% offline, for you and your AI agents.</strong>
+  <strong>Search the text inside your PDFs, Office docs, code, and screenshots. A ~15 MB Windows app that works offline, for you and your AI agents.</strong>
 </p>
 
 <p align="center">
@@ -35,16 +35,16 @@ English | [简体中文](docs/i18n/README.zh-CN.md) | [日本語](docs/i18n/READ
 
 ## 30-Second Quick Start
 
-### Desktop App (`Alt+\`` anywhere)
+### Desktop app (`` Alt+` `` from anywhere)
 
 1. Download `dowse_*_x64-setup.exe` (`~15 MB`) from the **[Latest Release](https://github.com/ltspace/dowse/releases/latest)**.
-2. Run it and press **`Alt+\``** to summon the overlay — pick **Desktop / Documents / Downloads** in one click (or choose any work folder).
-3. The installer **bundles the `dowse` CLI & `dowse mcp` server into your user `PATH` automatically**.
+2. Run it, press **`` Alt+` ``** to open the overlay, and pick **Desktop / Documents / Downloads** (or any work folder) to index.
+3. The installer also puts the `dowse` CLI and the `dowse mcp` server on your user `PATH`.
 
 > [!NOTE]
-> The installer is currently unsigned; if Windows SmartScreen prompts on first run, click **More info → Run anyway** (or verify SHA-256 via `checksums.txt`).
+> The installer isn't code-signed yet. If Windows SmartScreen stops it on first run, click **More info → Run anyway**, or check its SHA-256 against `checksums.txt`.
 
-### Connect Your AI Agent (`dowse mcp`)
+### Connect your AI agent (`dowse mcp`)
 
 ```powershell
 claude mcp add --scope user dowse -- dowse mcp
@@ -67,15 +67,15 @@ codex mcp add dowse -- dowse mcp
 }
 ```
 
-**Install CLI via Cargo (Rust 1.89+):**
+**Install the CLI with Cargo (Rust 1.89+):**
 
 ```powershell
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*(Note: `crates.io` currently hosts `v0.10.0`; install from Git or a local checkout for `v1.5.2`+ features.)*
+*(`crates.io` still has `v0.10.0`. For `v1.5.2`+ features, install from Git or a local checkout.)*
 
-**Build desktop + CLI from source (Rust 1.89+ & Node.js LTS):**
+**Build the desktop app and CLI from source (Rust 1.89+ and Node.js LTS):**
 
 ```powershell
 git clone https://github.com/ltspace/dowse && cd dowse
@@ -89,11 +89,11 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ---
 
-## Why Dowse
+## Why dowse
 
-### 1. Search Text Inside Screenshots & Scanned PDFs — Offline, in ~15 MB
+### 1. Search the text in screenshots and scanned PDFs
 
-Chat error screenshots saved as `Screenshot (42).png` and scanned PDFs with no selectable text are invisible to filename launchers. Dowse uses Windows' built-in text recognition locally in the background (up to 25 pages per scanned PDF) — **no extra AI model downloads, no Copilot+ NPU required, and zero cloud uploads**.
+A chat screenshot saved as `Screenshot (42).png`. A scanned PDF with no selectable text. Filename launchers can't see what either one says. dowse runs the text recognition built into Windows in the background (up to 25 pages per scanned PDF). It runs on your own machine with what Windows already ships, so it works offline on any Windows PC, Copilot+ or not, and the images and their text stay on your disk.
 
 <p align="center">
   <img src="docs/screenshots/demo-ocr-pdf.gif" alt="Dowse demo: find an error code inside a Slack screenshot via offline OCR and jump straight to the matching PDF policy">
@@ -103,31 +103,31 @@ Chat error screenshots saved as `Screenshot (42).png` and scanned PDFs with no s
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/ocr-preview.png" alt="Dowse image OCR preview with 1%-800% zoom viewer and highlighted OCR text drawer">
-      <br><sub><b>1%–800% Zoom Viewer &amp; Text Panel</b> — inspect tiny text and copy matched lines</sub>
+      <br><sub><b>1%–800% zoom and text panel</b> — read tiny print, copy the matched lines</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/settings.png" alt="Dowse 3-tab Settings panel with General, Index & Rules, and AI / MCP">
-      <br><sub><b>3-Tab Settings (`Ctrl+,`)</b> — themes, 80%–150% UI zoom, line-jump editor, multi-folder &amp; 1-click MCP</sub>
+      <img src="docs/screenshots/settings.png" alt="Dowse 3-tab Settings panel with General, Index &amp; Rules, and AI / MCP">
+      <br><sub><b>Three-tab Settings (<code>Ctrl+,</code>)</b> — themes, 80%–150% UI zoom, line-jump editor, multiple folders, one-click MCP</sub>
     </td>
   </tr>
 </table>
 
-### 2. Press `Alt+\`` for Instant Previews, Then Jump Straight to the Matched Line
+### 2. Press `` Alt+` ``, preview the hit, open the exact line
 
-Type Chinese pinyin (`baoxiao`, `bxgf`), CJK, legacy GBK, or English code symbols. Step across multiple hits inside long files (`Alt+↑/↓`) with exact `Page N` / syntax-highlighted `Line N` badges, scale the UI independently (`Ctrl+=` / `Ctrl+-`, `80%–150%`), and press **`Ctrl+Shift+Enter`** to jump straight to `file:line` in **your chosen editor** — VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDEs, or any custom app.
+Type pinyin (`baoxiao`, `bxgf`), Chinese, Japanese or Korean text, words from legacy GBK files, or code symbols. In a long file, `Alt+↑/↓` steps through the hits, each tagged with its `Page N` or syntax-highlighted `Line N`. **`Ctrl+Shift+Enter`** opens `file:line` in the editor you pick: VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDEs, or any custom app. `Ctrl+=` / `Ctrl+-` scales the UI on its own, from `80%` to `150%`.
 
-Worried about giant code workspaces? Dowse honors **`.gitignore` / `.dowseignore`**, caps noisy logs/CSVs at a **32 KB head-only prefix**, skips cloud-only placeholders (OneDrive / iCloud / Synology), and ships with **4 built-in & shareable JSON rule presets** plus `dowse inspect` dry-runs.
+Big code workspaces stay manageable. dowse follows **`.gitignore` / `.dowseignore`**, reads only the first **32 KB** of noisy logs and CSVs, and skips cloud-only placeholders (OneDrive / iCloud / Synology). It comes with **4 rule presets** you can share as JSON, and `dowse inspect` shows what a folder would add to the index before you commit to it.
 
 <p align="center">
   <img src="docs/screenshots/hero.png" alt="Dowse desktop overlay showing live search results, syntax-highlighted preview, match stepper, and editor line-jump pill">
 </p>
 
-### 3. Instant Local Search for AI Agents — Without 1 GB Models or Secret Leaks
+### 3. Give AI agents a local index instead of a 1 GB model
 
-Stop burning context tokens with blind filesystem greps or heavy 1 GB local vector stacks. `dowse mcp` serves your local index over `stdio` so agents can handle prompts like:
+Left alone, an agent greps the disk file by file, or leans on a local vector stack that weighs a gigabyte. `dowse mcp` serves the index you already have over `stdio`, so an agent can handle requests like:
 
-- *"Fix the error in the screenshot I just saved."* (`3.25 ms` recent-file lookup with extracted screenshot text)
-- *"Find the rate-limiter PDF spec and matching implementation in this workspace."* (`<10 ms` parallel synonym search with exact page & line locations)
+- *"Fix the error in the screenshot I just saved."* (`3.25 ms` recent-file lookup that returns the screenshot's text)
+- *"Find the rate-limiter PDF spec and matching implementation in this workspace."* (`<10 ms` parallel synonym search, with page and line numbers)
 - *"Draft my weekly update from docs I edited this week."* (built-in `weekly-work-digest` prompt)
 
 **Measured on 26 real projects (9,911 files) on Windows:**
@@ -141,20 +141,20 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 
 [Full benchmark methodology, token breakdown & raw numbers →](docs/BENCHMARKS.md)
 
-**Strictly read-only & safe around secrets:** `read_file_chunk` only reads indexed text (never arbitrary paths on disk), and indexing automatically excludes `.env*` (allowing `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, and private keys (`*.pem`, `*.key`, `id_rsa`).
+**Read-only, and it keeps away from secrets.** `read_file_chunk` reads only text that is already in the index, never an arbitrary path on disk. These files are never indexed: `.env*` (except `.env.example`), `.ssh`, `.aws`, `.kube`, `.npmrc`, `terraform.tfstate`, and private keys (`*.pem`, `*.key`, `id_rsa`).
 
 ---
 
-## At-a-Glance Comparison
+## How it compares
 
-| Capability | dowse | Everything | Windows Search | Local Vector RAG / raw grep |
+| | dowse | Everything | Windows Search | Local vector RAG / raw grep |
 |---|---|---|---|---|
-| **Open source & zero telemetry** | ✅ `MIT / Apache-2.0` | ❌ Closed freeware | ❌ OS built-in | ✅ Varies |
-| **Persistent document content search** | ✅ Local on-disk index (`<15 ms`) | ⚠️ 1.4 on-demand / 1.5α RAM | ⚠️ Depends on IFilters | ⚠️ Slow on-demand or GB weights |
-| **Screenshot & scanned PDF text** | ✅ Built-in offline recognition | ❌ No native OCR | ⚠️ OS dependent | ❌ Requires extra OCR stack |
-| **Hotkey overlay & editor line-jump** | ✅ `Alt+\`` + configurable editor | ⚠️ Filenames only | ⚠️ `Win` key UI | ❌ CLI / API only |
-| **AI MCP & secret exclusion** | ✅ Read-only MCP + `.env*`/key guard | ❌ `es` CLI only | ❌ None | ❌ Greps secrets / heavy GPU |
-| **Footprint** | ✅ **~15 MB** installer | ✅ Tiny | ✅ OS built-in | ❌ 1 GB+ models & runtime |
+| **Open source / telemetry** | Yes, MIT / Apache-2.0; no telemetry | No, closed freeware | No, part of Windows | Varies |
+| **Searches file contents** | Yes, local on-disk index, `<15 ms` | 1.4: on demand; 1.5α: kept in RAM | Depends on installed IFilters | Slow scans, or GB-sized models |
+| **Text in screenshots and scanned PDFs** | Yes, Windows' built-in OCR (up to 25 scanned PDF pages) | No | Depends on the OS | Needs a separate OCR setup |
+| **Hotkey overlay, jump to line** | `` Alt+` `` overlay; opens the line in your chosen editor | Filenames only | `Win` key menu | CLI / API only |
+| **AI agent access** | Read-only MCP; `.env*` and private keys stay out of the index | `es` CLI only | No | grep reads secrets; vector stacks want a GPU |
+| **Size** | ~15 MB installer | Tiny | Built into Windows | 1 GB+ models and runtime |
 
 ---
 
@@ -165,25 +165,25 @@ Stop burning context tokens with blind filesystem greps or heavy 1 GB local vect
 
 | Shortcut | Action |
 |---|---|
-| `Alt+\`` | Summon / hide overlay (rebindable in Settings) |
-| `Ctrl+Shift+Enter` (or click `Line N`) | Open file at `file:line` in your configured editor |
-| `Alt+↑` / `Alt+↓` | Step between multiple matches (`1 / N`) inside a file |
-| `↑` / `↓` / `Enter` | Select result (crosses 50-item pages) / Open with default app |
+| `` Alt+` `` | Show / hide the overlay (rebindable in Settings) |
+| `Ctrl+Shift+Enter` (or click `Line N`) | Open `file:line` in your configured editor |
+| `Alt+↑` / `Alt+↓` | Step between matches (`1 / N`) inside a file |
+| `↑` / `↓` / `Enter` | Select a result (crosses 50-item pages) / Open with the default app |
 | `Ctrl+Enter` / `Ctrl+C` | Reveal in File Explorer / Copy full path |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | Type filter (`All`/`Docs`/`Code`/`Images`) / Sort / Pin window |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | Maximize / Settings / Shortcut sheet / Close or hide |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom UI size (`80%`–`150%`, numpad supported) / Reset to `100%` |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | UI zoom (`80%`–`150%`, numpad works) / Reset to `100%` |
 
-**Query syntax (shared across overlay, CLI, and MCP):**
+**Query syntax (same in the overlay, CLI, and MCP):**
 
 | Syntax | Meaning | Example |
 |---|---|---|
-| Space, `,`, or `，` | Multi-term AND (commas in quotes stay literal) | `quarterly budget`, `"dog", "cat"` |
-| `"..."` | Exact phrase match | `"rate limiter"`, `"精确短语"` |
-| `text:` / `content:` | Match body & OCR text only (skip filename-only hits) | `text:deadline`, `content:"dark mode"` |
+| Space, `,`, or `，` | All terms must match (commas inside quotes are literal) | `quarterly budget`, `"dog", "cat"` |
+| `"..."` | Exact phrase | `"rate limiter"`, `"精确短语"` |
+| `text:` / `content:` | Match body and OCR text only (ignore filename-only hits) | `text:deadline`, `content:"dark mode"` |
 | `path:` / `ext:` | Match path tokens / filter by extension | `path:reports ext:md` |
 | `mtime:` / `size:` | Filter by modified date or size (`b`/`kb`/`mb`/`gb`) | `mtime:>=2026-01 size:<500kb` |
-| `OR` / `-term` / `NOT` | Uppercase `OR` disjunction; exclude terms | `a OR b`, `proposal -draft` |
+| `OR` / `-term` / `NOT` | Uppercase `OR` for either; exclude terms | `a OR b`, `proposal -draft` |
 | Chinese pinyin | Match Chinese filenames by full pinyin or initials | `bxgf`, `baoxiao`, `yinhang` |
 
 </details>
@@ -205,8 +205,8 @@ dowse watch                                         # foreground file watcher + 
 dowse mcp                                           # start read-only stdio MCP server
 ```
 
-- **Formats**: PDF (text layers + 25-page scanned OCR fallback), Office Open XML (`docx`/`xlsx`/`pptx` with 32 MB/96 MB zip-bomb caps), Jupyter `.ipynb` cells (skipping base64 images), 78 code/config/shader formats (`rs`, `py`, `ts`, `svelte`, `astro`, `tf`, `wgsl`, etc.), extensionless `Dockerfile`/`Makefile`/`Justfile`, UTF-8 BOM & GBK auto-detection (`chardetng`), and PNG/JPG/WebP/BMP offline OCR.
-- **Built-in protection**: Skips `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `.gitignore`/`.dowseignore` matches, `exclude_exts`, oversized text over cap (default 32 KB prefix), dehydrated cloud placeholders, and `.env*`/private key secrets.
+- **Formats**: PDF (text layers, plus OCR for up to 25 pages of scanned PDFs), Office Open XML (`docx`/`xlsx`/`pptx`, with 32 MB/96 MB zip-bomb caps), Jupyter `.ipynb` cells (base64 images skipped), 78 code/config/shader formats (`rs`, `py`, `ts`, `svelte`, `astro`, `tf`, `wgsl`, etc.), extensionless `Dockerfile`/`Makefile`/`Justfile`, UTF-8 BOM and GBK detection (`chardetng`), and offline OCR for PNG/JPG/WebP/BMP.
+- **Skipped by default**: `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `.gitignore`/`.dowseignore` matches, `exclude_exts`, text past the size cap (first 32 KB kept by default), dehydrated cloud placeholders, and `.env*`/private-key secrets.
 
 </details>
 
@@ -216,7 +216,7 @@ dowse mcp                                           # start read-only stdio MCP 
 | Tool | Purpose | Key capabilities |
 |---|---|---|
 | `multi_search` | Parallel synonym search | 1–10 queries fused via RRF (`k=60`) in `<10 ms`; `ext`, `exclude_ext`, `path_prefix`, `exclude_path`, `first_line`/`first_page` |
-| `recent_files` | Zero-keyword timeline | `"30m"`/`"24h"`/`"7d"`, `kind="image"`/`"text"`, `ext`, `path_prefix`, inline OCR/text excerpts |
+| `recent_files` | Timeline, no keywords needed | `"30m"`/`"24h"`/`"7d"`, `kind="image"`/`"text"`, `ext`, `path_prefix`, inline OCR/text excerpts |
 | `search` | Deterministic BM25 | Full query syntax + `path_prefix`, `exclude_path`, `ext`/`exclude_ext`, sorting, `first_line`/`first_page` |
 | `preview` | Hit window anchors | Highlighted `«»` windows with PDF `page`, code `line`, and Unicode `char_offset` |
 | `read_file_chunk` | Snapshot reader | `offset_chars` + `max_chars` (`1..=8000`) from indexed snapshots only |
@@ -236,20 +236,26 @@ Built-in MCP prompts (`AI / MCP` tab in `Ctrl+,` Settings): `inspect-latest-scre
 <details>
 <summary><b>Architecture, Design Docs &amp; Roadmap</b></summary>
 
-- **Two crates**: `dowse` (Tantivy BM25 + RRF core, `jieba`/pinyin, `chardetng`, extractors, Secret Firewall, WinRT OCR, CLI & MCP) and `dowse-app` (Tauri 2 + Svelte 5 desktop overlay depending strictly on the library core).
-- **Two-tier sync**: Live file-watching (`500 ms` debounce) + startup reconciliation, transparently upgrading to NTFS MFT / USN Journal under admin rights; generational atomic rebuilds (`active_generation`) and safe `copy → verify → switch` storage migration.
+- **Two crates**: `dowse` (Tantivy BM25 + RRF core, `jieba`/pinyin, `chardetng`, extractors, Secret Firewall, WinRT OCR, CLI & MCP) and `dowse-app` (Tauri 2 + Svelte 5 desktop overlay that talks to the core only through the library API).
+- **Two-tier sync**: live file watching (`500 ms` debounce) plus startup reconciliation, upgrading to NTFS MFT / USN Journal when run as admin. Full rebuilds switch generations atomically (`active_generation`), and moving the index to another drive goes `copy → verify → switch`.
 - **Design docs (Chinese)**: [M2 — Overlay](docs/DESIGN-M2-浮窗.md) · [M3 — Incremental Indexing](docs/DESIGN-M3-增量索引.md) · [M4 — OCR Pipeline](docs/DESIGN-M4-OCR管线.md) · [M5 — MCP Server](docs/DESIGN-M5-MCP.md) · [M6 — NTFS Fast Path](docs/DESIGN-M6-NTFS快速层.md) · [M7 — Multi-Root Indexing](docs/DESIGN-M7-多根索引.md)
-- **Roadmap**: M1–M8 + workspace hygiene, presets, `inspect`, per-root overrides, configurable editor line-jump & UI polish (`v1.5.2`) · Semantic search / hybrid ranking (exploring).
+- **Roadmap**: shipped in `v1.5.2`: M1–M8, workspace hygiene, presets, `inspect`, per-root overrides, configurable editor line-jump, UI polish · exploring: semantic search / hybrid ranking.
 
 </details>
 
 ---
 
-## Privacy, Contributing & License
+## Privacy
 
-Your index and config stay strictly on your machine (`%LOCALAPPDATA%\dowse\data` by default, movable in Settings). Zero network requests, zero telemetry, verifiable SHA-256 `checksums.txt` on every release. See [PRIVACY.md](docs/PRIVACY.md).
+Your index and settings stay on your machine (`%LOCALAPPDATA%\dowse\data` by default; you can move it in Settings). dowse sends nothing over the network and collects no telemetry. Every release ships a SHA-256 `checksums.txt` you can verify. See [PRIVACY.md](docs/PRIVACY.md).
 
-Contributions and feedback are welcome — see [CONTRIBUTING.md](.github/CONTRIBUTING.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+## Contributing
+
+Issues, pull requests, and feedback are welcome. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
 ## A note
 
@@ -278,5 +284,5 @@ just as much.
 ---
 
 <p align="center">
-  If dowse helps you find what matters faster, consider giving it a ⭐ on GitHub or <a href="https://github.com/ltspace/dowse/issues">sharing feedback</a>.
+  If dowse saves you some digging, a ⭐ on GitHub or a note in <a href="https://github.com/ltspace/dowse/issues">Issues</a> helps.
 </p>

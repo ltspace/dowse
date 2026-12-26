@@ -7,7 +7,7 @@
 <h1 align="center">dowse</h1>
 
 <p align="center">
-  <strong>秒搜电脑里的文件内容 —— 不管是 PDF、Office 文档、代码还是截图。约 15 MB，全程离线，你和 AI 助手都能用。</strong>
+  <strong>搜 PDF、Office 文档、代码和截图里的文字。约 15 MB 的 Windows 应用，断网也能用，你自己用，也给 AI 助手用。</strong>
 </p>
 
 <p align="center">
@@ -36,14 +36,14 @@
 
 ## 30 秒快速上手
 
-### 桌面端（随时按 `Alt+\``）
+### 桌面端（随时按 `` Alt+` ``）
 
-1. 前往 **[GitHub Releases](https://github.com/ltspace/dowse/releases/latest)** 下载 `dowse_*_x64-setup.exe`（约 `15 MB`）。
-2. 安装后随时按 **`Alt+\``** 呼出浮窗，一键勾选**桌面 / 文档 / 下载**或任意工作目录即可开始搜索。
-3. 安装包**自动捆绑 `dowse` CLI 与 `dowse mcp` 并写入用户 `PATH`**，装完就能在终端或 AI 客户端里调用。
+1. 从 **[GitHub Releases](https://github.com/ltspace/dowse/releases/latest)** 下载 `dowse_*_x64-setup.exe`（约 `15 MB`）。
+2. 安装后按 **`` Alt+` ``** 呼出浮窗，勾选**桌面 / 文档 / 下载**或任意工作目录，就能开始搜。
+3. 安装包会一并装好 `dowse` CLI 和 `dowse mcp`，并加入用户 `PATH`，终端和 AI 客户端里都能调用。
 
 > [!NOTE]
-> 安装包暂未做商业代码签名，首次运行若遇 Windows SmartScreen 提示，点**更多信息 → 仍要运行**即可（也可对照发布页 `checksums.txt` 核验 SHA-256）。
+> 安装包还没有代码签名。首次运行如果被 Windows SmartScreen 拦下，点**更多信息 → 仍要运行**；也可以用发布页的 `checksums.txt` 核对 SHA-256。
 
 ### 一行命令接入 AI Agent（`dowse mcp`）
 
@@ -68,13 +68,13 @@ codex mcp add dowse -- dowse mcp
 }
 ```
 
-**通过 Cargo 安装最新 CLI（Rust 1.89+）：**
+**用 Cargo 安装最新 CLI（Rust 1.89+）：**
 
 ```powershell
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*（说明：`crates.io` 当前为 `v0.10.0`；如需最新功能请从 Git 或本地源码安装。）*
+*（`crates.io` 上目前还是 `v0.10.0`；要用 `v1.5.2` 及以后的功能，请从 Git 或本地源码安装。）*
 
 **从源码构建桌面端与 CLI（需要 Rust 1.89+ 与 Node.js LTS）：**
 
@@ -90,11 +90,11 @@ cd crates\dowse-app && npm install && npx tauri build
 
 ---
 
-## 核心亮点
+## 为什么用 dowse
 
-### 1. 截图和扫描版 PDF 里的字，不用联网也能直接搜
+### 1. 截图和扫描版 PDF 里的字，断网也能搜
 
-聊天报错截图文件名往往只剩一串日期，扫描出来的 PDF 文档里也没有现成文字。Dowse 调用 Windows 系统自带的本机识字能力在后台提取文字（扫描 PDF 自动识别前 25 页）——**不上传云端、不用额外下载几百 MB 的识别模型，也不需要 Copilot+ NPU**。
+聊天里存下的报错截图，文件名往往只剩一串日期；扫描出来的 PDF，里面没有能选中的文字。只认文件名的搜索工具，看不到它们写了什么。dowse 在后台调用 Windows 自带的文字识别提取文字（扫描版 PDF 识别前 25 页）。识别在本机完成，图片和文字都留在你的硬盘上；用的是系统现成的能力，普通 Windows 电脑就能跑，不挑 Copilot+ PC。
 
 <p align="center">
   <img src="../screenshots/demo-ocr-pdf.zh-CN.gif" alt="dowse 实景演示：输入「报销 发票」秒搜微信报销驳回截图中的 OCR 文字，放大核对细节并下切至中文 PDF 财务制度">
@@ -104,31 +104,31 @@ cd crates\dowse-app && npm install && npx tauri build
   <tr>
     <td width="50%" align="center">
       <img src="../screenshots/ocr-preview.zh-CN.png" alt="dowse 图片 OCR 预览：1%–800% 缩放查看器与高亮 OCR 文本抽屉">
-      <br><sub><b>1%–800% 放大看图与文字提取</b> — 密排小字放大核对，一键复制图中文字</sub>
+      <br><sub><b>1%–800% 放大看图与文字提取</b> — 小字放大核对，一键复制图中文字</sub>
     </td>
     <td width="50%" align="center">
       <img src="../screenshots/settings.zh-CN.png" alt="dowse 三栏设置面板（通用、索引与规则、AI / MCP）">
-      <br><sub><b>三栏设置（<code>Ctrl+,</code>）</b> — 主题与 80%–150% 字号缩放、跳行编辑器、多文件夹与一键接入 AI</sub>
+      <br><sub><b>三栏设置（<code>Ctrl+,</code>）</b> — 主题、80%–150% 字号缩放、跳行编辑器、多文件夹、一键接入 AI</sub>
     </td>
   </tr>
 </table>
 
-### 2. 按 `Alt+\`` 毫秒搜出原文，一键跳到编辑器对应行
+### 2. 按 `` Alt+` `` 预览原文，一键跳到编辑器对应行
 
-支持中文全拼/首字母搜文件名（`baoxiao`、`bxgf`）、中英分词与旧版 GBK 自动识别，高分屏下可按 `Ctrl+=` / `Ctrl+-` 独立调整界面字号（`80%`–`150%`）。长文档内多处命中可用 `Alt+↑/↓` 步进切换，标注精确 PDF `第 N 页` 或语法高亮 `第 N 行`，按 **`Ctrl+Shift+Enter`** 直接在**你自选的编辑器**中打开 `file:line`（支持 VS Code、Antigravity IDE、Cursor、Windsurf、Trae、Zed、Sublime Text、Notepad++、JetBrains 全家桶及任意自定义程序）。
+文件名可以用全拼或首字母搜（`baoxiao`、`bxgf`），中英文混排和旧版 GBK 编码的文件也能搜。长文档里有多处命中时，用 `Alt+↑/↓` 逐个切换，每处都标出 PDF `第 N 页` 或带语法高亮的 `第 N 行`。按 **`Ctrl+Shift+Enter`**，会在你选定的编辑器里打开 `file:line`，支持 VS Code、Antigravity IDE、Cursor、Windsurf、Trae、Zed、Sublime Text、Notepad++、JetBrains 系列 IDE 和任意自定义程序。高分屏下可以用 `Ctrl+=` / `Ctrl+-` 单独调界面字号（`80%`–`150%`）。
 
-担心把大代码仓加进来会卡顿或占空间？Dowse 默认遵守 **`.gitignore` / `.dowseignore`**，超大 CSV 和日志只读取**前 32 KB**，自动跳过网盘里未下载的在线占位文件，还自带 **4 套目录规则预设**与 `dowse inspect` 容量预估。
+担心大代码仓拖慢电脑、占满硬盘？dowse 默认遵守 **`.gitignore` / `.dowseignore`**，超大的 CSV 和日志只读**前 32 KB**，网盘里还没下载到本地的占位文件会跳过。另有 **4 套目录规则预设**，可以导出成 JSON 分享；加目录之前，可以先用 `dowse inspect` 估一下会收录多少。
 
 <p align="center">
   <img src="../screenshots/hero.zh-CN.png" alt="dowse 中文桌面浮窗，展示实时搜索结果、语法高亮预览、文内命中步进与行号跳转胶囊">
 </p>
 
-### 3. 一行命令接给 Claude Code / Codex / Antigravity，毫秒查本机资料
+### 3. 一行命令接给 Claude Code / Codex / Antigravity，毫秒级查本机资料
 
-不用部署动辄上 GB 的本地向量库，也不用让 AI 助手在硬盘上漫无目的地扫文件。接入只读 `dowse mcp` 后，你的编码助手可以直接响应：
+AI 助手找本机资料，要么在硬盘上一个个文件地 grep，要么得先部署上 GB 的本地向量库。接入只读的 `dowse mcp` 后，它查的是你已经建好的索引，可以处理这样的请求：
 
-- *“帮我修一下刚刚截的那张报错图。”*（`3.25 ms` 按修改时间找最新截图，直接附带图中文字）
-- *“找出我电脑里和限流有关的 PDF 方案和对应代码实现。”*（`<10 ms` 并发同义词检索，直接给出所在页码与代码行号）
+- *“帮我修一下刚刚截的那张报错图。”*（`3.25 ms` 按修改时间找到最新截图，连同图中文字一起返回）
+- *“找出我电脑里和限流有关的 PDF 方案和对应代码实现。”*（`<10 ms` 并发同义词检索，给出所在页码和代码行号）
 - *“根据这周改过的文档帮我起草周报。”*（内置 `weekly-work-digest` Prompt）
 
 **26 个真实项目、9,911 份文件实测（Windows）：**
@@ -142,20 +142,20 @@ cd crates\dowse-app && npm install && npx tauri build
 
 [查看完整测试方法、Token 节省对比与原始数据 →](../BENCHMARKS.md)
 
-**严格只读且自动避开敏感文件：** `read_file_chunk` 只读取已入库的内容，不会越权访问未添加的目录；建立索引时默认排除 `.env*`（保留 `.env.example`）、`.ssh`、`.aws`、`.kube`、`.npmrc`、`terraform.tfstate` 与私钥（`*.pem`、`*.key`、`id_rsa`）。
+**只读，也不碰敏感文件。** `read_file_chunk` 只读已经收录的内容，读不到你没添加的目录。以下文件默认不收录：`.env*`（`.env.example` 除外）、`.ssh`、`.aws`、`.kube`、`.npmrc`、`terraform.tfstate` 和私钥（`*.pem`、`*.key`、`id_rsa`）。
 
 ---
 
 ## 和常见搜索工具的区别
 
-| 核心能力 | dowse | Everything | Windows 自带搜索 | 本地向量 RAG / 裸 grep |
+| | dowse | Everything | Windows 自带搜索 | 本地向量 RAG / 裸 grep |
 |---|---|---|---|---|
-| **开源且零遥测** | ✅ `MIT / Apache-2.0` | ❌ 闭源免费软件 | ❌ 系统内置 | ✅ 视方案而定 |
-| **文档与代码内容搜索** | ✅ 本地持久索引（`<15 ms`） | ⚠️ 1.4 按需 / 1.5α 内存 | ⚠️ 依赖 IFilter | ⚠️ 现扫慢或模型上 GB |
-| **截图与扫描 PDF 识字** | ✅ 内置本机离线识别（无需另下模型） | ❌ 无原生 OCR | ❌ 几乎不可用 | ❌ 需额外搭 OCR 管线 |
-| **全局浮窗与编辑器跳行** | ✅ `Alt+\`` + 自选编辑器跳行 | ⚠️ 仅文件名窗口 | ⚠️ `Win` 键面板 | ❌ 仅命令行 / API |
-| **AI 接入与敏感文件隔离** | ✅ 只读 MCP + 自动排除 `.env*`/私钥 | ❌ 仅 `es` 命令行 | ❌ 无 | ❌ 易扫进密钥 / 吃显存 |
-| **安装包与运行时体量** | ✅ **约 15 MB** | ✅ 极轻 | ✅ 系统自带 | ❌ 1 GB+ 权重与运行时 |
+| **开源 / 遥测** | 开源（MIT / Apache-2.0），没有遥测 | 闭源免费软件 | 系统内置，不开源 | 视方案而定 |
+| **搜文档和代码内容** | 支持，本地持久索引，`<15 ms` | 1.4 按需扫描 / 1.5α 放在内存 | 取决于 IFilter | 现扫很慢，或要上 GB 的模型 |
+| **截图与扫描 PDF 里的字** | 支持，Windows 自带文字识别（扫描 PDF 识别前 25 页） | 不支持 | 基本不可用 | 要另搭 OCR |
+| **全局浮窗与编辑器跳行** | `` Alt+` `` 浮窗，跳到自选编辑器的对应行 | 只有文件名窗口 | `Win` 键面板 | 只有命令行 / API |
+| **接入 AI** | 只读 MCP，默认不收录 `.env*` 和私钥 | 只有 `es` 命令行 | 不支持 | grep 会读到密钥，向量库吃显存 |
+| **体积** | 安装包约 15 MB | 很小 | 系统自带 | 1 GB+ 模型与运行时 |
 
 ---
 
@@ -166,25 +166,25 @@ cd crates\dowse-app && npm install && npx tauri build
 
 | 快捷键 | 操作 |
 |---|---|
-| `Alt+\`` | 呼出 / 隐藏浮窗（可在设置中改键） |
-| `Ctrl+Shift+Enter`（或点 `第 N 行` 胶囊） | 在设置的默认编辑器中直达 `file:line` |
+| `` Alt+` `` | 呼出 / 隐藏浮窗（可在设置中改键） |
+| `Ctrl+Shift+Enter`（或点 `第 N 行` 胶囊） | 在设置好的编辑器中打开 `file:line` |
 | `Alt+↑` / `Alt+↓` | 在同一文件的多处命中（`1 / N`）之间跳转 |
-| `↑` / `↓` / `Enter` | 上下选择（自动跨 50 条分页） / 默认程序打开 |
-| `Ctrl+Enter` / `Ctrl+C` | 资源管理器定位 / 复制完整路径 |
+| `↑` / `↓` / `Enter` | 上下选择（自动跨 50 条分页） / 用默认程序打开 |
+| `Ctrl+Enter` / `Ctrl+C` | 在资源管理器中定位 / 复制完整路径 |
 | `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | 筛选类型（`全部`/`文档`/`代码`/`图片`） / 排序 / 固定置顶 |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | 最大化 / 打开设置 / 快捷键速查 / 关闭或收起 |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 独立缩放界面字号（`80%`–`150%`，含小键盘） / 重置为 `100%` |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 缩放界面字号（`80%`–`150%`，小键盘也可用） / 重置为 `100%` |
 
-**查询语法（桌面端、CLI、MCP 共用）：**
+**查询语法（桌面端、CLI、MCP 通用）：**
 
 | 语法 | 效果 | 示例 |
 |---|---|---|
-| 空格、`,` 或 `，` | 多词 AND（引号内逗号保持字面量） | `季度 预算`、`"dog", "cat"` |
+| 空格、`,` 或 `，` | 多个词同时命中（引号内的逗号按字面处理） | `季度 预算`、`"dog", "cat"` |
 | `"..."` | 精确短语匹配 | `"rate limiter"`、`"精确短语"` |
-| `text:` / `content:` | 仅搜正文与图片 OCR 文字（排除纯文件名命中） | `text:deadline`、`content:"dark mode"` |
-| `path:` / `ext:` | 路径词匹配 / 限定扩展名 | `path:reports ext:md` |
-| `mtime:` / `size:` | 修改时间与文件体积筛选（`b`/`kb`/`mb`/`gb`） | `mtime:>=2026-01 size:<500kb` |
-| `OR` / `-词` / `NOT` | 大写 `OR` 或逻辑 / 排除关键词 | `a OR b`、`方案 -草稿` |
+| `text:` / `content:` | 只搜正文与图片 OCR 文字（不算纯文件名命中） | `text:deadline`、`content:"dark mode"` |
+| `path:` / `ext:` | 匹配路径中的词 / 限定扩展名 | `path:reports ext:md` |
+| `mtime:` / `size:` | 按修改时间、文件大小筛选（`b`/`kb`/`mb`/`gb`） | `mtime:>=2026-01 size:<500kb` |
+| `OR` / `-词` / `NOT` | 大写 `OR` 表示“或” / 排除关键词 | `a OR b`、`方案 -草稿` |
 | 中文文件名拼音 | 全拼或首字母匹配（含常见多音字） | `bxgf`、`baoxiao`、`yinhang` |
 
 </details>
@@ -206,24 +206,24 @@ dowse watch                                         # 前台文件监听 + 后�
 dowse mcp                                           # 启动基于 stdio 的只读 MCP 服务
 ```
 
-- **支持格式**：PDF（内嵌文本 + 纯图片扫描件前 25 页离线 OCR）、Office Open XML（`docx` / `xlsx` / `pptx`，带 32 MB/96 MB 防压缩炸弹上限）、Jupyter `.ipynb` 单元格（自动剔除 base64 图片噪音）、78 种代码/配置/着色器扩展名（`rs`、`py`、`ts`、`svelte`、`astro`、`tf`、`wgsl` 等）、无后缀 `Dockerfile` / `Makefile` / `Justfile`、`chardetng` 自动探测 UTF-8 BOM 与 **GBK**，以及 PNG/JPG/WebP/BMP 离线 OCR。
-- **默认防护**：自动排除 `.git`、`node_modules`、`target`、`.venv`、`__pycache__`、`.gitignore` / `.dowseignore` 忽略项、`exclude_exts`、超限纯文本（默认仅索前 32 KB 头部）、云盘未下载占位文件及 `.env*` / 私钥凭据。
+- **支持格式**：PDF（内嵌文本；纯图片扫描件离线 OCR 前 25 页）、Office Open XML（`docx` / `xlsx` / `pptx`，带 32 MB/96 MB 防压缩炸弹上限）、Jupyter `.ipynb` 单元格（跳过 base64 图片）、78 种代码/配置/着色器扩展名（`rs`、`py`、`ts`、`svelte`、`astro`、`tf`、`wgsl` 等）、无后缀的 `Dockerfile` / `Makefile` / `Justfile`、用 `chardetng` 识别 UTF-8 BOM 与 **GBK**，以及 PNG/JPG/WebP/BMP 离线 OCR。
+- **默认跳过**：`.git`、`node_modules`、`target`、`.venv`、`__pycache__`、`.gitignore` / `.dowseignore` 忽略项、`exclude_exts`、超出上限的纯文本（默认只收录前 32 KB）、云盘未下载的占位文件，以及 `.env*` / 私钥等凭据。
 
 </details>
 
 <details>
-<summary><b>MCP 六大工具详解与性能实测</b></summary>
+<summary><b>MCP 工具、内置 Prompt 与性能实测</b></summary>
 
 | 工具 | 用途 | 核心能力 |
 |---|---|---|
 | `multi_search` | RRF 并行同义词融合 | `<10 ms` 融合 1–10 组查询（`k=60`），支持 `ext`、`exclude_ext`、`path_prefix`、`exclude_path`、`first_line`/`first_page` |
-| `recent_files` | 零关键词时间线 | 按 `"30m"`/`"24h"`/`"7d"` 查近期变更，支持 `kind="image"`/`"text"`、内联 OCR/正文摘要 |
+| `recent_files` | 按时间线查，不用关键词 | 按 `"30m"`/`"24h"`/`"7d"` 查近期变更，支持 `kind="image"`/`"text"`、内联 OCR/正文摘要 |
 | `search` | 确定性 BM25 检索 | 全语法 + 严格目录边界 `path_prefix`、`exclude_path`、`ext`/`exclude_ext`、排序与 `first_line`/`first_page` 锚点 |
 | `preview` | 多窗口锚点定位 | 返回文内所有 `«»` 高亮窗口及精确 `page`、`line`、Unicode `char_offset` |
 | `read_file_chunk` | 快照锚点跳读 | `offset_chars` + `max_chars`（`1..=8000`），仅读已索引快照，省约 90% 上下文 Token |
 | `index_status` | 索引与规则诊断 | 文档总数、已注册根目录、磁盘占用与生效中的排除及密钥防火墙规则 |
 
-设置页 `Ctrl+, → AI / MCP` 附带 3 个开箱即用 Prompt：`inspect-latest-screenshot`、`weekly-work-digest`、`deep-doc-research`。
+设置页 `Ctrl+, → AI / MCP` 内置 3 个 Prompt：`inspect-latest-screenshot`、`weekly-work-digest`、`deep-doc-research`。
 
 | 指标 | 实测结果 | 测试说明 |
 |---|---|---|
@@ -237,10 +237,10 @@ dowse mcp                                           # 启动基于 stdio 的只�
 <details>
 <summary><b>架构设计、设计文档与路线图</b></summary>
 
-- **双 crate 架构**：`dowse`（Tantivy BM25 + RRF 核心、`jieba`/拼音、`chardetng`、抽取器、密钥防火墙、WinRT OCR、CLI 与 MCP）+ `dowse-app`（Tauri 2 + Svelte 5 桌面浮窗，严格通过库 API 调用核心层）。
-- **两级索引更新**：运行期文件监听（`500 ms` 防抖合批）+ 启动对账，具备管理员权限的 NTFS 卷透明升级 MFT / USN Journal；全量重建采用分代原子切换（`active_generation`），换盘支持 `复制 → 校验 → 切换`。
+- **双 crate 架构**：`dowse`（Tantivy BM25 + RRF 核心、`jieba`/拼音、`chardetng`、抽取器、密钥防火墙、WinRT OCR、CLI 与 MCP）+ `dowse-app`（Tauri 2 + Svelte 5 桌面浮窗，只通过库 API 调用核心层）。
+- **两级索引更新**：运行时监听文件变化（`500 ms` 防抖合批），启动时再对账；有管理员权限的 NTFS 卷会切到 MFT / USN Journal。全量重建按代原子切换（`active_generation`），换盘迁移走 `复制 → 校验 → 切换`。
 - **设计文档（中文）**：[M2 — 浮窗](../DESIGN-M2-浮窗.md) · [M3 — 增量索引](../DESIGN-M3-增量索引.md) · [M4 — OCR 管线](../DESIGN-M4-OCR管线.md) · [M5 — MCP 服务器](../DESIGN-M5-MCP.md) · [M6 — NTFS 快速层](../DESIGN-M6-NTFS快速层.md) · [M7 — 多根索引](../DESIGN-M7-多根索引.md)
-- **路线图**：M1–M8 与工作区防污染、规则预设、`inspect`、单根策略、自选编辑器跳行与多目录体验打磨已于 `v1.5.2` 发布 · 语义向量混合检索（探索中）。
+- **路线图**：`v1.5.2` 已发布 M1–M8、工作区防污染、规则预设、`inspect`、单根策略、自选编辑器跳行与多目录体验打磨 · 探索中：语义向量混合检索。
 
 </details>
 
@@ -248,9 +248,9 @@ dowse mcp                                           # 启动基于 stdio 的只�
 
 ## 隐私与开源协议
 
-所有索引与配置均严格保存在本机（默认为 `%LOCALAPPDATA%\dowse\data`，可在设置中换盘迁移），零网络请求、零遥测，每次发布均附带 SHA-256 `checksums.txt`。完整条款见 [PRIVACY.md](../PRIVACY.md)。
+索引和配置只存在你的电脑上（默认在 `%LOCALAPPDATA%\dowse\data`，可在设置里迁到其他盘）。dowse 不发网络请求，也不收集遥测；每个版本都附带 SHA-256 `checksums.txt` 供核对。完整说明见 [PRIVACY.md](../PRIVACY.md)。
 
-欢迎提 Issue 与 PR（详见 [CONTRIBUTING.md](../../.github/CONTRIBUTING.md)）。本项目采用 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICENSE-APACHE) 双重开源协议。
+欢迎提 Issue 和 PR，参见 [CONTRIBUTING.md](../../.github/CONTRIBUTING.md)。本项目采用 [MIT](../../LICENSE-MIT) 或 [Apache-2.0](../../LICENSE-APACHE) 双协议开源。
 
 ## 一点想法
 
@@ -269,5 +269,5 @@ screenpipe 珠玉在前，像是黑镜第一季第三集《The Entire History of
 ---
 
 <p align="center">
-  如果 dowse 帮你更快找到了重要内容，欢迎在 GitHub 点亮 ⭐ 支持，或前往 <a href="https://github.com/ltspace/dowse/issues">Issues 反馈交流</a>。
+  如果 dowse 帮你少翻了几次文件夹，欢迎在 GitHub 点个 ⭐，或到 <a href="https://github.com/ltspace/dowse/issues">Issues</a> 反馈。
 </p>

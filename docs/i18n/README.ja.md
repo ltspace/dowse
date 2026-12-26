@@ -35,10 +35,10 @@
 
 ## 30 秒クイックスタート
 
-### デスクトップアプリ（いつでも `Alt+\``）
+### デスクトップアプリ（いつでも `` Alt+` ``）
 
 1. **[最新リリース](https://github.com/ltspace/dowse/releases/latest)** から `dowse_*_x64-setup.exe`（約 `15 MB`）をダウンロードして実行します。
-2. **`Alt+\``** でオーバーレイを呼び出し、**Desktop / Documents / Downloads**（または任意のフォルダー）をワンクリックでインデックス登録します。
+2. **`` Alt+` ``** でオーバーレイを呼び出し、**Desktop / Documents / Downloads**（または任意のフォルダー）をワンクリックでインデックス登録します。
 3. **`dowse` CLI と `dowse mcp` サーバーも同梱され、ユーザーの `PATH` へ自動追加**されるため、そのままターミナルや AI クライアントから呼び出せます。
 
 > [!NOTE]
@@ -112,7 +112,7 @@ cd crates\dowse-app && npm install && npx tauri build
   </tr>
 </table>
 
-### 2. `Alt+\`` で `<15 ms` 全文検索、お好みのエディターの該当行へ直行
+### 2. `` Alt+` `` で `<15 ms` 全文検索、お好みのエディターの該当行へ直行
 
 中国語ピンインファイル名・CJK・GBK エンコーディングを自動判別し、長文内の複数一致箇所を `Alt+↑/↓` で順送り。PDF の `Page N` や構文色分けされた `Line N` バッジから **`Ctrl+Shift+Enter`** 一発で **VS Code / Antigravity IDE / Cursor / Windsurf / Trae / Zed / Sublime Text / Notepad++ / JetBrains IDE / カスタムアプリ** の `file:line` を開きます。
 
@@ -152,7 +152,7 @@ cd crates\dowse-app && npm install && npx tauri build
 | **オープンソース & ゼロ計測** | ✅ `MIT / Apache-2.0` | ❌ クローズド | ❌ OS 標準 | ✅ 手法による |
 | **永続的な文書全文インデックス** | ✅ Tantivy BM25 (`<15 ms`) | ⚠️ 1.4 都度 / 1.5α メモリ | ⚠️ IFilter 依存 | ⚠️ 低速または数 GB モデル |
 | **画像 & スキャン PDF オフライン OCR** | ✅ WinRT 標準 (`0 B` 追加) | ❌ 非対応 | ❌ ほぼ非対応 | ❌ 別途 OCR 環境が必要 |
-| **ホットキー浮動 UI & 行ジャンプ** | ✅ `Alt+\`` + 任意エディター | ⚠️ ファイル名のみ | ⚠️ `Win` キー検索 | ❌ CLI / API のみ |
+| **ホットキー浮動 UI & 行ジャンプ** | ✅ `` Alt+` `` + 任意エディター | ⚠️ ファイル名のみ | ⚠️ `Win` キー検索 | ❌ CLI / API のみ |
 | **AI MCP & 秘密情報ファイアウォール** | ✅ 6 ツール RRF + `.env*` 遮断 | ❌ `es` CLI のみ | ❌ なし | ❌ 秘密漏洩 / GPU 負荷 |
 | **サイズ・フットプリント** | ✅ **約 15 MB** | ✅ 超軽量 | ✅ OS 同梱 | ❌ 1 GB 以上のモデル |
 
@@ -165,7 +165,7 @@ cd crates\dowse-app && npm install && npx tauri build
 
 | ショートカット | 操作 |
 |---|---|
-| `Alt+\`` | オーバーレイの表示 / 非表示（設定で変更可） |
+| `` Alt+` `` | オーバーレイの表示 / 非表示（設定で変更可） |
 | `Ctrl+Shift+Enter`（または行バッジクリック） | 設定で選んだエディターの `file:line` を直接開く |
 | `Alt+↑` / `Alt+↓` | ファイル内の複数一致箇所（`1 / N`）を順送り |
 | `↑` / `↓` / `Enter` | 選択（50 件ページ境界を自動横断） / 既定アプリで開く |

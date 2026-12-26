@@ -35,10 +35,10 @@
 
 ## Inicio rápido en 30 segundos
 
-### Aplicación de escritorio (`Alt+\`` en cualquier lugar)
+### Aplicación de escritorio (`` Alt+` `` en cualquier lugar)
 
 1. Descarga `dowse_*_x64-setup.exe` (`~15 MB`) desde la **[última versión](https://github.com/ltspace/dowse/releases/latest)**.
-2. Ejecútalo y pulsa **`Alt+\``** — elige **Desktop / Documents / Downloads** en un clic (o selecciona cualquier carpeta).
+2. Ejecútalo y pulsa **`` Alt+` ``** — elige **Desktop / Documents / Downloads** en un clic (o selecciona cualquier carpeta).
 3. El instalador **añade automáticamente la CLI `dowse` y el servidor `dowse mcp` a tu `PATH`**.
 
 > [!NOTE]
@@ -112,7 +112,7 @@ Las capturas guardadas como `Screenshot (42).png` y los PDF escaneados sin capa 
   </tr>
 </table>
 
-### 2. Búsqueda de texto completo en `<15 ms` con `Alt+\``, directo a la línea de tu editor
+### 2. Búsqueda de texto completo en `<15 ms` con `` Alt+` ``, directo a la línea de tu editor
 
 Busca nombres en pinyin chino (`baoxiao`, `bxgf`), CJK, GBK o símbolos de código. Recorre coincidencias dentro del archivo (`Alt+↑/↓`) con insignias exactas `Page N` / `Line N` y pulsa **`Ctrl+Shift+Enter`** para abrir `file:line` directamente en **tu editor elegido**: VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, IDEs JetBrains o cualquier ejecutable personalizado.
 
@@ -152,7 +152,7 @@ Deja de malgastar tokens con `grep` a ciegas o pilas vectoriales pesadas. Con `d
 | **Código abierto y cero telemetría** | ✅ `MIT / Apache-2.0` | ❌ Freeware cerrado | ❌ Integrado SO | ✅ Depende |
 | **Texto completo persistente** | ✅ Tantivy BM25 (`<15 ms`) | ⚠️ 1.4 bajo demanda / 1.5α RAM | ⚠️ Según IFilters | ⚠️ Lento o modelos GB |
 | **OCR offline (capturas y PDF)** | ✅ WinRT nativo (`0 B` extra) | ❌ Sin OCR | ❌ Casi nulo | ❌ Requiere OCR aparte |
-| **Panel con atajo y salto a línea** | ✅ `Alt+\`` + editor configurable | ⚠️ Solo nombres | ⚠️ Tecla `Win` | ❌ Solo CLI / API |
+| **Panel con atajo y salto a línea** | ✅ `` Alt+` `` + editor configurable | ⚠️ Solo nombres | ⚠️ Tecla `Win` | ❌ Solo CLI / API |
 | **MCP para IA y cortafuegos** | ✅ MCP RRF 6 herramientas + `.env*` | ❌ Solo CLI `es` | ❌ Ninguno | ❌ Lee secretos / GPU alta |
 | **Huella total** | ✅ **~15 MB** | ✅ Mínima | ✅ Del sistema | ❌ 1 GB+ en modelos |
 
@@ -165,7 +165,7 @@ Deja de malgastar tokens con `grep` a ciegas o pilas vectoriales pesadas. Con `d
 
 | Atajo | Acción |
 |---|---|
-| `Alt+\`` | Mostrar / ocultar ventana flotante (configurable) |
+| `` Alt+` `` | Mostrar / ocultar ventana flotante (configurable) |
 | `Ctrl+Shift+Enter` (o clic en `Line N`) | Abrir en `file:line` con tu editor configurado |
 | `Alt+↑` / `Alt+↓` | Saltar entre coincidencias (`1 / N`) dentro del archivo |
 | `↑` / `↓` / `Enter` | Seleccionar (cruza páginas de 50) / Abrir con app predeterminada |

@@ -35,10 +35,10 @@
 
 ## 30초 빠른 시작
 
-### 데스크톱 앱 (어디서나 `Alt+\``)
+### 데스크톱 앱 (어디서나 `` Alt+` ``)
 
 1. **[최신 릴리스](https://github.com/ltspace/dowse/releases/latest)**에서 `dowse_*_x64-setup.exe`(약 `15 MB`)를 받아 설치합니다.
-2. **`Alt+\``**를 눌러 오버레이를 열고 **Desktop / Documents / Downloads**를 원클릭 선택하거나 원하는 폴더를 추가합니다.
+2. **`` Alt+` ``**를 눌러 오버레이를 열고 **Desktop / Documents / Downloads**를 원클릭 선택하거나 원하는 폴더를 추가합니다.
 3. 설치 시 **`dowse` CLI와 `dowse mcp`가 사용자 `PATH`에 자동 등록**되어 터미널과 AI 클라이언트에서 바로 쓸 수 있습니다.
 
 > [!NOTE]
@@ -112,7 +112,7 @@ cd crates\dowse-app && npm install && npx tauri build
   </tr>
 </table>
 
-### 2. `Alt+\``로 `<15 ms` 전문 검색, 원하는 에디터의 정확한 줄로 직행
+### 2. `` Alt+` ``로 `<15 ms` 전문 검색, 원하는 에디터의 정확한 줄로 직행
 
 중국어 병음 파일명(`baoxiao`, `bxgf`), 한중영 텍스트, 구형 GBK 문서를 즉시 찾고 `Alt+↑/↓`로 파일 내 일치 지점을 건너뜁니다. 정확한 PDF `Page N` 또는 구문 강조 `Line N` 배지에서 **`Ctrl+Shift+Enter`**를 누르면 **원하는 에디터**(VS Code, Antigravity IDE, Cursor, Windsurf, Trae, Zed, Sublime Text, Notepad++, JetBrains IDE 또는 사용자 지정 앱)의 `file:line`이 바로 열립니다.
 
@@ -152,7 +152,7 @@ cd crates\dowse-app && npm install && npx tauri build
 | **오픈 소스 & 텔레메트리 제로** | ✅ `MIT / Apache-2.0` | ❌ 비공개 프리웨어 | ❌ OS 내장 | ✅ 방식에 따라 다름 |
 | **영구 문서 전문 인덱스** | ✅ Tantivy BM25 (`<15 ms`) | ⚠️ 1.4 요청 시 / 1.5α RAM | ⚠️ IFilter 의존 | ⚠️ 느리거나 수 GB 모델 |
 | **스크린샷 & 스캔 PDF OCR** | ✅ WinRT 내장 (`0 B` 추가) | ❌ 네이티브 OCR 없음 | ❌ 거의 불가 | ❌ 별도 OCR 파이프라인 필요 |
-| **단축키 오버레이 & 에디터 점프** | ✅ `Alt+\`` + 에디터 선택 가능 | ⚠️ 파일명만 | ⚠️ `Win` 키 UI | ❌ CLI / API 전용 |
+| **단축키 오버레이 & 에디터 점프** | ✅ `` Alt+` `` + 에디터 선택 가능 | ⚠️ 파일명만 | ⚠️ `Win` 키 UI | ❌ CLI / API 전용 |
 | **AI MCP & 시크릿 방화벽** | ✅ 6도구 RRF MCP + `.env*` 차단 | ❌ `es` CLI만 | ❌ 없음 | ❌ 시크릿 노출 / GPU 소모 |
 | **설치 크기** | ✅ **약 15 MB** | ✅ 초경량 | ✅ OS 기본 | ❌ 1 GB+ 모델 및 런타임 |
 
@@ -165,7 +165,7 @@ cd crates\dowse-app && npm install && npx tauri build
 
 | 단축키 | 동작 |
 |---|---|
-| `Alt+\`` | 오버레이 표시 / 숨기기 (설정에서 변경 가능) |
+| `` Alt+` `` | 오버레이 표시 / 숨기기 (설정에서 변경 가능) |
 | `Ctrl+Shift+Enter` (또는 줄 배지 클릭) | 설정된 에디터에서 `file:line` 바로 열기 |
 | `Alt+↑` / `Alt+↓` | 파일 내 다중 일치 구간(`1 / N`) 이동 |
 | `↑` / `↓` / `Enter` | 항목 선택(50개 페이지 자동 이동) / 기본 앱 열기 |
