@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="framed-sheet">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Windows 怎么搜索文件内容？文档、代码与截图搜索方法对比</title>
   <meta name="description" content="Windows 怎么搜文件里的字：对比 Windows Search、Everything 1.4/1.5α、AnyTXT、DocFetcher/sist2 和开源的 Dowse v1.5.2，分别说明扫描版 PDF、Office、代码和截图该怎么搜。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#07080a">
+  <meta name="theme-color" content="#f4f6f9">
   <link rel="canonical" href="https://lter.space/dowse/windows-file-content-search/">
   <link rel="sitemap" type="application/xml" href="https://lter.space/dowse/sitemap.xml">
   <link rel="icon" href="../assets/icon.png" type="image/png">
+  <script>(function(){try{var t=localStorage.getItem("dowse-site-theme");if(t==="smoked-mica"||t==="framed-sheet"){document.documentElement.setAttribute("data-theme",t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",t==="smoked-mica"?"#07080a":"#f4f6f9");}}catch(e){}})();</script>
   <link rel="stylesheet" href="../assets/content.css">
   <meta property="og:type" content="article">
   <meta property="og:locale" content="zh_CN">
@@ -53,7 +54,13 @@
       <a href="#faq">常见问题</a>
       <a href="../en/" hreflang="en">English</a>
       <a href="https://github.com/ltspace/dowse">GitHub ↗</a>
-      <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.5.2</a>
+      <div class="nav-actions">
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="切换为深色主题" aria-pressed="false">
+          <svg class="icon-to-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="icon-to-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.5.2</a>
+      </div>
     </div>
   </div></nav>
 

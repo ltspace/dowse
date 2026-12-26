@@ -6,8 +6,8 @@
   "start_url": "/dowse/",
   "scope": "/dowse/",
   "display": "standalone",
-  "background_color": "#f7f7f5",
-  "theme_color": "#f7f7f5",
+  "background_color": "#f4f6f9",
+  "theme_color": "#f4f6f9",
   "icons": [
     {
       "src": "assets/icon.png",

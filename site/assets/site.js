@@ -1,9 +1,66 @@
 (() => {
   const isZh = (document.documentElement.lang || "").toLowerCase().startsWith("zh");
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const root = document.documentElement;
+  const isDarkTheme = () => root.getAttribute("data-theme") === "smoked-mica";
+
+  /* ==========================================================================
+   * 0. THEME TOGGLE — Framed Sheet (light default) / Smoked Mica (dark)
+   * ========================================================================== */
+  const THEME_KEY = "dowse-site-theme";
+  const themeBtn = document.querySelector("[data-theme-toggle]");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const shaderControllers = [];
+
+  const updateThemeButton = () => {
+    const isDark = isDarkTheme();
+    if (themeMeta) {
+      themeMeta.setAttribute("content", isDark ? "#07080a" : "#f4f6f9");
+    }
+    if (!themeBtn) return;
+    const label = isZh
+      ? (isDark ? "切换为浅色主题" : "切换为深色主题")
+      : (isDark ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.setAttribute("title", label);
+    themeBtn.setAttribute("aria-pressed", String(isDark));
+  };
+  const applyTheme = (theme, persist = false) => {
+    const next = theme === "smoked-mica" ? "smoked-mica" : "framed-sheet";
+    root.setAttribute("data-theme", next);
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch (_) {}
+    }
+    updateThemeButton();
+    for (const ctrl of shaderControllers) ctrl.syncTheme(next === "smoked-mica");
+  };
+  const readStoredTheme = () => {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      return saved === "smoked-mica" || saved === "framed-sheet" ? saved : "framed-sheet";
+    } catch (_) {
+      return isDarkTheme() ? "smoked-mica" : "framed-sheet";
+    }
+  };
+  updateThemeButton();
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      applyTheme(isDarkTheme() ? "framed-sheet" : "smoked-mica", true);
+    });
+  }
+  window.addEventListener("storage", (ev) => {
+    if (ev.key !== THEME_KEY && ev.key !== null) return;
+    applyTheme(readStoredTheme(), false);
+  });
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted) applyTheme(readStoredTheme(), false);
+  });
 
   /* ==========================================================================
    * 1. REAL-TIME 60FPS WEBGL GLSL OBSIDIAN PRISM & ICE-BLUE BEAM SHADER
+   *    (Lazily initialized & rendered only in dark "smoked-mica" mode.)
    *    Raycast / Unicorn.Studio architecture:
    *    - Diagonal (-36 deg) machined obsidian louvers with sharp Fresnel bevels
    *    - 4-octave Domain-Warped FBM volumetric light sheets & razor streaks
@@ -157,49 +214,15 @@
   `;
 
   const mountPrismShader = (canvas, mode = 0) => {
-    if (!canvas) return;
-    const gl =
-      canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance" }) ||
-      canvas.getContext("experimental-webgl", { alpha: false, antialias: false });
-    if (!gl) return;
-
-    const compile = (type, src) => {
-      const sh = gl.createShader(type);
-      if (!sh) return null;
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh);
-        return null;
-      }
-      return sh;
-    };
-
-    const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
-    const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
-    if (!vs || !fs) return;
-
-    const prog = gl.createProgram();
-    if (!prog) return;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
-    gl.useProgram(prog);
-
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const locPos = gl.getAttribLocation(prog, "a_pos");
-    gl.enableVertexAttribArray(locPos);
-    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
-
-    const uRes = gl.getUniformLocation(prog, "u_res");
-    const uTime = gl.getUniformLocation(prog, "u_time");
-    const uMouse = gl.getUniformLocation(prog, "u_mouse");
-    const uMousePower = gl.getUniformLocation(prog, "u_mouse_power");
-    const uMode = gl.getUniformLocation(prog, "u_mode");
-
+    if (!canvas) return null;
+    let initialized = false;
+    let failed = false;
+    let gl = null;
+    let uRes = null;
+    let uTime = null;
+    let uMouse = null;
+    let uMousePower = null;
+    let uMode = null;
     let width = 0;
     let height = 0;
     let targetX = 0.52;
@@ -211,8 +234,10 @@
     let inView = true;
     let rafId = 0;
     const t0 = performance.now();
+    const host = canvas.parentElement || document.body;
 
     const resize = () => {
+      if (!gl) return;
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
       const nextW = Math.max(1, Math.round(rect.width * dpr));
@@ -226,23 +251,11 @@
       }
     };
 
-    const host = canvas.parentElement || document.body;
-    host.addEventListener(
-      "pointermove",
-      (ev) => {
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width < 1 || rect.height < 1) return;
-        targetX = (ev.clientX - rect.left) / rect.width;
-        targetY = 1.0 - (ev.clientY - rect.top) / rect.height;
-        targetPower = 1.0;
-      },
-      { passive: true }
-    );
-    host.addEventListener("pointerleave", () => { targetPower = 0.0; }, { passive: true });
-
     const drawFrame = (now) => {
       rafId = 0;
+      if (!gl || !isDarkTheme()) return;
       resize();
+      if (width < 1 || height < 1) return;
       curX += (targetX - curX) * 0.075;
       curY += (targetY - curY) * 0.075;
       curPower += (targetPower - curPower) * 0.06;
@@ -261,41 +274,140 @@
         if (host.classList.contains("home-hero")) host.classList.add("has-webgl");
       }
 
-      if (inView && !document.hidden) {
+      if (inView && !document.hidden && isDarkTheme()) {
         rafId = requestAnimationFrame(drawFrame);
       }
     };
 
     const startLoop = () => {
+      if (!initialized || failed || !isDarkTheme()) return;
       if (!rafId && inView && !document.hidden) {
         rafId = requestAnimationFrame(drawFrame);
       }
     };
 
-    if ("IntersectionObserver" in window) {
-      const io = new IntersectionObserver(
-        (entries) => {
-          inView = entries.some((e) => e.isIntersecting);
-          if (inView) startLoop();
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const init = () => {
+      if (initialized || failed) return;
+      gl =
+        canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance" }) ||
+        canvas.getContext("experimental-webgl", { alpha: false, antialias: false });
+      if (!gl) {
+        failed = true;
+        return;
+      }
+
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        if (!sh) return null;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+
+      const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+      const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
+      if (!vs || !fs) {
+        failed = true;
+        gl = null;
+        return;
+      }
+
+      const prog = gl.createProgram();
+      if (!prog) {
+        failed = true;
+        gl = null;
+        return;
+      }
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        failed = true;
+        gl = null;
+        return;
+      }
+      gl.useProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const locPos = gl.getAttribLocation(prog, "a_pos");
+      gl.enableVertexAttribArray(locPos);
+      gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+      uRes = gl.getUniformLocation(prog, "u_res");
+      uTime = gl.getUniformLocation(prog, "u_time");
+      uMouse = gl.getUniformLocation(prog, "u_mouse");
+      uMousePower = gl.getUniformLocation(prog, "u_mouse_power");
+      uMode = gl.getUniformLocation(prog, "u_mode");
+
+      host.addEventListener(
+        "pointermove",
+        (ev) => {
+          if (!isDarkTheme()) return;
+          const rect = canvas.getBoundingClientRect();
+          if (rect.width < 1 || rect.height < 1) return;
+          targetX = (ev.clientX - rect.left) / rect.width;
+          targetY = 1.0 - (ev.clientY - rect.top) / rect.height;
+          targetPower = 1.0;
         },
-        { threshold: 0.01 }
+        { passive: true }
       );
-      io.observe(canvas);
-    }
+      host.addEventListener("pointerleave", () => { targetPower = 0.0; }, { passive: true });
 
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) startLoop();
-    });
-    window.addEventListener("resize", () => {
-      resize();
-      if (reducedMotion) requestAnimationFrame(drawFrame);
-    }, { passive: true });
+      if ("IntersectionObserver" in window) {
+        const io = new IntersectionObserver(
+          (entries) => {
+            inView = entries.some((e) => e.isIntersecting);
+            if (inView) startLoop();
+            else stopLoop();
+          },
+          { threshold: 0.01 }
+        );
+        io.observe(canvas);
+      }
 
-    requestAnimationFrame(drawFrame);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) startLoop();
+        else stopLoop();
+      });
+      window.addEventListener("resize", () => {
+        if (!isDarkTheme()) return;
+        resize();
+        if (reducedMotion) startLoop();
+      }, { passive: true });
+
+      initialized = true;
+    };
+
+    const syncTheme = (isDark) => {
+      if (isDark) {
+        init();
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    };
+
+    syncTheme(isDarkTheme());
+    return { syncTheme };
   };
 
-  mountPrismShader(document.querySelector("[data-webgl-hero]"), 0);
-  mountPrismShader(document.querySelector("[data-webgl-closing]"), 1);
+  const heroCtrl = mountPrismShader(document.querySelector("[data-webgl-hero]"), 0);
+  if (heroCtrl) shaderControllers.push(heroCtrl);
+  const closingCtrl = mountPrismShader(document.querySelector("[data-webgl-closing]"), 1);
+  if (closingCtrl) shaderControllers.push(closingCtrl);
 
   /* ==========================================================================
    * 2. CURSOR-TRACKING 1PX SPECULAR BORDER SPOTLIGHT & FLOATING NAV PILL
@@ -314,6 +426,7 @@
     window.addEventListener(
       "pointermove",
       (ev) => {
+        if (!isDarkTheme()) return;
         lastX = ev.clientX;
         lastY = ev.clientY;
         if (spotRaf) return;
