@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Dowse 隐私政策 — 100% 本地离线与零遥测说明</title>
-  <meta name="description" content="Dowse 隐私政策：所有文件索引、扫描版 PDF 与截图 OCR 识别及本地 MCP 检索均 100% 在本机离线执行，零云端上传、零遥测与零账号收集。">
+  <title>Dowse 隐私政策：数据留在本机，不收集遥测</title>
+  <meta name="description" content="Dowse 隐私政策：文件索引、扫描版 PDF 和截图的文字识别、本地 MCP 查询都在你自己的 Windows 电脑上完成，文件不会上传，也不收集遥测。">
   <meta name="robots" content="index,follow">
   <meta name="theme-color" content="#07080a">
   <link rel="canonical" href="https://lter.space/dowse/privacy/">
@@ -20,7 +20,7 @@
     "name": "Dowse 隐私政策",
     "url": "https://lter.space/dowse/privacy/",
     "inLanguage": "zh-CN",
-    "description": "Dowse Windows 桌面版、命令行与本地只读 MCP 服务的隐私政策说明。"
+    "description": "Dowse Windows 桌面版、dowse CLI 和本地只读 MCP 服务的隐私政策。"
   }
   </script>
 </head>
@@ -37,32 +37,32 @@
 
   <header class="doc-header"><div class="doc-wrap">
     <h1>Dowse 隐私政策</h1>
-    <p class="lead">Dowse 是一款纯本地离线运行的开源桌面软件。我们不收集、不传输、不存储您的任何文件内容、搜索记录、设备标识符或遥测数据。</p>
-    <p class="meta">最后更新：2026 年 12 月 17 日 · 适用范围：Dowse Windows 桌面版（含 Microsoft Store 版、NSIS 安装版）、<code>dowse</code> CLI 与本地 MCP 服务</p>
+    <p class="lead">Dowse 是开源的 Windows 桌面搜索软件，所有处理都在你的电脑上完成。文件内容、搜索记录、设备标识和使用数据都不会发给开发者，我们也不保存任何副本。</p>
+    <p class="meta">最后更新：2026 年 12 月 17 日 · 适用范围：Dowse Windows 桌面版（Microsoft Store 版和 NSIS 安装版）、<code>dowse</code> CLI 和本地 MCP 服务</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
-    <h2>1. 零数据收集与零网络上传</h2>
+    <h2>1. 数据只在本机处理</h2>
     <ul>
-      <li><strong>全程本机处理：</strong>Dowse 仅对您本人显式添加的本地文件夹建立全文索引。文档文本提取、扫描版 PDF 渲染（<code>Windows.Data.Pdf</code>）与图片离线文字识别（<code>Windows.Media.Ocr</code>）均由 Windows 操作系统本机接口执行，任何文件或截图都不会离开您的计算机。</li>
-      <li><strong>无遥测、无统计、无账号：</strong>应用不包含任何埋点统计 SDK、崩溃上报服务、广告组件或账号登录体系，运行时不向开发者或任何第三方发起后台网络请求。</li>
+      <li><strong>全程本机处理：</strong>Dowse 只为你自己添加的本地文件夹建索引。文档文字提取、扫描版 PDF 渲染（<code>Windows.Data.Pdf</code>）和图片文字识别（<code>Windows.Media.Ocr</code>）都调用 Windows 自带的接口在本机完成，文件和截图不会离开你的电脑。</li>
+      <li><strong>没有遥测和账号：</strong>应用里没有统计埋点 SDK、崩溃上报服务或广告组件，也没有账号登录；运行时不会在后台向开发者或任何第三方发起网络请求。</li>
     </ul>
 
     <h2>2. 本地数据存储位置与清理</h2>
     <ul>
-      <li><strong>索引与配置：</strong>全文索引、OCR 本地缓存、界面设置与最近 10 条本地搜索历史默认仅保存在您本机用户目录（<code>%LOCALAPPDATA%\dowse</code>；Microsoft Store MSIX 版本保存在系统隔离的应用本地缓存目录）或您自行指定的本地磁盘目录中。</li>
-      <li><strong>云盘占位符与敏感凭据保护：</strong>Dowse 默认跳过未下载到本地的 OneDrive / iCloud 云盘脱机占位文件以避免意外触发云端拉取，并内置敏感路径硬隔离规则，自动拒绝将 <code>.env</code>（保留 <code>.env.example</code> 等示例模板）、<code>.ssh</code>、<code>.gnupg</code>、<code>.aws</code>、<code>.kube</code>、<code>terraform.tfstate</code> 及私钥证书文件写入索引或暴露给本地 MCP 接口。</li>
-      <li><strong>随时删除：</strong>您可随时在应用设置中移除任意索引目录、清空搜索记录，或通过卸载软件彻底清除应用本地缓存数据。</li>
+      <li><strong>索引与配置：</strong>全文索引、OCR 缓存、界面设置和最近 10 条搜索记录，默认只保存在本机用户目录（<code>%LOCALAPPDATA%\dowse</code>；Microsoft Store 的 MSIX 版本保存在系统隔离的应用本地数据目录），或你自己指定的本地文件夹。</li>
+      <li><strong>云盘占位文件与凭据保护：</strong>Dowse 默认跳过还没下载到本地的 OneDrive / iCloud 占位文件，不会意外触发云端下载。密钥防火墙会拒绝把 <code>.env</code>（<code>.env.example</code> 等示例模板除外）、<code>.ssh</code>、<code>.gnupg</code>、<code>.aws</code>、<code>.kube</code>、<code>terraform.tfstate</code> 和私钥证书文件写入索引，本地 MCP 接口也读不到它们。</li>
+      <li><strong>随时删除：</strong>你可以随时在设置里移除任意索引目录、清空搜索记录，或卸载软件清掉应用的本地数据。</li>
     </ul>
 
     <h2>3. 可选的本地 AI / MCP 接口</h2>
-    <p><code>dowse mcp</code> 仅通过本机标准输入输出（<code>stdio</code>）运行，不监听任何局域网或公网端口。仅当您主动在自己安装的 AI 客户端（如 Claude Code、Antigravity、Claude Desktop 或 Codex CLI）中配置启用时，该客户端才能以只读方式查询您的本地索引；之后您与所选第三方 AI 服务之间的数据交互受该第三方服务自身的隐私政策约束。</p>
+    <p><code>dowse mcp</code> 只通过本机标准输入输出（<code>stdio</code>）通信，不监听任何局域网或公网端口。只有你在自己安装的 AI 客户端（如 Claude Code、Antigravity、Claude Desktop 或 Codex CLI）里配置启用后，该客户端才能以只读方式查询本地索引。此后客户端发给第三方 AI 服务的数据，适用该服务自己的隐私政策。</p>
 
-    <h2>4. 外部链接与开源透明性</h2>
-    <p>应用菜单中的“使用指南”与“反馈”按钮仅在您主动点击时通过系统默认浏览器打开官方静态文档站（<code>lter.space/dowse</code>）或 GitHub 仓库页面。Dowse 全部源代码均在 <a href="https://github.com/ltspace/dowse">github.com/ltspace/dowse</a> 以 MIT / Apache-2.0 许可证公开，任何人都可独立审计。</p>
+    <h2>4. 外部链接与源代码</h2>
+    <p>应用菜单里的“使用指南”和“反馈”只有在你点击时，才会用系统默认浏览器打开文档站（<code>lter.space/dowse</code>）或 GitHub 仓库页面。Dowse 的全部源代码以 MIT / Apache-2.0 协议公开在 <a href="https://github.com/ltspace/dowse">github.com/ltspace/dowse</a>，任何人都可以审查。</p>
 
     <h2>5. 联系方式</h2>
-    <p>如对本隐私政策有任何疑问，请通过 GitHub Issues（<a href="https://github.com/ltspace/dowse/issues">github.com/ltspace/dowse/issues</a>）联系维护者。</p>
+    <p>对本隐私政策有疑问，请到 GitHub Issues（<a href="https://github.com/ltspace/dowse/issues">github.com/ltspace/dowse/issues</a>）联系维护者。</p>
   </article></div></main>
 
   <footer><div class="doc-wrap footer-row">

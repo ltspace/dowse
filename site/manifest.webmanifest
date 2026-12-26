@@ -1,7 +1,7 @@
 {
-  "name": "Dowse — Windows 本地全文搜索",
+  "name": "Dowse — Windows 本地文件内容搜索",
   "short_name": "Dowse",
-  "description": "开源的 Windows 本地文件内容全文搜索工具，支持 Office、PDF、中文分词、图片 OCR 与只读 MCP。",
+  "description": "搜 PDF、Office 文档、代码和截图里的文字。约 15 MB 的开源 Windows 应用，断网也能用，也能通过只读 MCP 接给 AI 助手。",
   "lang": "zh-CN",
   "start_url": "/dowse/",
   "scope": "/dowse/",

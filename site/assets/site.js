@@ -700,7 +700,7 @@
           kind: "code",
           snippet: "pub fn search_index(query: &str, mode: SearchMode) -> Result<SearchResponse> // text:/content: body-only filter",
           preview: "pub fn parse_query_modifiers(raw: &str) -> ParsedQuery {\n    // comma & whitespace both split AND terms unless quoted\n    // text:/content: limits matching to body + ocr_text\n}",
-          meta: ["Rust · 19 KB", "75+ 种代码格式", "本地索引"]
+          meta: ["Rust · 19 KB", "78 种代码格式", "本地索引"]
         }
       ]
     : [
@@ -751,7 +751,7 @@
           kind: "code",
           snippet: "pub fn search_index(query: &str, mode: SearchMode) -> Result<SearchResponse> // text:/content: body-only scope",
           preview: "pub fn parse_query_modifiers(raw: &str) -> ParsedQuery {\n    // splits comma/whitespace AND terms while keeping quoted text exact\n    // text:/content: restricts matching to body and ocr_text\n}",
-          meta: ["Rust · 19 KB", "75+ code formats", "Line 14"]
+          meta: ["Rust · 19 KB", "78 code formats", "Line 14"]
         }
       ];
 
