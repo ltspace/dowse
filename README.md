@@ -184,6 +184,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 | `path:` / `ext:` | Match path tokens / filter by extension | `path:reports ext:md` |
 | `mtime:` / `size:` | Filter by modified date or size (`b`/`kb`/`mb`/`gb`) | `mtime:>=2026-01 size:<500kb` |
 | `OR` / `-term` / `NOT` | Uppercase `OR` for either; exclude terms | `a OR b`, `proposal -draft` |
+| Accents | Case and Latin accents are ignored, both ways | `resume` ↔ `résumé`, `coeur` ↔ `cœur` |
 | Chinese pinyin | Match Chinese filenames by full pinyin or initials | `bxgf`, `baoxiao`, `yinhang` |
 
 </details>

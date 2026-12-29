@@ -1317,6 +1317,7 @@ dependencies = [
  "tantivy-jieba",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "unicode-script",
  "walkdir",
  "weezl",

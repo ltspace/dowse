@@ -20,6 +20,7 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::{TokenStream, Tokenizer};
 use tantivy::{DocAddress, Index, IndexReader, Order, TantivyDocument, Term};
 
+use crate::fold::{fold_char, fold_for_search, is_combining_accent, push_folded};
 use crate::query::{self, Cmp};
 use crate::{Fields, build_schema, register_tokenizers};
 
@@ -36,9 +37,12 @@ enum TypeaheadPart {
 /// 这份结构只定义召回集合，jieba 稍后只能作为 Should 加分，不能新增命中。
 fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
     if query.trim().is_empty()
-        || !query
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || matches!(ch, '-' | '_' | '.'))
+        || !query.chars().all(|ch| {
+            ch.is_alphanumeric()
+                || is_combining_accent(ch)
+                || ch.is_whitespace()
+                || matches!(ch, '-' | '_' | '.')
+        })
     {
         return None;
     }
@@ -62,7 +66,7 @@ fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
             Some(Kind::Cjk) => parts.push(TypeaheadPart::Cjk(
                 value.chars().map(String::from).collect(),
             )),
-            Some(Kind::Word) => parts.push(TypeaheadPart::Word(value.to_lowercase())),
+            Some(Kind::Word) => parts.push(TypeaheadPart::Word(fold_for_search(&value))),
             None => {}
         }
     };
@@ -70,7 +74,7 @@ fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
     for ch in query.trim().chars() {
         let next = if crate::tokenizer::is_cjk(ch) {
             Some(Kind::Cjk)
-        } else if ch.is_alphanumeric() {
+        } else if ch.is_alphanumeric() || (kind == Some(Kind::Word) && is_combining_accent(ch)) {
             Some(Kind::Word)
         } else {
             None
@@ -118,15 +122,13 @@ fn cjk_phrase_query(field: Field, chars: &[String]) -> Box<dyn Query> {
 }
 
 /// 将 Tantivy QueryParser 无法解析的代码符号/特殊标点查询串清洗为安全的字面词序列
-/// （全部小写化以避开 Tantivy 大写保留字 `AND`/`OR`/`NOT`/`IN`/`TO`）。
+/// （全部小写并去变音符号，以避开 Tantivy 大写保留字 `AND`/`OR`/`NOT`/`IN`/`TO`）。
 fn sanitize_literal_query(raw: &str) -> String {
     let mut buf = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_alphanumeric() || crate::tokenizer::is_cjk(ch) {
-            for lower in ch.to_lowercase() {
-                buf.push(lower);
-            }
-        } else {
+            push_folded(ch, &mut buf);
+        } else if !is_combining_accent(ch) {
             buf.push(' ');
         }
     }
@@ -206,7 +208,7 @@ fn extract_parts_from_unquoted(raw: &str) -> Vec<TypeaheadPart> {
             Some(Kind::Cjk) => parts.push(TypeaheadPart::Cjk(
                 value.chars().map(String::from).collect(),
             )),
-            Some(Kind::Word) => parts.push(TypeaheadPart::Word(value.to_lowercase())),
+            Some(Kind::Word) => parts.push(TypeaheadPart::Word(fold_for_search(&value))),
             None => {}
         }
     };
@@ -214,7 +216,7 @@ fn extract_parts_from_unquoted(raw: &str) -> Vec<TypeaheadPart> {
     for ch in raw.chars() {
         let next = if crate::tokenizer::is_cjk(ch) {
             Some(Kind::Cjk)
-        } else if ch.is_alphanumeric() {
+        } else if ch.is_alphanumeric() || (kind == Some(Kind::Word) && is_combining_accent(ch)) {
             Some(Kind::Word)
         } else {
             None
@@ -378,7 +380,10 @@ fn preprocess_for_query_parser(raw: &str) -> String {
             }
             if ch == '*' {
                 let attached = prev_ch.is_some_and(|p| {
-                    p.is_alphanumeric() || crate::tokenizer::is_cjk(p) || p == '"'
+                    p.is_alphanumeric()
+                        || is_combining_accent(p)
+                        || crate::tokenizer::is_cjk(p)
+                        || p == '"'
                 });
                 if !attached {
                     stage1.push(' ');
@@ -2352,27 +2357,14 @@ fn literal_prefix_ranges(text: &str, prefix: &str) -> Vec<Range<usize>> {
     let mut prev_is_word_char = false;
     for (start, ch) in text.char_indices() {
         if (!require_word_start || !prev_is_word_char)
-            && let Some(end) = match_word_or_cjk_prefix_at(&text[start..], prefix)
+            && let Some(end) = match_word_prefix_bytes(&text[start..], prefix)
         {
             out.push(start..(start + end));
         }
-        prev_is_word_char = ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch);
+        prev_is_word_char = (ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch))
+            || (prev_is_word_char && is_combining_accent(ch));
     }
     out
-}
-
-fn match_word_or_cjk_prefix_at(slice: &str, prefix: &str) -> Option<usize> {
-    let end = prefix.len();
-    if slice.is_ascii() && prefix.is_ascii() {
-        return (slice.len() >= end && slice[..end].eq_ignore_ascii_case(prefix)).then_some(end);
-    }
-    if slice.len() >= end
-        && slice.is_char_boundary(end)
-        && slice[..end].eq_ignore_ascii_case(prefix)
-    {
-        return Some(end);
-    }
-    None
 }
 
 /// 围绕已选定的最优定位锚点 `anchor`（支持 `>= 128 KB` 位置）截取不超过 `max_chars` 字符的摘要窗口，
@@ -3045,7 +3037,7 @@ fn extract_content_matchers(query_str: &str) -> Result<Vec<ContentMatcher>> {
     Ok(matchers)
 }
 
-/// 若 `word_slice` 的小写前缀等于 `lower_prefix`，返回该前缀在 `word_slice` 中占用的精确 UTF-8 字节数。
+/// 若 `word_slice` 归一后（小写、去变音符号）以 `lower_prefix` 开头，返回该前缀在 `word_slice` 中占用的精确 UTF-8 字节数。
 fn match_word_prefix_bytes(word_slice: &str, lower_prefix: &str) -> Option<usize> {
     if lower_prefix.is_empty() {
         return None;
@@ -3055,17 +3047,21 @@ fn match_word_prefix_bytes(word_slice: &str, lower_prefix: &str) -> Option<usize
             && word_slice[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix))
         .then_some(lower_prefix.len());
     }
-    let mut expected = lower_prefix.chars();
-    for (rel_idx, ch) in word_slice.char_indices() {
-        for lc in ch.to_lowercase() {
-            match expected.next() {
-                Some(exp) if exp == lc => {}
-                _ => return None,
-            }
+    let mut expected = lower_prefix.chars().peekable();
+    let mut chars = word_slice.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        let mut matched = true;
+        // 前缀可以在连字中间用完（`co` 命中 `cœur`）：此时整个连字一起高亮。
+        fold_char(ch, |fc| {
+            matched &= expected.next().is_none_or(|exp| exp == fc)
+        });
+        if !matched {
+            return None;
         }
-        let end_byte = rel_idx + ch.len_utf8();
-        if expected.clone().next().is_none() {
-            return Some(end_byte);
+        if expected.peek().is_none() {
+            // 尾随的 NFD 变音符号与基字同属一个字形，一并纳入区间。
+            while chars.next_if(|(_, c)| is_combining_accent(*c)).is_some() {}
+            return Some(chars.peek().map_or(word_slice.len(), |&(idx, _)| idx));
         }
     }
     None
@@ -3115,6 +3111,8 @@ fn collect_tagged_content_matches(
         for (offset, ch) in content.char_indices() {
             if ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch) {
                 run_start.get_or_insert(offset);
+            } else if run_start.is_some() && is_combining_accent(ch) {
+                // NFD 变音符号属于当前词。
             } else if let Some(w_start) = run_start.take() {
                 let word = &content[w_start..offset];
                 for &(prefix, mid) in &word_prefixes {
@@ -3604,6 +3602,77 @@ mod tests {
                 hits[0].path
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn search_is_accent_insensitive_for_french() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-test-").tempdir()?;
+
+        std::fs::write(
+            target_dir.path().join("Résumé.md"),
+            "La déclaration française a été reçue de bon cœur.",
+        )?;
+        std::fs::write(
+            target_dir.path().join("plain.md"),
+            "la declaration a transmettre",
+        )?;
+        // NFD：macOS 拷来的文件名与正文
+        std::fs::write(
+            target_dir.path().join("me\u{301}moire.md"),
+            "un the\u{301}ore\u{300}me",
+        )?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for (query, expected) in [
+            ("déclaration", 2),
+            ("declaration", 2),
+            ("DÉCLARATION", 2),
+            ("de\u{301}claration", 2),
+            ("décl", 2),
+            ("francaise", 1),
+            ("c", 1),
+            ("co", 1),
+            ("coe", 1),
+            ("coeur", 1),
+            ("cœur", 1),
+            ("resume", 1),
+            ("memoire", 1),
+            ("mémoire", 1),
+            ("théorème", 1),
+            ("\"ete recue\"", 1),
+            ("\"été reçue\"", 1),
+            ("text:recue", 1),
+            ("path:resume", 1),
+            ("path:mémoire", 1),
+            ("declaration -française", 1),
+            ("declaration -francaise", 1),
+        ] {
+            assert_eq!(
+                searcher.search(query, 10)?.len(),
+                expected,
+                "查询 {query:?} 命中数不符"
+            );
+        }
+
+        for (query, highlighted) in [
+            ("declaration francaise", vec!["déclaration", "française"]),
+            ("coe", vec!["cœ"]),
+            ("theoreme", vec!["the\u{301}ore\u{300}me"]),
+            ("\"ete recue\"", vec!["été reçue"]),
+        ] {
+            let hits = searcher.search(query, 10)?;
+            assert_eq!(hits.len(), 1, "查询 {query:?}");
+            let got: Vec<&str> = hits[0]
+                .highlighted
+                .iter()
+                .map(|r| &hits[0].snippet[r.clone()])
+                .collect();
+            assert_eq!(got, highlighted, "查询 {query:?} 高亮不符");
+        }
+        assert_eq!(literal_prefix_ranges("L'été, ete\u{301}", "ete").len(), 2);
         Ok(())
     }
 

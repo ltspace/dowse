@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Accent-insensitive search**: Latin diacritics and the `œ` / `æ` ligatures are now folded in filenames, body text, `path:` / `text:` filters, quoted phrases and highlighting, so `resume` finds `résumé`, `coeur` finds `cœur`, and vice versa. Decomposed (NFD) names copied from macOS match too.
+
+### Changed
+
+- The index schema is now version 7; existing indexes must be rebuilt once.
+
 ## [1.5.2] - 2026-12-24
 
 ### Added

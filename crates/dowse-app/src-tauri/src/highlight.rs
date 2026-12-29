@@ -138,7 +138,7 @@ fn extract_highlight_terms(query_str: &str) -> Vec<String> {
         if is_dash_exclusion_token(raw) || is_non_name_field_operator(raw) {
             continue;
         }
-        let cleaned = raw.trim_matches('"').trim().to_lowercase();
+        let cleaned = dowse::fold_for_search(raw.trim_matches('"').trim());
         if !cleaned.is_empty() {
             terms.push(cleaned);
         }
@@ -152,7 +152,7 @@ struct LowercaseMapping {
     byte_to_orig_start: Vec<usize>,
     /// `lower` 中每个 UTF-8 字节对应的原串字符结束字节偏移。
     byte_to_orig_end: Vec<usize>,
-    /// 该 `lower` 字节是否恰为某个原串字符展开后的首字节（防止命中 `'İ'` 展开出的孤立组合点符）。
+    /// 该 `lower` 字节是否恰为某个原串字符展开后的首字节（防止从 `œ → oe` 展开的中间起始命中）。
     is_orig_char_start: Vec<bool>,
 }
 
@@ -166,10 +166,19 @@ impl LowercaseMapping {
         for (orig_start, ch) in text.char_indices() {
             let orig_end = orig_start + ch.len_utf8();
             let lower_start = lower.len();
-            for lc in ch.to_lowercase() {
-                lower.push(lc);
-            }
+            dowse::push_folded(ch, &mut lower);
             let added = lower.len() - lower_start;
+            if added == 0 {
+                // NFD 变音符号不产出字符：并入前一个原串字符的区间，避免高亮把字形切开。
+                if let Some(&prev_end) = byte_to_orig_end.last() {
+                    for end in byte_to_orig_end.iter_mut().rev() {
+                        if *end != prev_end {
+                            break;
+                        }
+                        *end = orig_end;
+                    }
+                }
+            }
             for offset in 0..added {
                 byte_to_orig_start.push(orig_start);
                 byte_to_orig_end.push(orig_end);
@@ -198,7 +207,7 @@ impl LowercaseMapping {
     }
 }
 
-/// 文件名高亮：对查询词做大小写不敏感的子串匹配（精确维护 Unicode 大小写折叠字节映射）。
+/// 文件名高亮：对查询词做大小写与拉丁变音符号均不敏感的子串匹配（精确维护折叠前后的字节映射）。
 pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
     let terms = extract_highlight_terms(query_str);
     if terms.is_empty() {
@@ -252,6 +261,24 @@ pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_name_ignores_accents_in_both_directions() {
+        let hit = |name: &str, query: &str| -> Vec<String> {
+            highlight_name(name, query)
+                .into_iter()
+                .filter(|s| s.highlighted)
+                .map(|s| s.text)
+                .collect()
+        };
+        assert_eq!(hit("Résumé été.pdf", "resume"), ["Résumé"]);
+        assert_eq!(hit("resume.pdf", "RÉSUMÉ"), ["resume"]);
+        assert_eq!(hit("cœur.txt", "coeur"), ["cœur"]);
+        assert_eq!(
+            hit("re\u{301}sume\u{301}.pdf", "résumé"),
+            ["re\u{301}sume\u{301}"]
+        );
+    }
 
     #[test]
     fn segments_from_ranges_no_highlight() {

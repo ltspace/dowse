@@ -1,6 +1,6 @@
 //! 内容分词器：把文本按"汉字 / 非汉字"切成一段段，汉字段交给 jieba 继续
 //! 按中文习惯切词，非汉字段（拉丁字母、数字、标点、空白等）按字母数字连续
-//! 段切成词；两侧产出的 token 一律小写归一。
+//! 段切成词；两侧产出的 token 一律小写归一，拉丁字母另去变音符号（见 `crate::fold`）。
 //!
 //! 为什么要在 jieba 外面套这层：`tantivy_jieba` 直接把整串喂给 jieba 的
 //! 中文 HMM 统计分词，遇到英文/连字符串（如 `glimmerfrost-9931-unique-marker`）
@@ -18,6 +18,8 @@ use std::collections::{HashSet, VecDeque};
 
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_script::{Script, UnicodeScript};
+
+use crate::fold::{is_combining_accent, push_folded};
 
 /// 索引期为普通字母数字词生成的最长前缀。更长的极端输入在查询侧改走
 /// Tantivy 的正则自动机，不让超长 URL/哈希制造二次方级别的索引膨胀。
@@ -45,7 +47,7 @@ fn is_non_han_cjk(ch: char) -> bool {
     )
 }
 
-/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写归一。
+/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写并去拉丁变音符号。
 #[derive(Clone)]
 pub(crate) struct MixedTokenizer {
     jieba: tantivy_jieba::JiebaTokenizer,
@@ -107,11 +109,8 @@ impl<'a> MixedTokenStream<'a> {
                     self.token.position = self.position;
                     self.token.position_length = 1;
                     self.token.text.clear();
-                    for lower in self.text[offset_from..offset_to]
-                        .chars()
-                        .flat_map(char::to_lowercase)
-                    {
-                        self.token.text.push(lower);
+                    for ch in self.text[offset_from..offset_to].chars() {
+                        push_folded(ch, &mut self.token.text);
                     }
                     self.position += 1;
                     return true;
@@ -135,6 +134,8 @@ impl<'a> MixedTokenStream<'a> {
                 return true;
             } else if ch.is_alphanumeric() {
                 span_start.get_or_insert(rel);
+            } else if span_start.is_some() && is_combining_accent(ch) {
+                // NFD 变音符号属于当前词，不能把 `e` + U+0301 从中间切开。
             } else if let Some(start) = span_start.take() {
                 let offset_from = cur + start;
                 let offset_to = cur + rel;
@@ -145,11 +146,8 @@ impl<'a> MixedTokenStream<'a> {
                 self.token.position = self.position;
                 self.token.position_length = 1;
                 self.token.text.clear();
-                for lower in self.text[offset_from..offset_to]
-                    .chars()
-                    .flat_map(char::to_lowercase)
-                {
-                    self.token.text.push(lower);
+                for ch in self.text[offset_from..offset_to].chars() {
+                    push_folded(ch, &mut self.token.text);
                 }
                 self.position += 1;
                 return true;
@@ -163,11 +161,8 @@ impl<'a> MixedTokenStream<'a> {
             self.token.position = self.position;
             self.token.position_length = 1;
             self.token.text.clear();
-            for lower in self.text[offset_from..end]
-                .chars()
-                .flat_map(char::to_lowercase)
-            {
-                self.token.text.push(lower);
+            for ch in self.text[offset_from..end].chars() {
+                push_folded(ch, &mut self.token.text);
             }
             self.position += 1;
             return true;
@@ -356,6 +351,9 @@ pub(crate) struct AutocompletePrefixTokenStream<'a> {
     word_char_idx: usize,
     next_pos: usize,
     in_word: bool,
+    /// 当前原文字符归一后尚未发出的字符（`œ → oe` 要先后发出 `o`、`oe` 两级前缀）。
+    folded: String,
+    folded_pos: usize,
     token: Token,
 }
 
@@ -369,6 +367,8 @@ impl<'a> AutocompletePrefixTokenStream<'a> {
         for (rel, ch) in slice.char_indices() {
             if ch.is_alphanumeric() && !is_cjk(ch) {
                 start_rel.get_or_insert(rel);
+            } else if start_rel.is_some() && is_combining_accent(ch) {
+                // NFD 变音符号属于当前词。
             } else if let Some(s) = start_rel.take() {
                 self.enter_word(self.scan_offset + s, self.scan_offset + rel);
                 return true;
@@ -388,6 +388,8 @@ impl<'a> AutocompletePrefixTokenStream<'a> {
         self.scan_offset = end;
         self.word_rel_byte = 0;
         self.word_char_idx = 0;
+        self.folded.clear();
+        self.folded_pos = 0;
         self.in_word = true;
         self.token.offset_from = start;
         self.token.offset_to = start;
@@ -404,24 +406,31 @@ impl TokenStream for AutocompletePrefixTokenStream<'_> {
             if !self.in_word && !self.find_next_word() {
                 return false;
             }
-            if self.word_char_idx >= AUTOCOMPLETE_MAX_PREFIX_CHARS
-                || self.word_start + self.word_rel_byte >= self.word_end
-            {
+            if self.word_char_idx >= AUTOCOMPLETE_MAX_PREFIX_CHARS {
                 self.in_word = false;
                 continue;
             }
+            if let Some(ch) = self.folded[self.folded_pos..].chars().next() {
+                self.folded_pos += ch.len_utf8();
+                self.word_char_idx += 1;
+                self.token.text.push(ch);
+                return true;
+            }
             let pos = self.word_start + self.word_rel_byte;
-            let Some(ch) = self.text[pos..self.word_end].chars().next() else {
+            let mut rest = self.text[pos..self.word_end].chars().peekable();
+            let Some(ch) = rest.next() else {
                 self.in_word = false;
                 continue;
             };
             self.word_rel_byte += ch.len_utf8();
-            self.word_char_idx += 1;
-            self.token.offset_to = self.word_start + self.word_rel_byte;
-            for lower in ch.to_lowercase() {
-                self.token.text.push(lower);
+            // 紧随其后的 NFD 变音符号并入同一前缀，offset 覆盖完整字形。
+            while let Some(mark) = rest.next_if(|c| is_combining_accent(*c)) {
+                self.word_rel_byte += mark.len_utf8();
             }
-            return true;
+            self.token.offset_to = self.word_start + self.word_rel_byte;
+            self.folded.clear();
+            self.folded_pos = 0;
+            push_folded(ch, &mut self.folded);
         }
     }
 
@@ -447,6 +456,8 @@ impl Tokenizer for AutocompletePrefixTokenizer {
             word_char_idx: 0,
             next_pos: 0,
             in_word: false,
+            folded: String::new(),
+            folded_pos: 0,
             token: Token::default(),
         }
     }
@@ -640,6 +651,49 @@ mod tests {
         assert!(is_cjk('한'));
         assert!(!is_cjk('A'));
         assert!(!is_cjk('。'));
+    }
+
+    #[test]
+    fn accents_fold_with_exact_original_offsets() {
+        let text = "L'Été re\u{301}sume\u{301} cœur";
+        let mut tokenizer = MixedTokenizer::new();
+        let mut stream = tokenizer.token_stream(text);
+        let mut tokens = Vec::new();
+        while stream.advance() {
+            let t = stream.token();
+            tokens.push((t.text.clone(), &text[t.offset_from..t.offset_to]));
+        }
+        assert_eq!(
+            tokens,
+            vec![
+                ("l".to_string(), "L"),
+                ("ete".to_string(), "Été"),
+                ("resume".to_string(), "re\u{301}sume\u{301}"),
+                ("coeur".to_string(), "cœur"),
+            ]
+        );
+    }
+
+    #[test]
+    fn autocomplete_prefixes_are_monotonic_across_accents_and_ligatures() {
+        let text = "cœ e\u{301}t";
+        let mut tokenizer = AutocompletePrefixTokenizer;
+        let mut stream = tokenizer.token_stream(text);
+        let mut tokens = Vec::new();
+        while stream.advance() {
+            let t = stream.token();
+            tokens.push((t.text.clone(), &text[t.offset_from..t.offset_to]));
+        }
+        assert_eq!(
+            tokens,
+            vec![
+                ("c".to_string(), "c"),
+                ("co".to_string(), "cœ"),
+                ("coe".to_string(), "cœ"),
+                ("e".to_string(), "e\u{301}"),
+                ("et".to_string(), "e\u{301}t"),
+            ]
+        );
     }
 
     #[test]
