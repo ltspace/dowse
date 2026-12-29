@@ -58,12 +58,14 @@ const SENSITIVE_EXACT_FILENAMES: &[&str] = &[
 ];
 
 /// 剥除 Windows 扩展长度前缀（`\\?\UNC\`、`\\?\`、`//?/UNC/`、`//?/`）以及盘符前缀（`C:`），
-/// 跨平台统一按 `/` 与 `\` 切出非空的常规路径片段（过滤 `.` 与 `..`）。
+/// 跨平台统一按 `/` 与 `\` 切出非空的常规路径片段（过滤 `.` 与 `..`，并剥除 Win32 隐式忽略的尾点与尾空格）。
 fn normalized_segments(raw: &str) -> impl Iterator<Item = &str> {
     let stripped = strip_verbatim_and_drive(raw);
     stripped
         .split(['/', '\\'])
         .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .map(|seg| seg.trim_end_matches(['.', ' ']))
+        .filter(|seg| !seg.is_empty())
 }
 
 fn strip_verbatim_and_drive(raw: &str) -> &str {
@@ -354,5 +356,33 @@ mod tests {
         assert!(is_sensitive_path(Path::new(
             r"\\?\中文卷名\项目\.env.local"
         )));
+    }
+
+    #[test]
+    fn blocks_win32_trailing_dots_and_spaces_bypass_and_aligns_safe_templates() {
+        let blocked = [
+            "id_rsa.",
+            "id_rsa   ",
+            "id_ed25519. .",
+            "C:\\Users\\dev\\.ssh.\\config",
+            "C:\\Users\\dev\\.ssh \\known_hosts.",
+            "D:\\repo\\.env .",
+            "D:\\repo\\.env...",
+            "D:\\repo\\.env.production.",
+            "D:\\repo\\server.key.",
+            "D:\\repo\\cert.pem ",
+            "D:\\repo\\private-credentials.\\db.txt",
+        ];
+        for sample in blocked {
+            assert!(
+                is_sensitive_path(Path::new(sample)),
+                "Win32 trailing dot/space variant must be blocked: {sample:?}"
+            );
+        }
+
+        for tpl in ["D:\\repo\\.env.example.", "D:\\repo\\.env.template "] {
+            assert!(!is_sensitive_path(Path::new(tpl)));
+            assert!(is_safe_dotenv_template(Path::new(tpl)));
+        }
     }
 }

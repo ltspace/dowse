@@ -1,7 +1,15 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::config::AppConfig;
+
+const EDITOR_DETECT_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type EditorDetectCache = Mutex<Option<(Instant, Vec<DetectedEditor>)>>;
+
+static DETECTED_EDITORS_CACHE: OnceLock<EditorDetectCache> = OnceLock::new();
 
 /// 不同编辑器 / IDE 跳转到指定 1-based 行号的命令行传参约定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,11 +161,14 @@ pub fn build_launch_args(style: LaunchStyle, raw_path: &str, line: usize) -> Vec
 }
 
 impl DetectedEditor {
-    /// 启动编辑器并按约定跳转到指定 1-based 行号（无控制台黑框闪烁，同时屏蔽子进程 stdio
-    /// 防止编辑器/Electron 日志混入 dowse 日志）。
-    pub fn open_at_line(&self, raw_path: &str, line: usize) -> Result<(), String> {
+    fn spawn_with_style(
+        &self,
+        style: LaunchStyle,
+        raw_path: &str,
+        line: usize,
+    ) -> Result<(), String> {
         use std::process::Stdio;
-        let args = build_launch_args(self.style, raw_path, line);
+        let args = build_launch_args(style, raw_path, line);
         let mut cmd = std::process::Command::new(&self.binary);
         cmd.args(&args)
             .stdin(Stdio::null())
@@ -170,6 +181,17 @@ impl DetectedEditor {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// 启动编辑器并按约定跳转到指定 1-based 行号（无控制台黑框闪烁，同时屏蔽子进程 stdio
+    /// 防止编辑器/Electron 日志混入 dowse 日志）。
+    pub fn open_at_line(&self, raw_path: &str, line: usize) -> Result<(), String> {
+        self.spawn_with_style(self.style, raw_path, line)
+    }
+
+    /// 以纯文件模式在当前编辑器中打开目标文件（不带 `:line`，供无行号时安全查看高危脚本源码）。
+    pub fn open_plain_file(&self, raw_path: &str) -> Result<(), String> {
+        self.spawn_with_style(LaunchStyle::PlainFile, raw_path, 1)
     }
 }
 
@@ -212,19 +234,118 @@ pub fn infer_launch_style_and_name(path: &Path) -> (LaunchStyle, String) {
     }
 }
 
+/// 当用户选择了 `.cmd` / `.bat` 包装器（如 `code.cmd`、`cursor.cmd`、`pycharm.bat`）时，
+/// 优先在同级目录或利用 `find_exe_upwards` 向上解析对应的底层 GUI `.exe`（`Code.exe` / `Cursor.exe`），
+/// 规避 Rust `Command` 对批处理参数特殊字符（括号、空格、`&` 等路径）的拒绝报错。
+fn resolve_custom_editor_binary(path: &Path) -> PathBuf {
+    let is_batch_wrapper = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_batch_wrapper {
+        return path.to_path_buf();
+    }
+    let Some(dir) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let raw_stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = raw_stem.trim().to_ascii_lowercase();
+    let known_candidates: &[&str] = match lower.as_str() {
+        "code" => &["Code.exe"],
+        "code-insiders" | "code - insiders" => &["Code - Insiders.exe"],
+        "cursor" => &["Cursor.exe"],
+        "antigravity ide" | "antigravity-ide" => &["Antigravity IDE.exe"],
+        "windsurf" => &["Windsurf.exe"],
+        "trae" => &["Trae.exe"],
+        "vscodium" | "codium" => &["VSCodium.exe"],
+        "kiro" => &["Kiro.exe"],
+        "zed" => &["Zed.exe", "zed.exe"],
+        "sublime_text" | "subl" => &["sublime_text.exe", "subl.exe"],
+        "notepad++" => &["notepad++.exe"],
+        "idea" | "idea64" => &["idea64.exe", "idea.exe"],
+        "pycharm" | "pycharm64" => &["pycharm64.exe", "pycharm.exe"],
+        "goland" | "goland64" => &["goland64.exe", "goland.exe"],
+        "webstorm" | "webstorm64" => &["webstorm64.exe", "webstorm.exe"],
+        "rustrover" | "rustrover64" => &["rustrover64.exe", "rustrover.exe"],
+        "clion" | "clion64" => &["clion64.exe", "clion.exe"],
+        "phpstorm" | "phpstorm64" => &["phpstorm64.exe", "phpstorm.exe"],
+        "rider" | "rider64" => &["rider64.exe", "rider.exe"],
+        "datagrip" | "datagrip64" => &["datagrip64.exe", "datagrip.exe"],
+        "rubymine" | "rubymine64" => &["rubymine64.exe", "rubymine.exe"],
+        _ => &[],
+    };
+    for &exe_name in known_candidates {
+        let same_dir = dir.join(exe_name);
+        if same_dir.is_file() {
+            return same_dir;
+        }
+        if let Some(upwards) = find_exe_upwards(dir, exe_name, 3) {
+            return upwards;
+        }
+    }
+    if !raw_stem.trim().is_empty() {
+        let fallback_exe = format!("{}.exe", raw_stem.trim());
+        let same_dir = dir.join(&fallback_exe);
+        if same_dir.is_file() {
+            return same_dir;
+        }
+        if let Some(upwards) = find_exe_upwards(dir, &fallback_exe, 3) {
+            return upwards;
+        }
+    }
+    path.to_path_buf()
+}
+
 /// 将用户自定义的编辑器可执行文件路径包装为 `DetectedEditor`。
 pub fn infer_custom_editor(path: &Path) -> DetectedEditor {
     let (style, name) = infer_launch_style_and_name(path);
+    let binary = resolve_custom_editor_binary(path);
     DetectedEditor {
         id: "custom".to_string(),
         name,
-        binary: path.to_path_buf(),
+        binary,
         style,
     }
 }
 
-/// 零子进程探测本机所有已安装的受支持编辑器/IDE。
+/// 清空进程内编辑器探测缓存（例如用户在设置面板刚刚切换了编辑器预设时强制刷新一次）。
+pub fn invalidate_detected_editors_cache() {
+    if let Some(cache) = DETECTED_EDITORS_CACHE.get() {
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+fn get_or_probe_editors_cached(
+    cache: &EditorDetectCache,
+    ttl: Duration,
+    now: Instant,
+    probe: impl FnOnce() -> Vec<DetectedEditor>,
+) -> Vec<DetectedEditor> {
+    if let Some((cached_at, editors)) = cache.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+        && now.saturating_duration_since(*cached_at) < ttl
+    {
+        return editors.clone();
+    }
+    let probed = probe();
+    *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((now, probed.clone()));
+    probed
+}
+
+/// 零子进程探测本机所有已安装的受支持编辑器/IDE（带 30s 进程内 TTL 缓存，避免高频全扫 `PATH`）。
 pub fn detect_available_editors() -> Vec<DetectedEditor> {
+    let cache = DETECTED_EDITORS_CACHE.get_or_init(|| Mutex::new(None));
+    get_or_probe_editors_cached(
+        cache,
+        EDITOR_DETECT_CACHE_TTL,
+        Instant::now(),
+        detect_available_editors_uncached,
+    )
+}
+
+fn detect_available_editors_uncached() -> Vec<DetectedEditor> {
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
     let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
@@ -859,5 +980,81 @@ mod tests {
         let missing_custom_state = resolve_editor_state_with(&missing_custom_cfg, detected);
         assert_eq!(missing_custom_state.active, None);
         assert!(missing_custom_state.selected_missing);
+    }
+
+    #[test]
+    fn infer_custom_editor_resolves_cmd_and_bat_wrappers_to_underlying_gui_exe() {
+        let tmp = ScopedTempDir::new("cmd-wrapper");
+
+        // 1) VS Code layout: <Root>\bin\code.cmd -> <Root>\Code.exe
+        let vscode_root = tmp.path().join("Microsoft VS Code");
+        let vscode_bin = vscode_root.join("bin");
+        std::fs::create_dir_all(&vscode_bin).unwrap();
+        let code_exe = vscode_root.join("Code.exe");
+        let code_cmd = vscode_bin.join("code.cmd");
+        std::fs::write(&code_exe, b"stub").unwrap();
+        std::fs::write(&code_cmd, b"@echo off").unwrap();
+
+        let resolved_code = infer_custom_editor(&code_cmd);
+        assert_eq!(resolved_code.name, "VS Code");
+        assert_eq!(resolved_code.style, LaunchStyle::VsCodeGoto);
+        assert_eq!(resolved_code.binary, code_exe);
+
+        // 2) Cursor layout: <Root>\resources\app\bin\cursor.cmd -> <Root>\Cursor.exe
+        let cursor_root = tmp.path().join("cursor");
+        let cursor_bin = cursor_root.join("resources").join("app").join("bin");
+        std::fs::create_dir_all(&cursor_bin).unwrap();
+        let cursor_exe = cursor_root.join("Cursor.exe");
+        let cursor_cmd = cursor_bin.join("cursor.cmd");
+        std::fs::write(&cursor_exe, b"stub").unwrap();
+        std::fs::write(&cursor_cmd, b"@echo off").unwrap();
+
+        let resolved_cursor = infer_custom_editor(&cursor_cmd);
+        assert_eq!(resolved_cursor.name, "Cursor");
+        assert_eq!(resolved_cursor.style, LaunchStyle::VsCodeGoto);
+        assert_eq!(resolved_cursor.binary, cursor_exe);
+    }
+
+    #[test]
+    fn editor_detection_cache_reuses_within_ttl_and_refreshes_after_expiry() {
+        let cache: Mutex<Option<(Instant, Vec<DetectedEditor>)>> = Mutex::new(None);
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+
+        let first = get_or_probe_editors_cached(&cache, Duration::from_secs(30), t0, || {
+            calls += 1;
+            vec![DetectedEditor {
+                id: "vscode".into(),
+                name: "VS Code".into(),
+                binary: PathBuf::from(r"C:\Code.exe"),
+                style: LaunchStyle::VsCodeGoto,
+            }]
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(first.len(), 1);
+
+        let within_ttl = get_or_probe_editors_cached(
+            &cache,
+            Duration::from_secs(30),
+            t0 + Duration::from_secs(10),
+            || {
+                calls += 1;
+                Vec::new()
+            },
+        );
+        assert_eq!(calls, 1, "must hit cache within 30s TTL");
+        assert_eq!(within_ttl, first);
+
+        let after_ttl = get_or_probe_editors_cached(
+            &cache,
+            Duration::from_secs(30),
+            t0 + Duration::from_secs(31),
+            || {
+                calls += 1;
+                Vec::new()
+            },
+        );
+        assert_eq!(calls, 2, "must re-probe after 30s TTL expires");
+        assert!(after_ttl.is_empty());
     }
 }

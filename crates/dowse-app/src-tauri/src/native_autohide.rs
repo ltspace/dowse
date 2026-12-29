@@ -14,11 +14,46 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY},
+        WindowsAndMessaging::{GW_OWNER, GetWindow, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY},
     },
 };
 
 use crate::autohide::AutoHideSuppressor;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsWindowEnabled(hwnd: *mut core::ffi::c_void) -> i32;
+}
+
+fn is_window_enabled(hwnd: HWND) -> bool {
+    unsafe { IsWindowEnabled(hwnd.0) != 0 }
+}
+
+/// 判断本次 `WA_INACTIVE` 是否由主窗口自身派生的原生模态子对话框（如 `IFileOpenDialog`
+/// 或 `MessageBoxW`）抢占焦点引起：
+/// 1. 模态对话框激活时 Windows 会将父 Owner 窗口设为 disabled（`!IsWindowEnabled(hwnd)`）；
+/// 2. 新激活窗口（`lparam`）的 `GW_OWNER` 链指向 `hwnd`。
+fn is_modal_or_owned_activation(hwnd: HWND, lparam: LPARAM) -> bool {
+    if !is_window_enabled(hwnd) {
+        return true;
+    }
+    if lparam.0 != 0 {
+        let mut cur = HWND(lparam.0 as *mut core::ffi::c_void);
+        for _ in 0..4 {
+            let Ok(owner) = (unsafe { GetWindow(cur, GW_OWNER) }) else {
+                break;
+            };
+            if owner.0.is_null() {
+                break;
+            }
+            if owner == hwnd {
+                return true;
+            }
+            cur = owner;
+        }
+    }
+    false
+}
 
 const SUBCLASS_ID: usize = 0x44575345;
 struct Context {
@@ -108,13 +143,15 @@ unsafe extern "system" fn subclass(
             drop(Box::from_raw(data as *mut Context));
         }
     } else if message == WM_ACTIVATE {
+        let is_inactive = (wparam.0 & 0xffff) == WA_INACTIVE as usize;
+        let modal_or_owned = is_inactive && is_modal_or_owned_activation(hwnd, lparam);
         // Release the context borrow before invoking framework code, which may
         // re-enter this wndproc (including destruction of the subclass context).
         let (activation_changed, hide) = unsafe {
             let context = &*(data as *const Context);
             (
                 context.activation_changed.clone(),
-                ((wparam.0 & 0xffff) == WA_INACTIVE as usize && !(context.suppressed)())
+                (is_inactive && !modal_or_owned && !(context.suppressed)())
                     .then(|| context.hide.clone()),
             )
         };
@@ -208,6 +245,77 @@ mod tests {
             );
             assert!(!IsWindowVisible(hwnd).as_bool());
             assert_eq!(hide_count.get(), 2);
+
+            // Owned modal dialogs (GW_OWNER == hwnd) must NOT auto-hide the owner window.
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let owned_dialog = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("dowse owned modal dialog"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                10,
+                10,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            SendMessageW(
+                hwnd,
+                WM_ACTIVATE,
+                Some(WPARAM(WA_INACTIVE as usize)),
+                Some(LPARAM(owned_dialog.0 as isize)),
+            );
+            assert!(
+                IsWindowVisible(hwnd).as_bool(),
+                "owned dialog activation must not hide main window"
+            );
+            assert_eq!(hide_count.get(), 2);
+            DestroyWindow(owned_dialog).unwrap();
+
+            // Disabled owner window (WS_DISABLED during Win32 modal loop) must NOT auto-hide.
+            let disabled_hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("dowse disabled modal owner"),
+                WS_POPUP | WS_DISABLED,
+                -32000,
+                -32000,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let disabled_hides = Rc::new(Cell::new(0));
+            let disabled_calls = disabled_hides.clone();
+            install_native(
+                disabled_hwnd,
+                Box::new(|| false),
+                Rc::new(move || {
+                    disabled_calls.set(disabled_calls.get() + 1);
+                }),
+                Rc::new(|| {}),
+            )
+            .unwrap();
+            SendMessageW(
+                disabled_hwnd,
+                WM_ACTIVATE,
+                Some(WPARAM(WA_INACTIVE as usize)),
+                Some(LPARAM(0)),
+            );
+            assert_eq!(
+                disabled_hides.get(),
+                0,
+                "disabled owner during modal loop must not auto-hide"
+            );
+            DestroyWindow(disabled_hwnd).unwrap();
+
             DestroyWindow(hwnd).unwrap();
         }
     }

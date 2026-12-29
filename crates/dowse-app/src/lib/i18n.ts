@@ -110,6 +110,9 @@ interface Strings {
 	esAddFolder: string;
 	esNoIndexTitle: string;
 	esNoIndexSub: string;
+	esNeedsRebuildTitle: string;
+	esNeedsRebuildSub: (folders: number) => string;
+	esRebuildAllFolders: (folders: number) => string;
 	esPickAndIndex: string;
 	esCountUnit: string;
 	esStageScanning: string;
@@ -451,6 +454,10 @@ const zh: Strings = {
 	esAddFolder: '添加文件夹',
 	esNoIndexTitle: '尚未建立索引。',
 	esNoIndexSub: '选择一个目录开始建索引，之后可在托盘菜单重建。',
+	esNeedsRebuildTitle: '索引需要重建。',
+	esNeedsRebuildSub: (folders) =>
+		`检测到已配置的 ${folders} 个文件夹，一键重建即可完整恢复（保留各文件夹独立设置）。`,
+	esRebuildAllFolders: (folders) => `恢复并重建全部 ${folders} 个文件夹`,
 	esPickAndIndex: '选择目录并建索引',
 	esCountUnit: '篇',
 	esStageScanning: '正在扫描文件',
@@ -800,6 +807,11 @@ const en: Strings = {
 	esAddFolder: 'Add folder',
 	esNoIndexTitle: 'No index yet.',
 	esNoIndexSub: 'Pick a folder to start indexing. You can rebuild later from the tray menu.',
+	esNeedsRebuildTitle: 'Index needs rebuild.',
+	esNeedsRebuildSub: (folders) =>
+		`Found ${folders} configured ${folders === 1 ? 'folder' : 'folders'}. Rebuild to restore all of them with their folder settings.`,
+	esRebuildAllFolders: (folders) =>
+		`Rebuild all ${folders} ${folders === 1 ? 'folder' : 'folders'}`,
 	esPickAndIndex: 'Pick a folder and index',
 	esCountUnit: 'docs',
 	esStageScanning: 'Scanning files',

@@ -221,6 +221,10 @@
 			tick().then(() => cardEl?.focus());
 			return;
 		}
+		if (!(await api.confirmDriveRootIfNeeded(picked))) {
+			tick().then(() => cardEl?.focus());
+			return;
+		}
 		currentDir = picked;
 		userToggledOptions = false;
 		userToggledWarnings = false;

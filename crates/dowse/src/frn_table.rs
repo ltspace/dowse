@@ -45,6 +45,15 @@ impl FrnTable {
         self.roots.insert(frn, path);
     }
 
+    /// 查找已登记的监听根路径对应的锚点 FRN（供运行期 `OpenFileById` 反查断链父目录时挂接根锚点）。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn root_frn_for_path(&self, root_path: &std::path::Path) -> Option<u64> {
+        self.roots
+            .iter()
+            .find(|(_, p)| crate::meta::same_root_path(p, root_path))
+            .map(|(&frn, _)| frn)
+    }
+
     /// 插入或覆盖一条记录。MFT 枚举时批量插入；USN 事件到达时增量更新——
     /// 每次都用记录自带的 (parent_frn, name) 覆盖旧值，天然幂等，不用先查再改。
     pub fn upsert(&mut self, frn: u64, entry: FrnEntry) {

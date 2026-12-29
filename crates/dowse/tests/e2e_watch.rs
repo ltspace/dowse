@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use dowse::{IndexUpdater, NotifyEventSource, Searcher, rebuild_index, run_watch};
+use dowse::{
+    IndexUpdater, NotifyEventSource, Searcher, WatchProgress, add_root, rebuild_index, run_watch,
+    watch_roots_auto,
+};
 
 mod common;
 
@@ -228,5 +231,186 @@ fn watch_skips_missing_root_and_continues_watching_healthy_roots() -> Result<()>
     drop(updater);
     common::close_tempdir_retrying(index_dir);
     common::close_tempdir_retrying(root_a);
+    Ok(())
+}
+
+#[test]
+fn watch_roots_auto_single_root_slice_preserves_other_registered_roots_and_offline_siblings()
+-> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let root_a = target_dir();
+    let root_b = target_dir();
+    let root_c = target_dir();
+
+    std::fs::write(root_a.path().join("a.md"), "single_slice_root_a_101")?;
+    std::fs::write(root_b.path().join("b.md"), "registered_sibling_root_b_202")?;
+    std::fs::write(root_c.path().join("c.md"), "offline_sibling_root_c_303")?;
+
+    rebuild_index(index_dir.path(), root_a.path())?;
+    {
+        let mut up = IndexUpdater::open(index_dir.path())?;
+        add_root(index_dir.path(), root_b.path(), &mut up)?;
+        add_root(index_dir.path(), root_c.path(), &mut up)?;
+    }
+
+    let a_canon = root_a.path().canonicalize()?;
+    let c_canon = root_c.path().canonicalize()?;
+    let c_removed = root_c.keep();
+    dowse::remove_dir_all_retrying(&c_removed)?;
+
+    // 模拟 `dowse watch <root_a>` 只传入单目录切片（同时包含一个离线注册根 c）：
+    // 启动对账与孤儿清理绝不能误删 root_b 与离线 root_c！
+    let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path())?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let idx_path = index_dir.path().to_path_buf();
+    let watch_roots = vec![a_canon.clone(), c_canon];
+    let handle = {
+        let updater = updater.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || watch_roots_auto(&idx_path, &watch_roots, updater, stop, |_| {}))
+    };
+
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(a_canon.join("a_live.md"), "single_slice_live_edit_404")?;
+    wait_until(index_dir.path(), "single_slice_live_edit_404", |n| n == 1)
+        .expect("在线根 a 的实时写入应可搜索");
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("watch_roots_auto thread panicked")?;
+    drop(updater);
+
+    // 验证未传入切片的已注册根 b 以及离线的注册根 c 均 100% 存活！
+    let searcher = Searcher::open(index_dir.path())?;
+    assert_eq!(
+        searcher.search("registered_sibling_root_b_202", 10)?.len(),
+        1
+    );
+    assert_eq!(searcher.search("offline_sibling_root_c_303", 10)?.len(), 1);
+
+    // 再单独验证仅传 `[a_canon]` 单元素切片给 `watch_roots_auto` 时同样保护 root_b 与 root_c：
+    let updater2 = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path())?));
+    let stop2 = Arc::new(AtomicBool::new(false));
+    let idx_path2 = index_dir.path().to_path_buf();
+    let only_a = vec![a_canon.clone()];
+    let handle2 = {
+        let updater2 = updater2.clone();
+        let stop2 = stop2.clone();
+        std::thread::spawn(move || watch_roots_auto(&idx_path2, &only_a, updater2, stop2, |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    stop2.store(true, Ordering::Relaxed);
+    handle2
+        .join()
+        .expect("single-slice watch thread panicked")?;
+    drop(updater2);
+
+    let searcher2 = Searcher::open(index_dir.path())?;
+    assert_eq!(
+        searcher2.search("registered_sibling_root_b_202", 10)?.len(),
+        1,
+        "单根切片调用 watch_roots_auto 绝不能把其余已注册根当孤儿清空"
+    );
+    assert_eq!(searcher2.search("offline_sibling_root_c_303", 10)?.len(), 1);
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(root_a);
+    common::close_tempdir_retrying(root_b);
+    Ok(())
+}
+
+#[test]
+fn startup_offline_root_auto_hotplugs_reconciles_and_watches_when_remounted() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let root_a = target_dir();
+    let sandbox_b = target_dir();
+    let root_b_path = sandbox_b.path().join("removable_usb");
+    std::fs::create_dir_all(&root_b_path)?;
+
+    std::fs::write(root_a.path().join("a.md"), "hotplug_anchor_root_a_501")?;
+    std::fs::write(root_b_path.join("b_old.md"), "hotplug_old_usb_doc_502")?;
+
+    rebuild_index(index_dir.path(), root_a.path())?;
+    {
+        let mut up = IndexUpdater::open(index_dir.path())?;
+        add_root(index_dir.path(), &root_b_path, &mut up)?;
+    }
+
+    let a_canon = root_a.path().canonicalize()?;
+    let b_canon = root_b_path.canonicalize()?;
+    // 拔掉 root_b，模拟启动监听时该移动盘未挂载：
+    dowse::remove_dir_all_retrying(&root_b_path)?;
+    assert!(!root_b_path.exists());
+
+    let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path())?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let commits = Arc::new(Mutex::new(0usize));
+    let commits_for_thread = commits.clone();
+    let roots = vec![a_canon, b_canon];
+
+    let handle = {
+        let updater = updater.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            NotifyEventSource::run_with_probe_interval(
+                &roots,
+                updater,
+                stop,
+                Duration::from_millis(50),
+                move |p| {
+                    if matches!(p, WatchProgress::Committed { .. }) {
+                        *commits_for_thread.lock().unwrap() += 1;
+                    }
+                },
+            )
+        })
+    };
+
+    std::thread::sleep(Duration::from_millis(150));
+    // 离线期间存量索引依然可搜：
+    assert!(
+        wait_until(index_dir.path(), "hotplug_old_usb_doc_502", |n| n == 1).is_some(),
+        "离线期间旧索引文档应保持可搜索"
+    );
+
+    // 模拟运行期移动盘重新挂载上线（携带旧文件与离线期间新增文件，且旧文件 b_old.md 仍在）：
+    std::fs::create_dir_all(&root_b_path)?;
+    std::fs::write(root_b_path.join("b_old.md"), "hotplug_old_usb_doc_502")?;
+    std::fs::write(
+        root_b_path.join("b_added_offline.md"),
+        "hotplug_reconciled_offline_doc_503",
+    )?;
+
+    // 50ms 探测间隔下无需等待 15s，应自动补挂监听并完成 reconcile 补账！
+    wait_until(
+        index_dir.path(),
+        "hotplug_reconciled_offline_doc_503",
+        |n| n == 1,
+    )
+    .expect("重新挂载的根目录应自动完成热补挂对账");
+    assert!(
+        *commits.lock().unwrap() >= 1,
+        "热补挂对账完成后应触发 Committed 进度回调"
+    );
+
+    // 热补挂之后继续在该根目录写入新文件，验证实时 watcher.watch 已生效：
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::write(
+        root_b_path.join("b_live_after_mount.md"),
+        "hotplug_live_notify_doc_504",
+    )?;
+    wait_until(index_dir.path(), "hotplug_live_notify_doc_504", |n| n == 1)
+        .expect("热补挂后的根目录应能持续捕获后续实时文件变更");
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("hotplug watch thread panicked")?;
+    drop(updater);
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(root_a);
+    common::close_tempdir_retrying(sandbox_b);
     Ok(())
 }

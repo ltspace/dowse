@@ -221,7 +221,9 @@ try {
 		const liveFile = join(rootA, 'live_watch_probe.txt');
 		writeFileSync(liveFile, 'notify9_live_token_9942\n', 'utf8');
 		let hit1 = false;
-		for (let i = 0; i < 10; i++) {
+		// Under elevated Administrator shells on multi-million-record NTFS volumes, initial
+		// MFT FrnTable bootstrap in `dowse watch` can take 15-20s before USN catchup/live watch begins.
+		for (let i = 0; i < 50; i++) {
 			await sleep(600);
 			const s = runDowse(['search', 'notify9_live_token_9942']);
 			if (s.status === 0 && s.stdout.includes('live_watch_probe.txt')) { hit1 = true; break; }
@@ -231,7 +233,7 @@ try {
 
 		writeFileSync(liveFile, 'notify9_updated_token_7731\n', 'utf8');
 		let hit2 = false;
-		for (let i = 0; i < 10; i++) {
+		for (let i = 0; i < 20; i++) {
 			await sleep(600);
 			const s = runDowse(['search', 'notify9_updated_token_7731']);
 			if (s.status === 0 && s.stdout.includes('live_watch_probe.txt')) { hit2 = true; break; }

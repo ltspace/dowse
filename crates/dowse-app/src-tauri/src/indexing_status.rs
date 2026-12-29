@@ -110,9 +110,58 @@ impl IndexingStatus {
         guard.ocr_processed = guard.ocr_total.saturating_sub(pending);
     }
 
+    /// 移除根、迁移存储或冷启动恢复监听后对齐磁盘 `OcrQueue::pending_len()`：
+    /// - `pending == 0`：回到 `Idle`；
+    /// - `pending > 0`：若当前不在 OCR 阶段、总数未初始化、或移除根后剩余排队数已小于旧总数，
+    ///   重置 `ocr_total = pending` 并进入 `Ocr` 阶段，避免残留已删除根的旧分母或卡死在半截进度。
+    pub fn sync_ocr_pending_from_queue(&self, pending: usize) {
+        let mut guard = self.0.lock().expect("indexing status mutex poisoned");
+        if pending == 0 {
+            *guard = IndexingSnapshot::default();
+            return;
+        }
+        if guard.phase != IndexingPhase::Ocr || guard.ocr_total == 0 || pending != guard.ocr_total {
+            guard.phase = IndexingPhase::Ocr;
+            guard.ocr_total = pending;
+            guard.ocr_processed = 0;
+        }
+    }
+
     /// 重建失败等场景下强制回到 idle，不留半截进度。
     pub fn reset_idle(&self) {
         let mut guard = self.0.lock().expect("indexing status mutex poisoned");
         *guard = IndexingSnapshot::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_ocr_pending_from_queue_transitions_between_ocr_and_idle() {
+        let status = IndexingStatus::new();
+        assert_eq!(status.snapshot().phase, IndexingPhase::Idle);
+
+        // 冷启动发现磁盘仍有 24 张待识别图片 -> 进入 Ocr 阶段
+        status.sync_ocr_pending_from_queue(24);
+        let snap = status.snapshot();
+        assert_eq!(snap.phase, IndexingPhase::Ocr);
+        assert_eq!(snap.ocr_total, 24);
+        assert_eq!(snap.ocr_processed, 0);
+
+        // 移除某个多图根后剩余 5 张 -> 分母收敛到 5
+        status.sync_ocr_pending_from_queue(5);
+        let snap2 = status.snapshot();
+        assert_eq!(snap2.phase, IndexingPhase::Ocr);
+        assert_eq!(snap2.ocr_total, 5);
+        assert_eq!(snap2.ocr_processed, 0);
+
+        // 移除全部带图根或迁移到空白库（pending == 0） -> 立即回到 Idle
+        status.sync_ocr_pending_from_queue(0);
+        let snap3 = status.snapshot();
+        assert_eq!(snap3.phase, IndexingPhase::Idle);
+        assert_eq!(snap3.ocr_total, 0);
+        assert_eq!(snap3.ocr_processed, 0);
     }
 }

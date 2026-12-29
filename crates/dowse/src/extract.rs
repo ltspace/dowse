@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use quick_xml::Reader;
@@ -173,6 +175,26 @@ const MAX_EXTRACTED_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 /// 单个 Office 压缩包跨全部工作表/幻灯片累计解压的最大字节数（96 MB）。
 const MAX_EXTRACTED_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
 
+/// PDF 对象引用链、`/Parent` 页树继承与 `/Resources -> /XObject` 嵌套图的最大允许深度。
+const MAX_PDF_GRAPH_DEPTH: usize = 32;
+/// 单个 PDF Stream 解压后的字节硬上限（16 MB），阻断高压缩比流炸弹。
+const MAX_PDF_STREAM_BYTES: u64 = 16 * 1024 * 1024;
+/// 整份 PDF 跨全部 Stream 累计解压后的字节硬上限（64 MB）。
+const MAX_PDF_TOTAL_STREAM_BYTES: u64 = 64 * 1024 * 1024;
+/// 单份 PDF 文本抽取的最大页数上限（超出仅抽取前 2,000 页并早退，防御万页空壳 DoS）。
+const MAX_PDF_TEXT_PAGES: usize = 2_000;
+/// 单份文档最终抽取拼接文本的最大字节硬上限（32 MB）。
+const MAX_EXTRACTED_TEXT_BYTES: usize = 32 * 1024 * 1024;
+/// Form XObject `"Do"` 有向无环图（DAG）展开的最大累计调用次数上限，阻断指数级放大（Billion Laughs）。
+const MAX_PDF_XOBJECT_EXPANSIONS: usize = 16_384;
+
+std::thread_local! {
+    /// `lopdf::Document::load_with_options` 加载期过滤器钩子：在 `ObjectStream::new` 解压 `/ObjStm`
+    /// 之前提前拦截危险级联 `/Filter` 或超限压缩流，并向调用方报告拒绝标记与已统计的流解压字节数。
+    static PDF_LOAD_FILTER_ABORTED: Cell<bool> = const { Cell::new(false) };
+    static PDF_LOAD_FILTER_BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
 fn is_extensionless_text_file(path: &Path) -> bool {
     if path.extension().is_some() {
         return false;
@@ -256,13 +278,18 @@ pub fn extract_text(path: &Path) -> Option<String> {
 /// 抽取文件可索引纯文本的纯函数版：体积上限、追加扩展名、云端占位过滤都从显式规则读，
 /// 不碰进程级全局，便于单测和并行重建。
 pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<String> {
-    if crate::secret_guard::is_sensitive_path(path) {
+    if crate::secret_guard::is_sensitive_path(path) || crate::cloud::is_symlink_path(path) {
         return None;
     }
     if crate::cloud::should_skip_path(path, rules) {
         return None;
     }
     if rules.is_path_ext_excluded(path) {
+        return None;
+    }
+    if let Ok(canon) = path.canonicalize()
+        && crate::secret_guard::is_sensitive_path(&canon)
+    {
         return None;
     }
     let safe_dotenv_template = crate::secret_guard::is_safe_dotenv_template(path);
@@ -335,12 +362,1076 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
 /// 若所有页去掉空白后都为空（常见于纯图片扫描件 PDF，`pdf_extract` 过去会返回 `"\n\n"`），
 /// 必须返回 `None`：既避免把空壳写进文本索引，也让扫描件 PDF 自然落入后续系统离线 OCR 管线。
 fn extract_pdf(path: &Path) -> Option<String> {
-    let pages = pdf_extract::extract_text_by_pages(path).ok()?;
-    let cleaned: Vec<String> = pages.into_iter().map(|p| p.replace('\x0C', "")).collect();
-    if cleaned.iter().all(|p| p.trim().is_empty()) {
+    let doc = load_pdf_safely(path)?;
+    extract_pdf_from_doc(&doc, MAX_PDF_TEXT_PAGES, MAX_EXTRACTED_TEXT_BYTES)
+}
+
+fn pdf_load_object_filter(
+    id: pdf_extract::ObjectId,
+    obj: &mut pdf_extract::Object,
+) -> Option<(pdf_extract::ObjectId, pdf_extract::Object)> {
+    if PDF_LOAD_FILTER_ABORTED.with(Cell::get) {
         return None;
     }
-    Some(cleaned.join("\n\x0C\n"))
+    if let pdf_extract::Object::Stream(stream) = obj {
+        let used = PDF_LOAD_FILTER_BYTES.with(Cell::get);
+        let rem = MAX_PDF_TOTAL_STREAM_BYTES.saturating_sub(used);
+        let cap = MAX_PDF_STREAM_BYTES.min(rem);
+        // 加载阶段还没有完整的 `Document` 引用表：若 `/Filter` 或 `/DecodeParms` 是直联对象，
+        // 立即校验过滤器链与解压上限（尤其阻断 `lopdf` 在 `load` 内自动解压 `/Type /ObjStm` 流炸弹）；
+        // 间接引用留到 `load` 返回后的 `validate_pdf_structure(&doc)` 完整复核。
+        if !validate_stream_dict_direct(stream, cap, !stream.content.is_empty()) {
+            PDF_LOAD_FILTER_ABORTED.with(|flag| flag.set(true));
+            return None;
+        }
+        // `lopdf::Reader::load_objects_raw` 对顶层 `Stream` 分支忽略返回的元组对象（仅检查 `Some`），
+        // 返回 `Object::Null` 可避免在加载期无谓深拷贝数 MB 的流字节。
+        return Some((id, pdf_extract::Object::Null));
+    }
+    Some((id, obj.clone()))
+}
+
+fn validate_stream_dict_direct(
+    stream: &pdf_extract::Stream,
+    cap: u64,
+    measure_content: bool,
+) -> bool {
+    let mut filters: Vec<&[u8]> = Vec::new();
+    match stream.dict.get(b"Filter") {
+        Err(_) | Ok(pdf_extract::Object::Null) => {}
+        Ok(pdf_extract::Object::Name(name)) => filters.push(name.as_slice()),
+        Ok(pdf_extract::Object::Array(arr)) => {
+            if arr.len() > 2 {
+                return false;
+            }
+            for item in arr {
+                match item {
+                    pdf_extract::Object::Name(name) => filters.push(name.as_slice()),
+                    pdf_extract::Object::Reference(_) => return true,
+                    _ => return false,
+                }
+            }
+        }
+        Ok(pdf_extract::Object::Reference(_)) => return true,
+        Ok(_) => return false,
+    }
+
+    if !validate_filter_chain(&filters) {
+        return false;
+    }
+
+    let direct_parms = match stream.dict.get(b"DecodeParms") {
+        Ok(pdf_extract::Object::Dictionary(d)) => Some(d),
+        Ok(pdf_extract::Object::Array(arr)) => arr.first().and_then(|o| o.as_dict().ok()),
+        Ok(pdf_extract::Object::Reference(_)) => return true,
+        _ => None,
+    };
+    if !validate_predictor_parms(direct_parms, cap) {
+        return false;
+    }
+
+    if !measure_content {
+        return true;
+    }
+    let Some(decoded_len) =
+        measure_stream_decompressed_len(&stream.content, &filters, direct_parms, cap)
+    else {
+        return false;
+    };
+    PDF_LOAD_FILTER_BYTES.with(|total| total.set(total.get().saturating_add(decoded_len)));
+    PDF_LOAD_FILTER_BYTES.with(Cell::get) <= MAX_PDF_TOTAL_STREAM_BYTES
+}
+
+fn load_pdf_safely(path: &Path) -> Option<pdf_extract::Document> {
+    PDF_LOAD_FILTER_ABORTED.with(|flag| flag.set(false));
+    PDF_LOAD_FILTER_BYTES.with(|total| total.set(0));
+
+    let load_res = pdf_extract::Document::load_with_options(
+        path,
+        pdf_extract::LoadOptions::with_filter(pdf_load_object_filter),
+    );
+    let aborted = PDF_LOAD_FILTER_ABORTED.with(|flag| flag.replace(false));
+    PDF_LOAD_FILTER_BYTES.with(|total| total.set(0));
+    if aborted {
+        return None;
+    }
+
+    let mut doc = load_res.ok()?;
+    if doc.is_encrypted() && (doc.decrypt("").is_err() || doc.is_encrypted()) {
+        return None;
+    }
+    if !validate_pdf_structure(&doc) {
+        return None;
+    }
+    Some(doc)
+}
+
+fn is_ascii_wrapper_filter(name: &[u8]) -> bool {
+    matches!(name, b"ASCII85Decode" | b"A85" | b"ASCIIHexDecode" | b"AHx")
+}
+
+fn is_known_pdf_filter(name: &[u8]) -> bool {
+    is_ascii_wrapper_filter(name)
+        || matches!(
+            name,
+            b"FlateDecode"
+                | b"Fl"
+                | b"LZWDecode"
+                | b"LZW"
+                | b"RunLengthDecode"
+                | b"RL"
+                | b"DCTDecode"
+                | b"DCT"
+                | b"JPXDecode"
+                | b"CCITTFaxDecode"
+                | b"CCF"
+                | b"JBIG2Decode"
+                | b"Crypt"
+        )
+}
+
+/// 校验 PDF Stream 的 `/Filter` 链：
+/// - 允许无过滤器或单个过滤器；
+/// - 数组长度 `> 2` 直接拒绝；
+/// - 长度为 `2` 时仅允许 `[ASCII85Decode|ASCIIHexDecode, <已知单过滤器>]`，
+///   严禁 `>= 2` 个压缩类过滤器串联（如 `[/FlateDecode /FlateDecode]`、`[/LZWDecode /FlateDecode]`）
+///   或未知危险嵌套过滤器。
+fn validate_filter_chain(filters: &[&[u8]]) -> bool {
+    match filters {
+        [] | [_] => true,
+        [first, second] => is_ascii_wrapper_filter(first) && is_known_pdf_filter(second),
+        _ => false,
+    }
+}
+
+fn validate_predictor_parms(parms: Option<&pdf_extract::Dictionary>, cap: u64) -> bool {
+    let Some(dict) = parms else {
+        return true;
+    };
+    let predictor = dict
+        .get(b"Predictor")
+        .and_then(pdf_extract::Object::as_i64)
+        .unwrap_or(1);
+    if !(10..=15).contains(&predictor) {
+        return true;
+    }
+    let columns = dict
+        .get(b"Columns")
+        .and_then(pdf_extract::Object::as_i64)
+        .unwrap_or(1);
+    let colors = dict
+        .get(b"Colors")
+        .and_then(pdf_extract::Object::as_i64)
+        .unwrap_or(1);
+    let bits = dict
+        .get(b"BitsPerComponent")
+        .and_then(pdf_extract::Object::as_i64)
+        .unwrap_or(8);
+    if columns < 0 || colors < 0 || bits < 0 {
+        return false;
+    }
+    let cols = (columns.max(1)) as u64;
+    let ch = (colors.max(1)) as u64;
+    let bpc = (bits.max(8)) as u64;
+    let Some(bytes_per_pixel) = ch.checked_mul(bpc / 8) else {
+        return false;
+    };
+    let Some(bytes_per_row) = bytes_per_pixel.checked_mul(cols) else {
+        return false;
+    };
+    bytes_per_row <= cap
+}
+
+struct BoundedCountingWriter {
+    count: u64,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl Write for BoundedCountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.count = self.count.saturating_add(buf.len() as u64);
+        if self.count > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::other(
+                "PDF stream decompressed size limit exceeded",
+            ));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn decode_ascii85_bounded(input: &[u8], cap: u64) -> Option<Vec<u8>> {
+    let input_no_eod = if input.len() >= 2 && &input[input.len() - 2..] == b"~>" {
+        &input[..input.len() - 2]
+    } else {
+        input
+    };
+    let mut out = Vec::with_capacity(input_no_eod.len().min(cap as usize));
+    let mut buffer: u32 = 0;
+    let mut count = 0usize;
+    for &ch in input_no_eod {
+        if ch == b'z' {
+            if count != 0 {
+                return None;
+            }
+            if (out.len() as u64).saturating_add(4) > cap {
+                return None;
+            }
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if !(b'!'..=b'u').contains(&ch) {
+            break;
+        }
+        buffer = buffer.checked_mul(85)?.checked_add((ch - b'!') as u32)?;
+        count += 1;
+        if count == 5 {
+            if (out.len() as u64).saturating_add(4) > cap {
+                return None;
+            }
+            out.extend_from_slice(&buffer.to_be_bytes());
+            buffer = 0;
+            count = 0;
+        }
+    }
+    if count > 1 {
+        for _ in count..5 {
+            buffer = buffer.checked_mul(85)?.checked_add(84)?;
+        }
+        let extra = count - 1;
+        if (out.len() as u64).saturating_add(extra as u64) > cap {
+            return None;
+        }
+        let bytes = buffer.to_be_bytes();
+        out.extend_from_slice(&bytes[..extra]);
+    }
+    Some(out)
+}
+
+fn decode_ascii_hex_bounded(input: &[u8], cap: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() / 2).min(cap as usize));
+    let mut high: Option<u8> = None;
+    for &b in input {
+        if b == b'>' {
+            break;
+        }
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let nibble = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => break,
+        };
+        if let Some(h) = high.take() {
+            if (out.len() as u64).saturating_add(1) > cap {
+                return None;
+            }
+            out.push((h << 4) | nibble);
+        } else {
+            high = Some(nibble);
+        }
+    }
+    if let Some(h) = high {
+        if (out.len() as u64).saturating_add(1) > cap {
+            return None;
+        }
+        out.push(h << 4);
+    }
+    Some(out)
+}
+
+fn count_reader_bounded(mut reader: impl Read, cap: u64) -> Result<u64, (u64, io::Error)> {
+    let mut buf = [0u8; 8192];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > cap {
+                    return Err((total, io::Error::other("exceeded cap")));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err((total, e)),
+        }
+    }
+}
+
+fn count_run_length_bounded(input: &[u8], cap: u64) -> Option<u64> {
+    let mut idx = 0usize;
+    let mut total = 0u64;
+    while idx < input.len() {
+        let len_byte = input[idx];
+        idx += 1;
+        if len_byte == 128 {
+            break;
+        } else if len_byte < 128 {
+            let copy_len = (len_byte as usize) + 1;
+            total = total.saturating_add(copy_len as u64);
+            if total > cap {
+                return None;
+            }
+            idx = idx.saturating_add(copy_len);
+        } else {
+            let repeat_len = 257usize - (len_byte as usize);
+            total = total.saturating_add(repeat_len as u64);
+            if total > cap {
+                return None;
+            }
+            idx = idx.saturating_add(1);
+        }
+    }
+    Some(total)
+}
+
+/// 在零大块堆分配的前提下流式预验单个 PDF Stream 解压后的真实字节数是否不超过 `cap`。
+/// 同步覆盖 `lopdf::Stream::decompress_zlib` 在 zlib 头校验失败时跳过前 2 字节回退裸 Deflate 的隐藏分支。
+fn measure_stream_decompressed_len(
+    raw: &[u8],
+    filters: &[&[u8]],
+    parms: Option<&pdf_extract::Dictionary>,
+    cap: u64,
+) -> Option<u64> {
+    if filters.is_empty() {
+        let len = raw.len() as u64;
+        return (len <= cap).then_some(len);
+    }
+
+    let mut stage: Cow<'_, [u8]> = Cow::Borrowed(raw);
+    for (idx, &filter) in filters.iter().enumerate() {
+        let is_last = idx + 1 == filters.len();
+        match filter {
+            b"ASCII85Decode" | b"A85" => {
+                let decoded = decode_ascii85_bounded(&stage, cap)?;
+                if is_last {
+                    return Some(decoded.len() as u64);
+                }
+                stage = Cow::Owned(decoded);
+            }
+            b"ASCIIHexDecode" | b"AHx" => {
+                let decoded = decode_ascii_hex_bounded(&stage, cap)?;
+                if is_last {
+                    return Some(decoded.len() as u64);
+                }
+                stage = Cow::Owned(decoded);
+            }
+            b"FlateDecode" | b"Fl" => {
+                if stage.is_empty() {
+                    return Some(0);
+                }
+                match count_reader_bounded(flate2::read::ZlibDecoder::new(&stage[..]), cap) {
+                    Ok(n) => return Some(n),
+                    Err((n, _)) if n > cap => return None,
+                    Err((0, _)) if stage.len() > 2 => {
+                        match count_reader_bounded(
+                            flate2::read::DeflateDecoder::new(&stage[2..]),
+                            cap,
+                        ) {
+                            Ok(n) => return Some(n),
+                            Err((n, _)) if n > cap => return None,
+                            Err((n, _)) => return Some(n),
+                        }
+                    }
+                    Err((n, _)) => return Some(n),
+                }
+            }
+            b"LZWDecode" | b"LZW" => {
+                let early_change = parms
+                    .and_then(|p| p.get(b"EarlyChange").ok())
+                    .and_then(|p| pdf_extract::Object::as_i64(p).ok())
+                    .map(|v| v != 0)
+                    .unwrap_or(true);
+                let mut decoder = if early_change {
+                    weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+                } else {
+                    weezl::decode::Decoder::new(weezl::BitOrder::Msb, 8)
+                };
+                let mut sink = BoundedCountingWriter {
+                    count: 0,
+                    limit: cap,
+                    exceeded: false,
+                };
+                let mut scratch = [0u8; 8192];
+                let mut stream = decoder.into_stream(&mut sink);
+                stream.set_buffer(&mut scratch);
+                let _ = stream.decode_all(&stage[..]);
+                if sink.exceeded || sink.count > cap {
+                    return None;
+                }
+                return Some(sink.count);
+            }
+            b"RunLengthDecode" | b"RL" => {
+                return count_run_length_bounded(&stage, cap);
+            }
+            _ => {
+                let len = stage.len() as u64;
+                return (len <= cap).then_some(len);
+            }
+        }
+    }
+    let len = stage.len() as u64;
+    (len <= cap).then_some(len)
+}
+
+fn deref_pdf_bounded<'a>(
+    doc: &'a pdf_extract::Document,
+    mut obj: &'a pdf_extract::Object,
+) -> Result<(Option<pdf_extract::ObjectId>, &'a pdf_extract::Object), ()> {
+    let mut seen = HashSet::new();
+    let mut last_id = None;
+    while let Ok(ref_id) = obj.as_reference() {
+        if !seen.insert(ref_id) || seen.len() > MAX_PDF_GRAPH_DEPTH {
+            return Err(());
+        }
+        last_id = Some(ref_id);
+        let Some(target) = doc.objects.get(&ref_id) else {
+            return Ok((last_id, obj));
+        };
+        obj = target;
+    }
+    Ok((last_id, obj))
+}
+
+fn resolve_pdf_dict<'a>(
+    doc: &'a pdf_extract::Document,
+    obj: &'a pdf_extract::Object,
+) -> Result<Option<(Option<pdf_extract::ObjectId>, &'a pdf_extract::Dictionary)>, ()> {
+    let (resolved_id, target) = deref_pdf_bounded(doc, obj)?;
+    match target {
+        pdf_extract::Object::Dictionary(d) => Ok(Some((resolved_id, d))),
+        pdf_extract::Object::Stream(s) => Ok(Some((resolved_id, &s.dict))),
+        _ => Ok(None),
+    }
+}
+
+fn check_kids_tree_dfs(
+    doc: &pdf_extract::Document,
+    node_id: pdf_extract::ObjectId,
+    depth: usize,
+    visiting: &mut HashSet<pdf_extract::ObjectId>,
+    memo_height: &mut HashMap<pdf_extract::ObjectId, usize>,
+) -> Option<usize> {
+    if depth > MAX_PDF_GRAPH_DEPTH || visiting.contains(&node_id) {
+        return None;
+    }
+    if let Some(&h) = memo_height.get(&node_id) {
+        return (depth.saturating_add(h) <= MAX_PDF_GRAPH_DEPTH).then_some(h);
+    }
+    let Some(obj) = doc.objects.get(&node_id) else {
+        return Some(0);
+    };
+    let (_, target) = deref_pdf_bounded(doc, obj).ok()?;
+    let Ok(dict) = target.as_dict() else {
+        return Some(0);
+    };
+    let Ok(kids_obj) = dict.get(b"Kids") else {
+        return Some(0);
+    };
+    let (_, kids_target) = deref_pdf_bounded(doc, kids_obj).ok()?;
+    let Ok(kids) = kids_target.as_array() else {
+        return None;
+    };
+
+    visiting.insert(node_id);
+    let mut max_child = 0usize;
+    for kid in kids {
+        match kid {
+            pdf_extract::Object::Reference(kid_ref) => {
+                let (resolved_opt, _) = deref_pdf_bounded(doc, kid).ok()?;
+                let cid = resolved_opt.unwrap_or(*kid_ref);
+                let ch = check_kids_tree_dfs(doc, cid, depth + 1, visiting, memo_height)?;
+                max_child = max_child.max(ch.saturating_add(1));
+            }
+            pdf_extract::Object::Dictionary(_) => {
+                if depth + 1 > MAX_PDF_GRAPH_DEPTH {
+                    visiting.remove(&node_id);
+                    return None;
+                }
+                max_child = max_child.max(1);
+            }
+            _ => {}
+        }
+    }
+    visiting.remove(&node_id);
+    memo_height.insert(node_id, max_child);
+    Some(max_child)
+}
+
+fn check_xobject_dict_dfs<'a>(
+    doc: &'a pdf_extract::Document,
+    xobj_dict: &'a pdf_extract::Dictionary,
+    depth: usize,
+    visiting_ptrs: &mut HashSet<usize>,
+    memo_height: &mut HashMap<usize, usize>,
+) -> Option<usize> {
+    let ptr = std::ptr::from_ref(xobj_dict) as usize;
+    if depth > MAX_PDF_GRAPH_DEPTH || visiting_ptrs.contains(&ptr) {
+        return None;
+    }
+    if let Some(&h) = memo_height.get(&ptr) {
+        return (depth.saturating_add(h) <= MAX_PDF_GRAPH_DEPTH).then_some(h);
+    }
+
+    visiting_ptrs.insert(ptr);
+    let mut max_child = 0usize;
+    for (_, entry_val) in xobj_dict {
+        let Some((_, target_dict)) = resolve_pdf_dict(doc, entry_val).ok()? else {
+            continue;
+        };
+        let target_ptr = std::ptr::from_ref(target_dict) as usize;
+        if visiting_ptrs.contains(&target_ptr) || depth + 1 > MAX_PDF_GRAPH_DEPTH {
+            visiting_ptrs.remove(&ptr);
+            return None;
+        }
+        if let Ok(res_val) = target_dict.get(b"Resources")
+            && let Some((_, res_dict)) = resolve_pdf_dict(doc, res_val).ok()?
+            && let Ok(nested_xobj_val) = res_dict.get(b"XObject")
+            && let Some((_, nested_xobj_dict)) = resolve_pdf_dict(doc, nested_xobj_val).ok()?
+        {
+            visiting_ptrs.insert(target_ptr);
+            let sub_res = check_xobject_dict_dfs(
+                doc,
+                nested_xobj_dict,
+                depth + 1,
+                visiting_ptrs,
+                memo_height,
+            );
+            visiting_ptrs.remove(&target_ptr);
+            let ch = sub_res?;
+            max_child = max_child.max(ch.saturating_add(1));
+        }
+    }
+    visiting_ptrs.remove(&ptr);
+    memo_height.insert(ptr, max_child);
+    Some(max_child)
+}
+
+fn extract_stream_do_targets(stream: &pdf_extract::Stream) -> Vec<Vec<u8>> {
+    let raw = if stream.filters().is_ok() {
+        stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone())
+    } else {
+        stream.content.clone()
+    };
+    let Ok(decoded) = pdf_extract::content::Content::decode(&raw) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for op in decoded.operations {
+        if op.operator == "Do"
+            && let Some(first) = op.operands.first()
+            && let Ok(name) = first.as_name()
+        {
+            names.push(name.to_vec());
+        }
+    }
+    names
+}
+
+/// 模拟 `pdf-extract` 在 `"Do"` 指令中对缺省 `/Resources` 的 XObject 继承调用方 `resources`
+/// 字典（`.unwrap_or(resources)`）的精确执行图：同时拦截自引用环、跨 XObject 互调环、
+/// `> 32` 层嵌套以及指数级 DAG 放大炸弹。
+#[allow(clippy::too_many_arguments)]
+fn check_do_exec_dfs<'a>(
+    doc: &'a pdf_extract::Document,
+    stream_ptr: usize,
+    stream: &'a pdf_extract::Stream,
+    caller_res: &'a pdf_extract::Dictionary,
+    depth: usize,
+    visiting: &mut HashSet<(usize, usize)>,
+    memo: &mut HashMap<(usize, usize), (usize, usize)>,
+    do_cache: &mut HashMap<usize, Vec<Vec<u8>>>,
+) -> Option<(usize, usize)> {
+    let eff_res = match stream.dict.get(b"Resources") {
+        Ok(res_obj) => match resolve_pdf_dict(doc, res_obj).ok()? {
+            Some((_, d)) => d,
+            None => caller_res,
+        },
+        Err(_) => caller_res,
+    };
+    let state_key = (stream_ptr, std::ptr::from_ref(eff_res) as usize);
+    if depth > MAX_PDF_GRAPH_DEPTH || visiting.contains(&state_key) {
+        return None;
+    }
+    if let Some(&(h, exp)) = memo.get(&state_key) {
+        if depth.saturating_add(h) > MAX_PDF_GRAPH_DEPTH || exp > MAX_PDF_XOBJECT_EXPANSIONS {
+            return None;
+        }
+        return Some((h, exp));
+    }
+
+    let targets = do_cache
+        .entry(stream_ptr)
+        .or_insert_with(|| extract_stream_do_targets(stream))
+        .clone();
+    if targets.is_empty() {
+        memo.insert(state_key, (0, 1));
+        return Some((0, 1));
+    }
+
+    let xobj_dict = match eff_res.get(b"XObject") {
+        Ok(x_val) => resolve_pdf_dict(doc, x_val).ok()?.map(|(_, d)| d),
+        Err(_) => None,
+    };
+
+    visiting.insert(state_key);
+    let mut max_height = 0usize;
+    let mut total_expansions = 1usize;
+    if let Some(xdict) = xobj_dict {
+        for name in &targets {
+            let Ok(entry_obj) = xdict.get(name) else {
+                continue;
+            };
+            let Ok((_, target_obj)) = deref_pdf_bounded(doc, entry_obj) else {
+                visiting.remove(&state_key);
+                return None;
+            };
+            if let pdf_extract::Object::Stream(child_stream) = target_obj {
+                let child_ptr = std::ptr::from_ref(child_stream) as usize;
+                let Some((ch, cexp)) = check_do_exec_dfs(
+                    doc,
+                    child_ptr,
+                    child_stream,
+                    eff_res,
+                    depth + 1,
+                    visiting,
+                    memo,
+                    do_cache,
+                ) else {
+                    visiting.remove(&state_key);
+                    return None;
+                };
+                max_height = max_height.max(ch.saturating_add(1));
+                total_expansions = total_expansions.saturating_add(cexp);
+                if total_expansions > MAX_PDF_XOBJECT_EXPANSIONS {
+                    visiting.remove(&state_key);
+                    return None;
+                }
+            }
+        }
+    }
+    visiting.remove(&state_key);
+    memo.insert(state_key, (max_height, total_expansions));
+    Some((max_height, total_expansions))
+}
+
+/// 在把 `Document` 交给 `pdf_extract::output_doc` 前执行有界图与流解压安全预检：
+/// 1. 拦截间接引用环、`/Parent` 向上继承环或超深（`> 32`）以及 `/Kids` 页树环或超深；
+/// 2. 拦截级联压缩 `/Filter`（`>= 2` 个压缩过滤器或未知危险数组嵌套）、超大 PNG Predictor 行缓冲、
+///    单流解压超 `16 MB` 或整份文档流累计解压超 `64 MB` 的高压缩比炸弹；
+/// 3. 拦截 `/Resources -> /XObject` 引用环/超深嵌套，以及缺省 `/Resources` 的 Form XObject
+///    借父级 `resources` 递归执行 `"Do"` 的硬件栈溢出环与 DAG 指数放大炸弹。
+pub(crate) fn validate_pdf_structure(doc: &pdf_extract::Document) -> bool {
+    if let Ok(root_obj) = doc.trailer.get(b"Root")
+        && deref_pdf_bounded(doc, root_obj).is_err()
+    {
+        return false;
+    }
+
+    let mut total_stream_bytes = 0u64;
+    let mut kids_visiting = HashSet::new();
+    let mut kids_memo = HashMap::new();
+
+    for (&obj_id, obj) in &doc.objects {
+        if matches!(obj, pdf_extract::Object::Reference(_)) && deref_pdf_bounded(doc, obj).is_err()
+        {
+            return false;
+        }
+
+        let dict_opt = match obj {
+            pdf_extract::Object::Dictionary(d) => Some(d),
+            pdf_extract::Object::Stream(s) => Some(&s.dict),
+            _ => None,
+        };
+
+        if let Some(start_dict) = dict_opt {
+            // 1a) 沿 `/Parent` 向上遍历检测环与深度上限
+            let mut seen_parents = HashSet::new();
+            seen_parents.insert(obj_id);
+            let mut curr = start_dict;
+            let mut depth = 0usize;
+            while let Ok(parent_val) = curr.get(b"Parent") {
+                if parent_val.is_null() {
+                    break;
+                }
+                depth += 1;
+                if depth > MAX_PDF_GRAPH_DEPTH {
+                    return false;
+                }
+                match parent_val {
+                    pdf_extract::Object::Reference(raw_pid) => {
+                        if !seen_parents.insert(*raw_pid) {
+                            return false;
+                        }
+                        let Ok((resolved_id, target)) = deref_pdf_bounded(doc, parent_val) else {
+                            return false;
+                        };
+                        if let Some(rid) = resolved_id
+                            && rid != *raw_pid
+                            && !seen_parents.insert(rid)
+                        {
+                            return false;
+                        }
+                        if let Ok(pdict) = target.as_dict() {
+                            curr = pdict;
+                        } else if matches!(target, pdf_extract::Object::Reference(_)) {
+                            // 悬空对象引用：无环，交由下游处理。
+                            break;
+                        } else {
+                            return false;
+                        }
+                    }
+                    pdf_extract::Object::Dictionary(inline_dict) => {
+                        curr = inline_dict;
+                    }
+                    _ => return false,
+                }
+            }
+
+            // 1b) `/Kids` 页树向下环与深度校验
+            if start_dict.has(b"Kids")
+                && check_kids_tree_dfs(doc, obj_id, 0, &mut kids_visiting, &mut kids_memo).is_none()
+            {
+                return false;
+            }
+        }
+
+        // 2) Stream 过滤器链与解压体积上限校验
+        if let pdf_extract::Object::Stream(stream) = obj {
+            let rem_budget = MAX_PDF_TOTAL_STREAM_BYTES.saturating_sub(total_stream_bytes);
+            let stream_cap = MAX_PDF_STREAM_BYTES.min(rem_budget);
+
+            let mut filters: Vec<&[u8]> = Vec::new();
+            if let Ok(filter_val) = stream.dict.get(b"Filter") {
+                let Ok((_, filter_target)) = deref_pdf_bounded(doc, filter_val) else {
+                    return false;
+                };
+                match filter_target {
+                    pdf_extract::Object::Null => {}
+                    pdf_extract::Object::Name(name) => filters.push(name.as_slice()),
+                    pdf_extract::Object::Array(arr) => {
+                        if arr.len() > 2 {
+                            return false;
+                        }
+                        for item in arr {
+                            let Ok((_, item_target)) = deref_pdf_bounded(doc, item) else {
+                                return false;
+                            };
+                            let Ok(name) = item_target.as_name() else {
+                                return false;
+                            };
+                            filters.push(name);
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            if !validate_filter_chain(&filters) {
+                return false;
+            }
+
+            let parms = match stream.dict.get(b"DecodeParms") {
+                Ok(p_val) => {
+                    let Ok((_, p_target)) = deref_pdf_bounded(doc, p_val) else {
+                        return false;
+                    };
+                    match p_target {
+                        pdf_extract::Object::Dictionary(d) => Some(d),
+                        pdf_extract::Object::Array(arr) => arr.first().and_then(|first| {
+                            deref_pdf_bounded(doc, first)
+                                .ok()
+                                .and_then(|(_, o)| o.as_dict().ok())
+                        }),
+                        pdf_extract::Object::Null => None,
+                        pdf_extract::Object::Reference(_) => None,
+                        _ => return false,
+                    }
+                }
+                Err(_) => None,
+            };
+            if !validate_predictor_parms(parms, stream_cap) {
+                return false;
+            }
+
+            let Some(decoded_len) =
+                measure_stream_decompressed_len(&stream.content, &filters, parms, stream_cap)
+            else {
+                return false;
+            };
+            total_stream_bytes = total_stream_bytes.saturating_add(decoded_len);
+            if total_stream_bytes > MAX_PDF_TOTAL_STREAM_BYTES {
+                return false;
+            }
+        }
+    }
+
+    // 3a) `/Resources -> /XObject` 静态字典引用图环与深度校验
+    let mut xobj_visiting = HashSet::new();
+    let mut xobj_memo = HashMap::new();
+    let mut candidate_res_dicts: Vec<&pdf_extract::Dictionary> = Vec::new();
+
+    for obj in doc.objects.values() {
+        let Some(dict) = (match obj {
+            pdf_extract::Object::Dictionary(d) => Some(d),
+            pdf_extract::Object::Stream(s) => Some(&s.dict),
+            _ => None,
+        }) else {
+            continue;
+        };
+
+        if let Ok(xval) = dict.get(b"XObject") {
+            let Ok(resolved) = resolve_pdf_dict(doc, xval) else {
+                return false;
+            };
+            if let Some((_, xdict)) = resolved {
+                if check_xobject_dict_dfs(doc, xdict, 0, &mut xobj_visiting, &mut xobj_memo)
+                    .is_none()
+                {
+                    return false;
+                }
+                candidate_res_dicts.push(dict);
+            }
+        }
+        if let Ok(rval) = dict.get(b"Resources") {
+            let Ok(resolved_res) = resolve_pdf_dict(doc, rval) else {
+                return false;
+            };
+            if let Some((_, rdict)) = resolved_res
+                && let Ok(xval) = rdict.get(b"XObject")
+            {
+                let Ok(resolved_x) = resolve_pdf_dict(doc, xval) else {
+                    return false;
+                };
+                if let Some((_, xdict)) = resolved_x {
+                    if check_xobject_dict_dfs(doc, xdict, 0, &mut xobj_visiting, &mut xobj_memo)
+                        .is_none()
+                    {
+                        return false;
+                    }
+                    candidate_res_dicts.push(rdict);
+                }
+            }
+        }
+    }
+
+    // 3b) `"Do"` 指令执行图 + 缺省 `/Resources` 继承环与 DAG 展开放大校验（在流体积已确认有界后运行）
+    let mut do_visiting = HashSet::new();
+    let mut do_memo = HashMap::new();
+    let mut do_cache = HashMap::new();
+    for res_dict in candidate_res_dicts {
+        let Ok(xval) = res_dict.get(b"XObject") else {
+            continue;
+        };
+        let Ok(Some((_, xdict))) = resolve_pdf_dict(doc, xval) else {
+            continue;
+        };
+        for (_, entry_val) in xdict {
+            let Ok((_, target_obj)) = deref_pdf_bounded(doc, entry_val) else {
+                return false;
+            };
+            if let pdf_extract::Object::Stream(xf_stream) = target_obj {
+                let s_ptr = std::ptr::from_ref(xf_stream) as usize;
+                if check_do_exec_dfs(
+                    doc,
+                    s_ptr,
+                    xf_stream,
+                    res_dict,
+                    1,
+                    &mut do_visiting,
+                    &mut do_memo,
+                    &mut do_cache,
+                )
+                .is_none()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// 单趟 $O(P)$ 分页纯文本抽取器：通过实现 `pdf_extract::OutputDev` 的 `begin_page` / `end_page`
+/// 回调，一次 `output_doc` 遍历即收集所有页面，彻底取代 `extract_text_by_pages` 按页重扫页树
+/// 的 $O(P^2)$ 开销，并在字符输出阶段实时施加最大页数与总输出字节上限早退。
+struct PagedPlainTextOutput {
+    pages: Vec<String>,
+    current_page: String,
+    page_open: bool,
+    last_end: f64,
+    last_y: f64,
+    first_char: bool,
+    flip_ctm: pdf_extract::Transform,
+    total_bytes: usize,
+    max_pages: usize,
+    max_total_bytes: usize,
+    stopped_early: bool,
+}
+
+impl PagedPlainTextOutput {
+    fn new(max_pages: usize, max_total_bytes: usize) -> Self {
+        Self {
+            pages: Vec::new(),
+            current_page: String::new(),
+            page_open: false,
+            last_end: 100_000.0,
+            last_y: 0.0,
+            first_char: false,
+            flip_ctm: pdf_extract::Transform::identity(),
+            total_bytes: 0,
+            max_pages,
+            max_total_bytes,
+            stopped_early: false,
+        }
+    }
+
+    fn push_str_bounded(&mut self, s: &str) -> Result<(), pdf_extract::OutputError> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        let remaining = self.max_total_bytes.saturating_sub(self.total_bytes);
+        if s.len() > remaining {
+            // 截取不超过 UTF-8 字符边界的剩余前缀并触发早退（兼容 MSRV 1.89）。
+            let mut cut = remaining.min(s.len());
+            while cut > 0 && !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if cut > 0 {
+                self.current_page.push_str(&s[..cut]);
+                self.total_bytes += cut;
+            }
+            self.flush_open_page();
+            self.stopped_early = true;
+            return Err(pdf_extract::OutputError::FormatError(std::fmt::Error));
+        }
+        self.current_page.push_str(s);
+        self.total_bytes += s.len();
+        Ok(())
+    }
+
+    fn flush_open_page(&mut self) {
+        if self.page_open {
+            let cleaned = std::mem::take(&mut self.current_page).replace('\x0C', "");
+            self.pages.push(cleaned);
+            self.page_open = false;
+        }
+    }
+}
+
+impl pdf_extract::OutputDev for PagedPlainTextOutput {
+    fn begin_page(
+        &mut self,
+        _page_num: u32,
+        media_box: &pdf_extract::MediaBox,
+        _art_box: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), pdf_extract::OutputError> {
+        if self.pages.len() >= self.max_pages {
+            self.stopped_early = true;
+            return Err(pdf_extract::OutputError::FormatError(std::fmt::Error));
+        }
+        if !self.pages.is_empty() {
+            // 预扣页间分隔符 `"\n\x0C\n"` 的 3 字节预算，保证最终 join 后的总字节严格 <= max_total_bytes。
+            if self.total_bytes.saturating_add(3) >= self.max_total_bytes {
+                self.stopped_early = true;
+                return Err(pdf_extract::OutputError::FormatError(std::fmt::Error));
+            }
+            self.total_bytes += 3;
+        }
+        self.current_page.clear();
+        self.page_open = true;
+        self.last_end = 100_000.0;
+        self.last_y = 0.0;
+        self.first_char = false;
+        self.flip_ctm = pdf_extract::Transform::row_major(
+            1.0,
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+            media_box.ury - media_box.lly,
+        );
+        Ok(())
+    }
+
+    fn end_page(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.flush_open_page();
+        Ok(())
+    }
+
+    fn output_character(
+        &mut self,
+        trm: &pdf_extract::Transform,
+        width: f64,
+        _spacing: f64,
+        font_size: f64,
+        ch: &str,
+    ) -> Result<(), pdf_extract::OutputError> {
+        let position = trm.post_transform(&self.flip_ctm);
+        let vx = font_size * trm.m11 + font_size * trm.m21;
+        let vy = font_size * trm.m12 + font_size * trm.m22;
+        let transformed_font_size = (vx * vy).sqrt();
+        let (x, y) = (position.m31, position.m32);
+
+        if self.first_char {
+            if (y - self.last_y).abs() > transformed_font_size * 1.5 {
+                self.push_str_bounded("\n")?;
+            }
+            if x < self.last_end && (y - self.last_y).abs() > transformed_font_size * 0.5 {
+                self.push_str_bounded("\n")?;
+            }
+            if x > self.last_end + transformed_font_size * 0.1 {
+                self.push_str_bounded(" ")?;
+            }
+        }
+        self.push_str_bounded(ch)?;
+        self.first_char = false;
+        self.last_y = y;
+        self.last_end = x + width * transformed_font_size;
+        Ok(())
+    }
+
+    fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.first_char = true;
+        Ok(())
+    }
+
+    fn end_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+
+    fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> {
+        Ok(())
+    }
+}
+
+fn extract_pdf_from_doc(
+    doc: &pdf_extract::Document,
+    max_pages: usize,
+    max_total_bytes: usize,
+) -> Option<String> {
+    let mut dev = PagedPlainTextOutput::new(max_pages, max_total_bytes);
+    match pdf_extract::output_doc(doc, &mut dev) {
+        Ok(()) => {}
+        Err(_) if dev.stopped_early => {}
+        Err(_) => return None,
+    }
+    if dev.pages.is_empty() || dev.pages.iter().all(|p| p.trim().is_empty()) {
+        return None;
+    }
+    Some(dev.pages.join("\n\x0C\n"))
 }
 
 /// 抽取 Jupyter Notebook（`.ipynb`，nbformat v4）：仅提取 `cells[].source`（兼容单个字符串或
@@ -469,7 +1560,9 @@ fn extract_xlsx_with_limits(path: &Path, entry_limit: u64, archive_limit: u64) -
     if let Ok(entry) = archive.by_name("xl/sharedStrings.xml") {
         match read_zip_entry_capped(entry, entry_limit, &mut remaining_budget) {
             ZipEntryRead::Ok(bytes) => {
-                text.push_str(&extract_tagged_text(&bytes, b"t", None));
+                // 以 `</si>` 作为共享字符串条目分隔：同一 `<si>` 内多段富文本 `<r><t>` 保持自然拼接，
+                // 不同 `<si>` 单元格文本之间以换行隔开，避免把相邻列词条粘连成无法检索的单条长词。
+                text.push_str(&extract_tagged_text(&bytes, b"t", Some(b"si")));
                 text.push('\n');
             }
             ZipEntryRead::Oversize => return None,
@@ -492,12 +1585,150 @@ fn extract_xlsx_with_limits(path: &Path, entry_limit: u64, archive_limit: u64) -
             ZipEntryRead::Oversize => return None,
             ZipEntryRead::IoErr => continue,
         };
-        text.push_str(&extract_tagged_text(&bytes, b"t", None));
-        text.push('\n');
+        let sheet_text = extract_xlsx_worksheet(&bytes);
+        if !sheet_text.trim().is_empty() {
+            text.push_str(&sheet_text);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
     }
 
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
+}
+
+/// 流式抽取 `.xlsx` 单个工作表 `xl/worksheets/sheet*.xml` 的单元格内容：
+/// - 提取内联字符串 `<c t="inlineStr"><is>...<t>...</t>...</is></c>`；
+/// - 提取数值、日期及公式字符串缓存单元格 `<v>...</v>`（当 `<c>` 的 `t` 属性**不**为 `"s"`
+///   共享字符串索引——已在 `sharedStrings.xml` 抽过，且**不**为 `"e"` 错误码如 `#DIV/0!`）；
+/// - 每个非空单元格闭合 `</c>` 补空格、每行闭合 `</row>` 补换行，彻底消除多列词条粘连。
+fn extract_xlsx_worksheet(xml: &[u8]) -> String {
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut out = String::new();
+    let mut in_cell = false;
+    let mut cell_allows_v = false;
+    let mut in_is = false;
+    let mut in_is_t = false;
+    let mut in_v = false;
+    let mut cell_emitted = false;
+    let mut row_emitted = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"row" => {
+                    row_emitted = false;
+                }
+                b"c" => {
+                    in_cell = true;
+                    in_is = false;
+                    in_is_t = false;
+                    in_v = false;
+                    cell_emitted = false;
+                    cell_allows_v = true;
+                    for attr in e.attributes().with_checks(false).flatten() {
+                        if attr.key.local_name().as_ref() == b"t" {
+                            let val = attr.value.as_ref();
+                            if val == b"s" || val == b"e" {
+                                cell_allows_v = false;
+                            }
+                            break;
+                        }
+                    }
+                }
+                b"is" if in_cell => {
+                    in_is = true;
+                }
+                b"t" if in_is => {
+                    in_is_t = true;
+                }
+                b"v" if in_cell && cell_allows_v && !in_is => {
+                    in_v = true;
+                }
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                if (in_is_t || in_v)
+                    && let Ok(decoded) = t.decode()
+                    && let Ok(unescaped) = quick_xml::escape::unescape(&decoded)
+                    && !unescaped.is_empty()
+                {
+                    out.push_str(&unescaped);
+                    cell_emitted = true;
+                    row_emitted = true;
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if (in_is_t || in_v)
+                    && let Ok(decoded) = e.decode()
+                    && !decoded.is_empty()
+                {
+                    out.push_str(&decoded);
+                    cell_emitted = true;
+                    row_emitted = true;
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if in_is_t || in_v {
+                    let before = out.len();
+                    append_xml_general_ref(&r, &mut out);
+                    if out.len() > before {
+                        cell_emitted = true;
+                        row_emitted = true;
+                    }
+                }
+            }
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" if in_is_t => {
+                    in_is_t = false;
+                }
+                b"is" if in_is => {
+                    in_is = false;
+                    in_is_t = false;
+                }
+                b"v" if in_v => {
+                    in_v = false;
+                }
+                b"c" => {
+                    if cell_emitted {
+                        out.push(' ');
+                    }
+                    in_cell = false;
+                    in_is = false;
+                    in_is_t = false;
+                    in_v = false;
+                }
+                b"row" => {
+                    if row_emitted {
+                        if out.ends_with(' ') {
+                            out.pop();
+                        }
+                        out.push('\n');
+                        row_emitted = false;
+                    }
+                }
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    out
+}
+
+fn append_xml_general_ref(r: &quick_xml::events::BytesRef<'_>, out: &mut String) {
+    if let Ok(Some(ch)) = r.resolve_char_ref() {
+        out.push(ch);
+    } else if let Ok(name) = r.decode()
+        && let Some(resolved) = quick_xml::escape::resolve_xml_entity(&name)
+    {
+        out.push_str(resolved);
+    }
 }
 
 /// pptx 每页幻灯片是独立的 ppt/slides/slideN.xml，文本 run 是 `<a:t>`，
@@ -564,6 +1795,16 @@ fn extract_tagged_text(xml: &[u8], text_tag: &[u8], para_tag: Option<&[u8]>) -> 
                     && let Ok(unescaped) = quick_xml::escape::unescape(&decoded)
                 {
                     out.push_str(&unescaped);
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if in_text && let Ok(decoded) = e.decode() {
+                    out.push_str(&decoded);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if in_text {
+                    append_xml_general_ref(&r, &mut out);
                 }
             }
             Ok(Event::End(e)) => {
@@ -1564,6 +2805,343 @@ mod tests {
         assert!(
             extract_text(&scanned_pdf).is_none(),
             "无文本层的扫描件 PDF 必须返回 None 以触发后续离线 OCR 队列"
+        );
+    }
+
+    #[test]
+    fn validate_pdf_structure_rejects_parent_cycles_and_excessive_parent_depth() {
+        use pdf_extract::{Dictionary, Document, Object, dictionary};
+
+        // 1) /Parent 双向继承环：2 <-> 3
+        let mut cyclic_doc = Document::new();
+        cyclic_doc.trailer.set("Root", Object::Reference((1, 0)));
+        cyclic_doc.objects.insert(
+            (1, 0),
+            Object::Dictionary(
+                dictionary! { "Type" => "Catalog", "Pages" => Object::Reference((2, 0)) },
+            ),
+        );
+        cyclic_doc.objects.insert(
+            (2, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => Object::Reference((3, 0)),
+                "Kids" => vec![Object::Reference((4, 0))],
+                "Count" => 1,
+            }),
+        );
+        cyclic_doc.objects.insert(
+            (3, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => Object::Reference((2, 0)),
+                "Kids" => vec![Object::Reference((2, 0))],
+                "Count" => 1,
+            }),
+        );
+        cyclic_doc.objects.insert(
+            (4, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference((2, 0)),
+            }),
+        );
+        assert!(
+            !validate_pdf_structure(&cyclic_doc),
+            "/Parent 继承环必须在进入 pdf_extract 前被安全预检拦截"
+        );
+
+        // 2) /Parent 链深超过 MAX_PDF_GRAPH_DEPTH (32)
+        let mut deep_doc = Document::new();
+        deep_doc.trailer.set("Root", Object::Reference((1, 0)));
+        deep_doc.objects.insert(
+            (1, 0),
+            Object::Dictionary(
+                dictionary! { "Type" => "Catalog", "Pages" => Object::Reference((2, 0)) },
+            ),
+        );
+        let chain_len = (MAX_PDF_GRAPH_DEPTH as u32) + 4;
+        for idx in 0..=chain_len {
+            let obj_num = idx + 2;
+            let mut d = Dictionary::new();
+            d.set("Type", if idx == chain_len { "Page" } else { "Pages" });
+            if idx > 0 {
+                d.set("Parent", Object::Reference((obj_num - 1, 0)));
+            }
+            deep_doc.objects.insert((obj_num, 0), Object::Dictionary(d));
+        }
+        assert!(
+            !validate_pdf_structure(&deep_doc),
+            "超过深度上限的 /Parent 继承链必须被拒绝"
+        );
+    }
+
+    #[test]
+    fn validate_pdf_structure_rejects_form_xobject_cycles_and_inherited_do_recursion() {
+        use pdf_extract::{Document, Object, Stream, dictionary};
+
+        // 1) Form XObject 显式 `/Resources -> /XObject` 互相引用环：FmA (4) <-> FmB (5)
+        let mut xobj_cycle = Document::new();
+        xobj_cycle.trailer.set("Root", Object::Reference((1, 0)));
+        xobj_cycle.objects.insert(
+            (1, 0),
+            Object::Dictionary(
+                dictionary! { "Type" => "Catalog", "Pages" => Object::Reference((2, 0)) },
+            ),
+        );
+        xobj_cycle.objects.insert(
+            (2, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference((3, 0))],
+                "Count" => 1,
+            }),
+        );
+        xobj_cycle.objects.insert(
+            (3, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference((2, 0)),
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "FmA" => Object::Reference((4, 0)) }
+                },
+            }),
+        );
+        xobj_cycle.objects.insert(
+            (4, 0),
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "FmB" => Object::Reference((5, 0)) }
+                    },
+                },
+                b"/FmB Do".to_vec(),
+            )),
+        );
+        xobj_cycle.objects.insert(
+            (5, 0),
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "FmA" => Object::Reference((4, 0)) }
+                    },
+                },
+                b"/FmA Do".to_vec(),
+            )),
+        );
+        assert!(
+            !validate_pdf_structure(&xobj_cycle),
+            "Form XObject /Resources -> /XObject 引用环必须被拦截"
+        );
+
+        // 2) Form XObject 省略自身 `/Resources`，借父页面 `resources` 执行 `/FmSelf Do` 自递归
+        let mut inherited_do_cycle = Document::new();
+        inherited_do_cycle
+            .trailer
+            .set("Root", Object::Reference((1, 0)));
+        inherited_do_cycle.objects.insert(
+            (1, 0),
+            Object::Dictionary(
+                dictionary! { "Type" => "Catalog", "Pages" => Object::Reference((2, 0)) },
+            ),
+        );
+        inherited_do_cycle.objects.insert(
+            (2, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference((3, 0))],
+                "Count" => 1,
+            }),
+        );
+        inherited_do_cycle.objects.insert(
+            (3, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference((2, 0)),
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "FmSelf" => Object::Reference((4, 0)) }
+                },
+            }),
+        );
+        inherited_do_cycle.objects.insert(
+            (4, 0),
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                },
+                b"/FmSelf Do".to_vec(),
+            )),
+        );
+        assert!(
+            !validate_pdf_structure(&inherited_do_cycle),
+            "省略自身 /Resources 的 Form XObject 继承调用方 resources 自递归必须被拦截"
+        );
+    }
+
+    #[test]
+    fn validate_pdf_structure_rejects_cascaded_compression_filters_and_oversized_streams() {
+        use pdf_extract::{Document, Object, Stream, dictionary};
+
+        // 1) 串联双压缩过滤器 `[/FlateDecode /FlateDecode]` 与 `[/LZWDecode /FlateDecode]` 必须直接拒绝
+        let mut chained = Document::new();
+        chained.objects.insert(
+            (1, 0),
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Filter" => vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"FlateDecode".to_vec())],
+                },
+                b"dummy".to_vec(),
+            )),
+        );
+        assert!(!validate_pdf_structure(&chained));
+
+        let mut chained_lzw = Document::new();
+        chained_lzw.objects.insert(
+            (1, 0),
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Filter" => vec![Object::Name(b"LZWDecode".to_vec()), Object::Name(b"RunLengthDecode".to_vec())],
+                },
+                b"dummy".to_vec(),
+            )),
+        );
+        assert!(!validate_pdf_structure(&chained_lzw));
+
+        // 2) 合法 `[/ASCII85Decode /FlateDecode]` 小流应允许通过
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(b"BT (SafeText) Tj ET").unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut valid_doc = Document::new();
+        valid_doc.objects.insert(
+            (1, 0),
+            Object::Stream(Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                compressed,
+            )),
+        );
+        assert!(validate_pdf_structure(&valid_doc));
+
+        // 3) 确定性测试单流解压超限（仅喂入 ~17 KB 高压缩比零流，解压刚跨过 16 MB 阈值即流式早退，零大内存分配）
+        let mut bomb_enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        let chunk = [0u8; 65_536];
+        // 257 * 64 KB = 16.0625 MB > MAX_PDF_STREAM_BYTES (16 MB)，压缩后仅约 16 KB
+        for _ in 0..257 {
+            bomb_enc.write_all(&chunk).unwrap();
+        }
+        let tiny_compressed_payload = bomb_enc.finish().unwrap();
+        assert!(tiny_compressed_payload.len() < 64 * 1024);
+
+        let mut oversized_stream_doc = Document::new();
+        oversized_stream_doc.objects.insert(
+            (1, 0),
+            Object::Stream(Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                tiny_compressed_payload,
+            )),
+        );
+        assert!(
+            !validate_pdf_structure(&oversized_stream_doc),
+            "解压后超过 16MB 的单条 PDF Stream 必须在流式预检中被拦截"
+        );
+    }
+
+    #[test]
+    fn extract_pdf_from_doc_caps_page_count_and_output_bytes_in_single_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("three_pages.pdf");
+        let p1 = b"BT /F1 14 Tf 72 700 Td (PageOneMarker) Tj ET";
+        let p2 = b"BT /F1 14 Tf 72 700 Td (PageTwoMarker) Tj ET";
+        let p3 = b"BT /F1 14 Tf 72 700 Td (PageThreeMarker) Tj ET";
+        let pdf_bytes = build_minimal_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 9 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            pdf_stream_object(p1),
+            pdf_stream_object(p2),
+            pdf_stream_object(p3),
+        ]);
+        fs::write(&path, pdf_bytes).unwrap();
+
+        let doc = load_pdf_safely(&path).expect("合法三页 PDF 应通过安全加载");
+        let capped_two = extract_pdf_from_doc(&doc, 2, MAX_EXTRACTED_TEXT_BYTES).unwrap();
+        assert!(capped_two.contains("PageOneMarker"));
+        assert!(capped_two.contains("PageTwoMarker"));
+        assert!(
+            !capped_two.contains("PageThreeMarker"),
+            "超过 max_pages 的后续页面应在 begin_page 早退跳过"
+        );
+
+        let capped_bytes = extract_pdf_from_doc(&doc, 10, 20).unwrap();
+        assert!(capped_bytes.len() <= 20, "总输出字节上限应实时截断早退");
+    }
+
+    #[test]
+    fn xlsx_separates_shared_strings_extracts_numeric_and_formula_values_and_handles_cdata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orders.xlsx");
+        let shared_strings = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4">
+  <si><t>order_id</t></si>
+  <si><t>alice</t></si>
+  <si><t>INV2026</t></si>
+  <si><r><t>Rich</t></r><r><t>Header</t></r></si>
+</sst>"#;
+        let sheet1 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="s"><v>1</v></c>
+      <c r="C1" t="s"><v>2</v></c>
+      <c r="D1" t="s"><v>3</v></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>2026041509</v></c>
+      <c r="B2" t="n"><v>9980.50</v></c>
+      <c r="C2" t="str"><f>CONCAT("SKU-","8848")</f><v>SKU-8848</v></c>
+      <c r="D2" t="inlineStr"><is><t><![CDATA[cdata_cell_token]]></t></is></c>
+      <c r="E2" t="e"><v>#DIV/0!</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        write_zip(
+            &path,
+            &[
+                ("xl/sharedStrings.xml", shared_strings),
+                ("xl/worksheets/sheet1.xml", sheet1),
+            ],
+        );
+
+        let text = extract_text(&path).expect("xlsx 应成功抽出文本");
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        assert!(
+            tokens.contains(&"order_id")
+                && tokens.contains(&"alice")
+                && tokens.contains(&"INV2026"),
+            "sharedStrings 单元格词条必须独立分隔而不粘连: {tokens:?}"
+        );
+        assert!(
+            tokens.contains(&"RichHeader"),
+            "同一 <si> 内富文本多段 <r><t> 应保持自然拼接: {tokens:?}"
+        );
+        assert!(
+            tokens.contains(&"2026041509")
+                && tokens.contains(&"9980.50")
+                && tokens.contains(&"SKU-8848")
+                && tokens.contains(&"cdata_cell_token"),
+            "数值 <v>、公式字符串 t=\"str\" 与 CDATA 单元格都必须可被抽取且独立分隔: {tokens:?}"
+        );
+        assert!(
+            !text.contains("#DIV/0!") && !text.contains("CONCAT"),
+            "错误码单元格 t=\"e\" 与公式源码 <f> 不应混入抽取文本: {text}"
         );
     }
 }

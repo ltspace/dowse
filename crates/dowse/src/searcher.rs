@@ -5,9 +5,9 @@
 //! 预览内容（[`PreviewHit`]）、多处命中跳转预览窗口（[`PreviewDetail`]/[`PreviewWindow`]）
 //! 和分块读取已索引正文（[`IndexedContentChunk`]）的能力。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::{Bound, Range};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use tantivy::collector::{Count, TopDocs};
@@ -133,16 +133,338 @@ fn sanitize_literal_query(raw: &str) -> String {
     buf.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn escape_exact_regex_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '\\' | '.'
+                | '+'
+                | '*'
+                | '?'
+                | '('
+                | ')'
+                | '|'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '^'
+                | '$'
+                | '#'
+                | '&'
+                | '-'
+                | '~'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn word_prefix_on_raw_field(word_field: Field, text: &str) -> Result<Box<dyn Query>> {
+    Ok(Box::new(RegexQuery::from_pattern(
+        &format!("{}.*", escape_exact_regex_literal(text)),
+        word_field,
+    )?))
+}
+
 /// 常见前缀直接查索引期 edge-ngram 的精确 term；超过索引上限的极端长词改走
 /// Tantivy 的正则自动机。后者没有“最多展开 N 个词项”的截断，因此仍保持集合单调。
 fn word_prefix_query(prefix_field: Field, word_field: Field, text: &str) -> Result<Box<dyn Query>> {
     if text.chars().count() <= crate::tokenizer::AUTOCOMPLETE_MAX_PREFIX_CHARS {
         return Ok(term_query(prefix_field, text));
     }
-    Ok(Box::new(RegexQuery::from_pattern(
-        &format!("{text}.*"),
-        word_field,
-    )?))
+    word_prefix_on_raw_field(word_field, text)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FreeformAtom {
+    Ext(String),
+    QuotedPhrase(String),
+    Part(TypeaheadPart),
+}
+
+fn extract_parts_from_unquoted(raw: &str) -> Vec<TypeaheadPart> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Cjk,
+        Word,
+    }
+
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut kind: Option<Kind> = None;
+    let flush = |parts: &mut Vec<TypeaheadPart>, current: &mut String, kind: &mut Option<Kind>| {
+        if current.is_empty() {
+            *kind = None;
+            return;
+        }
+        let value = std::mem::take(current);
+        match kind.take() {
+            Some(Kind::Cjk) => parts.push(TypeaheadPart::Cjk(
+                value.chars().map(String::from).collect(),
+            )),
+            Some(Kind::Word) => parts.push(TypeaheadPart::Word(value.to_lowercase())),
+            None => {}
+        }
+    };
+
+    for ch in raw.chars() {
+        let next = if crate::tokenizer::is_cjk(ch) {
+            Some(Kind::Cjk)
+        } else if ch.is_alphanumeric() {
+            Some(Kind::Word)
+        } else {
+            None
+        };
+        if next != kind {
+            flush(&mut parts, &mut current, &mut kind);
+        }
+        if let Some(next) = next {
+            kind = Some(next);
+            current.push(ch);
+        }
+    }
+    flush(&mut parts, &mut current, &mut kind);
+    parts
+}
+
+/// 将一段自由查询文本拆解为统一的召回原子序列（内联 `ext:<val>`、配对双引号短语 `"..."`、
+/// CJK 逐字短语与字母数字词项）：
+/// - 未闭合孤立引号（如 `r.GET("/health"`）按普通标点分隔，不吞并后续词也不触发语法错；
+/// - `ext:MD` / `ext:.rs` 自动小写去点归一；`ext:` 后跟空格（如 `pub ext: String`）还原为字面词 `"ext"`；
+/// - Tantivy 内部未公开字段名（`kind:`、`name:`、`content_chars:` 等）、指数符 `^`（`2^10`、`HEAD^2`）、
+///   孤立星号（`* * *`）、CLI 双连字符（`--goto`）、负数（`-1`）与 SQL `NOT NULL` 全部安全归入字面词召回，
+///   消除带操作符或标点时的召回断崖与无报错语法劫持。
+fn parse_freeform_atoms(raw: &str) -> Vec<FreeformAtom> {
+    let mut atoms = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+
+    let push_unquoted_token = |piece: &str, out: &mut Vec<FreeformAtom>| {
+        let trimmed = piece
+            .trim_matches(|c: char| matches!(c, '(' | ')'))
+            .trim_start_matches('+');
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some((field, rest)) = trimmed.split_once(':')
+            && field.eq_ignore_ascii_case("ext")
+        {
+            if rest.is_empty() {
+                out.push(FreeformAtom::Part(TypeaheadPart::Word("ext".to_string())));
+                return;
+            }
+            let clean = rest
+                .trim_matches('"')
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            if !clean.is_empty()
+                && clean
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                out.push(FreeformAtom::Ext(clean));
+                return;
+            }
+        }
+        for part in extract_parts_from_unquoted(trimmed) {
+            out.push(FreeformAtom::Part(part));
+        }
+    };
+
+    while i < bytes.len() {
+        while i < bytes.len() {
+            let ch = raw[i..].chars().next().unwrap();
+            if ch.is_whitespace() || matches!(ch, ',' | '，') {
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if i >= bytes.len() {
+            break;
+        }
+
+        if bytes[i] == b'"' {
+            if let Some(rel_close) = raw[i + 1..].find('"') {
+                let inner = &raw[i + 1..i + 1 + rel_close];
+                atoms.push(FreeformAtom::QuotedPhrase(inner.to_string()));
+                i = i + 1 + rel_close + 1;
+                continue;
+            }
+            // 未闭合的孤立双引号：按普通标点跳过。
+            i += 1;
+            continue;
+        }
+
+        let start = i;
+        while i < bytes.len() {
+            let ch = raw[i..].chars().next().unwrap();
+            if ch.is_whitespace() || matches!(ch, ',' | '，') {
+                break;
+            }
+            if ch == '"' {
+                // 若是 `ext:"MD"` 这种字段紧贴配对引号的写法，把整段吃进同一个 token；
+                // 否则若后续存在闭合引号则在引号前切开。
+                let prefix = &raw[start..i];
+                if prefix.eq_ignore_ascii_case("ext:")
+                    && let Some(rel_close) = raw[i + 1..].find('"')
+                {
+                    i = i + 1 + rel_close + 1;
+                    break;
+                }
+                if raw[i + 1..].contains('"') {
+                    break;
+                }
+            }
+            i += ch.len_utf8();
+        }
+        push_unquoted_token(&raw[start..i], &mut atoms);
+    }
+
+    atoms
+}
+
+fn is_non_public_schema_field(field: &str) -> bool {
+    matches!(
+        field.to_ascii_lowercase().as_str(),
+        "path"
+            | "name"
+            | "content"
+            | "mtime"
+            | "size"
+            | "kind"
+            | "path_text"
+            | "name_chars"
+            | "content_chars"
+            | "name_prefixes"
+            | "content_prefixes"
+    )
+}
+
+/// 在把自由文本喂给 Tantivy `QueryParser` 前做安全清洗：
+/// - 归一化内联 `ext:MD` / `ext:.rs` 为小写无点，将带空格的 `ext: String` 剥去冒号；
+/// - 屏蔽 Tantivy Schema 内部字段前缀（如 `kind: Deployment`、`name: anygate`、`content_chars: x`）；
+/// - 剥离引号外的指数符 `^`（`2^10`、`HEAD^2`）与孤立星号（`* * *`），并消除 `--flag`、`-1`、`NOT NULL` 误反选。
+fn preprocess_for_query_parser(raw: &str) -> String {
+    // 若双引号未成对闭合（如 `r.GET("/health"`），将所有双引号视为空格，避免语法报错。
+    let quote_count = raw.bytes().filter(|&b| b == b'"').count();
+    let balanced_quotes = quote_count % 2 == 0;
+
+    let mut stage1 = String::with_capacity(raw.len() + 8);
+    let mut in_quote = false;
+    let mut prev_ch: Option<char> = None;
+    for ch in raw.chars() {
+        if ch == '"' {
+            if balanced_quotes {
+                in_quote = !in_quote;
+                stage1.push('"');
+                prev_ch = Some('"');
+            } else {
+                stage1.push(' ');
+                prev_ch = Some(' ');
+            }
+            continue;
+        }
+        if !in_quote {
+            if ch == '^' {
+                stage1.push(' ');
+                prev_ch = Some(' ');
+                continue;
+            }
+            if ch == '*' {
+                let attached = prev_ch.is_some_and(|p| {
+                    p.is_alphanumeric() || crate::tokenizer::is_cjk(p) || p == '"'
+                });
+                if !attached {
+                    stage1.push(' ');
+                    prev_ch = Some(' ');
+                    continue;
+                }
+            }
+        }
+        stage1.push(ch);
+        prev_ch = Some(ch);
+    }
+
+    // 第二趟：按顶层空白切分（保留已配对双引号段），改写字段冒号、双连字符、负数与大写保留字。
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut q = false;
+    for ch in stage1.chars() {
+        if ch == '"' {
+            q = !q;
+            cur.push(ch);
+        } else if ch.is_whitespace() && !q {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut out = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        if tok.starts_with('"') && tok.ends_with('"') {
+            out.push(tok);
+            continue;
+        }
+        let stripped_lead = if tok.starts_with("--")
+            || (tok.starts_with('-')
+                && tok
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(|b| b.is_ascii_digit() || *b == b'.'))
+        {
+            tok.trim_start_matches('-')
+        } else {
+            tok.as_str()
+        };
+        if stripped_lead.is_empty() {
+            continue;
+        }
+        if matches!(stripped_lead, "NOT" | "AND" | "OR" | "IN" | "TO") {
+            out.push(stripped_lead.to_ascii_lowercase());
+            continue;
+        }
+        if let Some((field, rest)) = stripped_lead.split_once(':') {
+            let f_clean = field.trim_start_matches(['(', '+']);
+            if f_clean.eq_ignore_ascii_case("ext") {
+                let r_clean = rest
+                    .trim_end_matches(')')
+                    .trim_matches('"')
+                    .trim()
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                if r_clean.is_empty() {
+                    out.push("ext".to_string());
+                } else {
+                    out.push(format!("ext:{r_clean}"));
+                }
+                continue;
+            }
+            if is_non_public_schema_field(f_clean) || !f_clean.is_empty() {
+                let replaced = stripped_lead.replace(':', " ");
+                for sub in replaced.split_whitespace() {
+                    if !sub.is_empty() {
+                        out.push(sub.to_string());
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(stripped_lead.to_string());
+    }
+
+    out.join(" ")
 }
 
 /// 结果排序方式。相关性是默认值——不传排序参数、或者从前端传来的字符串
@@ -198,8 +520,20 @@ const PREVIEW_WINDOW_CHARS: usize = 1200;
 /// 多窗口预览中首处命中前保留的前置上下文字符数。
 const PREVIEW_WINDOW_LEAD_CHARS: usize = 320;
 
+/// 单个预览窗口的硬性字符上限，防止数 MB 无换行单行 minified 文本连续命中把窗口无界撑大。
+const MAX_SINGLE_PREVIEW_WINDOW_CHARS: usize = 2_400;
+
 /// 搜索结果列表里单条摘要的目标字符数（跟 tantivy `SnippetGenerator::set_max_num_chars` 对齐）。
 const SNIPPET_MAX_CHARS: usize = 160;
+
+/// 搜索列表单条摘要的硬性字符上限（兼容无空白长行对 `SnippetGenerator` 的穿透）。
+const MAX_SNIPPET_HARD_CHARS: usize = 600;
+
+/// 单条查询串允许的最大 UTF-8 字节数，防止超长病态输入重复编译大量正则自动机。
+const MAX_QUERY_BYTES: usize = 4_096;
+
+/// 多词查询定位首选锚点时统计多查询词局部共现的字节半径。
+const COOCCUR_RADIUS_BYTES: usize = 160;
 
 /// 摘要生成的扫描窗口上限（字节）。
 ///
@@ -338,6 +672,8 @@ pub struct Searcher {
     pub(crate) reader: IndexReader,
     pub(crate) parser: QueryParser,
     pub(crate) fields: Fields,
+    pub(crate) index_dir: Option<PathBuf>,
+    pub(crate) registered_roots: std::sync::RwLock<Vec<PathBuf>>,
 }
 
 impl Searcher {
@@ -379,6 +715,7 @@ impl Searcher {
     ) -> Result<Self> {
         // 先校验 schema 版本并解析当前激活代际目录（兼容旧版平铺与 #52 代际布局）。
         let data_dir = crate::meta::active_tantivy_dir(index_dir)?;
+        let registered_roots = crate::meta::registered_roots(index_dir).unwrap_or_default();
         let index = Index::open_in_dir(&data_dir)
             .context("打不开索引目录，先跑 `dowse index <目录>` 建一次索引")?;
         register_tokenizers(&index);
@@ -399,6 +736,8 @@ impl Searcher {
             reader,
             parser,
             fields,
+            index_dir: Some(index_dir.to_path_buf()),
+            registered_roots: std::sync::RwLock::new(registered_roots),
         })
     }
 
@@ -573,12 +912,16 @@ impl Searcher {
         sort: SortMode,
         filters: SearchFilters<'_>,
     ) -> Result<SearchPage> {
-        // 把查询串解析成（检索用查询, 只含内容词的高亮查询）：普通输入走稳定的
-        // autocomplete 召回；查询语法和结构化操作符仍按原 QueryParser/规则拼。摘要只
-        // 认内容词那份，path:/mtime:/size: 这些操作符不进高亮（它们的 term 落在别的
-        // 字段上，SnippetGenerator 绑定在 content 字段，本就不会拿它们去标原文，这里
-        // 再用纯内容查询喂它是双保险，也让意图更清楚）。
-        let typeahead_prefix = typeahead_prefix_token(query_str);
+        if limit == 0 {
+            bail!("limit 必须大于 0");
+        }
+        if query_str.len() > MAX_QUERY_BYTES {
+            bail!(
+                "查询串过长（{} 字节，上限 {} 字节）",
+                query_str.len(),
+                MAX_QUERY_BYTES
+            );
+        }
         let (retrieval_query, snippet_query) = self.build_queries(query_str)?;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
         if let Some(exts) = filters.ext_group
@@ -617,14 +960,7 @@ impl Searcher {
             SnippetGenerator::create(&searcher, &snippet_query, self.fields.content)?;
         snippet_gen.set_max_num_chars(SNIPPET_MAX_CHARS);
 
-        // 相关性排序保留真实 BM25 分数；其余三档按 fast field 排，doc 顺序
-        // 就是最终顺序，score 字段填 0.0——非相关性排序下这个分数没有意义，
-        // 调用方（前端/MCP）不应该拿它做展示或二次排序。
-        //
-        // 每档都把 `TopDocs`（带 offset）和 `Count` 打成 tuple 收集器一次跑完：
-        // TopDocs 和 Count 本来都要遍历全部命中文档，合成一次遍历顺带拿到总数，
-        // 供分页调用方判断还有没有下一页。
-        let (addrs, total): (Vec<(f32, DocAddress)>, usize) = match sort {
+        let (addrs, mut total): (Vec<(f32, DocAddress)>, usize) = match sort {
             SortMode::Relevance => {
                 let (top, total) = searcher.search(
                     &query,
@@ -684,6 +1020,7 @@ impl Searcher {
             }
         };
 
+        let matchers = extract_content_matchers(query_str).unwrap_or_default();
         let mut hits = Vec::with_capacity(addrs.len());
         for (score, addr) in addrs {
             let doc: TantivyDocument = searcher.doc(addr)?;
@@ -692,6 +1029,10 @@ impl Searcher {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned();
+            if crate::secret_guard::is_sensitive_path(Path::new(&path)) {
+                total = total.saturating_sub(1);
+                continue;
+            }
             let content = doc
                 .get_first(self.fields.content)
                 .and_then(|v| v.as_str())
@@ -706,31 +1047,36 @@ impl Searcher {
                 .and_then(|v| v.as_str())
                 .unwrap_or("text");
             let ext_lower = ext.to_ascii_lowercase();
-            let is_paged_pdf = ext_lower == "pdf" && content.contains('\x0C');
-            let (first_line, first_page) = if !content.is_empty()
+            let is_paged_pdf = ext_lower == "pdf" && kind != "image" && !content.is_empty();
+
+            let (best_anchor, merged_ranges) = if !content.is_empty() && !matchers.is_empty() {
+                locate_best_anchor_and_ranges(content, &matchers)
+            } else {
+                (None, Vec::new())
+            };
+
+            let (first_line, first_page) = if let Some(anchor) = best_anchor
                 && (is_paged_pdf || is_line_oriented_file(&ext_lower, kind))
             {
-                let prefix_slice = truncate_scan_window(content);
-                let mut ranges =
-                    collect_content_match_ranges(prefix_slice, query_str).unwrap_or_default();
-                if ranges.is_empty() && prefix_slice.len() < content.len() {
-                    ranges = collect_content_match_ranges(content, query_str).unwrap_or_default();
-                }
-                if let Some(first) = ranges.first() {
-                    location_at_offset(content, &ext_lower, kind, is_paged_pdf, first.start)
-                } else {
-                    (None, None)
-                }
+                location_at_offset(content, &ext_lower, kind, is_paged_pdf, anchor)
             } else {
                 (None, None)
             };
 
-            let (snippet, highlighted) = match typeahead_prefix.as_deref() {
-                Some(prefix) => {
-                    snippet_for_typeahead_prefix(&snippet_gen, content, prefix, SNIPPET_MAX_CHARS)
-                }
-                None => snippet_with_fallback(&snippet_gen, content, SNIPPET_MAX_CHARS),
+            let (snippet, highlighted) = if let Some(anchor) = best_anchor
+                && !merged_ranges.is_empty()
+            {
+                snippet_around_anchor(
+                    content,
+                    anchor,
+                    &merged_ranges,
+                    is_paged_pdf,
+                    SNIPPET_MAX_CHARS,
+                )
+            } else {
+                snippet_with_fallback(&snippet_gen, content, SNIPPET_MAX_CHARS)
             };
+
             hits.push(SearchHit {
                 path,
                 score,
@@ -755,10 +1101,14 @@ impl Searcher {
     /// `{billing}`、`NewFoo(nil`、`r.GET("/health"`）触发 `QueryParser` 语法错误或
     /// 未知字段错误时，自动降级为小写清洗后的安全字面词合取查询，不再整次报错。
     fn parse_query_resilient(&self, raw: &str) -> Result<Box<dyn Query>> {
-        match self.parser.parse_query(raw) {
+        let preprocessed = preprocess_for_query_parser(raw);
+        if preprocessed.is_empty() {
+            return Ok(Box::new(BooleanQuery::new(Vec::new())));
+        }
+        match self.parser.parse_query(&preprocessed) {
             Ok(q) => Ok(q),
             Err(_) => {
-                let sanitized = sanitize_literal_query(raw);
+                let sanitized = sanitize_literal_query(&preprocessed);
                 if sanitized.is_empty() {
                     Ok(Box::new(BooleanQuery::new(Vec::new())))
                 } else {
@@ -771,65 +1121,195 @@ impl Searcher {
         }
     }
 
-    fn build_queries(&self, query_str: &str) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
-        let parsed = query::parse(query_str)?;
-        if !parsed.has_operators {
-            let normalized = query::normalize_tag_separators(query_str);
-            if let Some(parts) = plain_typeahead_parts(&normalized) {
-                let prefix_last = !normalized.chars().last().is_some_and(char::is_whitespace);
-                return self.build_typeahead_queries(&normalized, &parts, prefix_last);
-            }
-            return Ok((
-                self.parse_query_resilient(&normalized)?,
-                self.parse_query_resilient(&normalized)?,
-            ));
+    fn build_quoted_phrase_queries(&self, inner: &str) -> (Box<dyn Query>, Box<dyn Query>) {
+        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+        let mut stream = tokenizer.token_stream(inner);
+        let mut pos_tokens: Vec<(usize, String)> = Vec::new();
+        while stream.advance() {
+            let tok = stream.token();
+            pos_tokens.push((tok.position, tok.text.clone()));
         }
-        self.build_from_parsed(&parsed)
+        if pos_tokens.is_empty() {
+            return (
+                Box::new(BooleanQuery::new(Vec::new())),
+                Box::new(BooleanQuery::new(Vec::new())),
+            );
+        }
+        if pos_tokens.len() == 1 {
+            let t = &pos_tokens[0].1;
+            let retrieval = BooleanQuery::new(vec![
+                (Occur::Should, term_query(self.fields.name, t)),
+                (Occur::Should, term_query(self.fields.content, t)),
+            ]);
+            return (Box::new(retrieval), term_query(self.fields.content, t));
+        }
+        let name_terms: Vec<(usize, Term)> = pos_tokens
+            .iter()
+            .map(|(pos, t)| (*pos, Term::from_field_text(self.fields.name, t)))
+            .collect();
+        let content_terms: Vec<(usize, Term)> = pos_tokens
+            .iter()
+            .map(|(pos, t)| (*pos, Term::from_field_text(self.fields.content, t)))
+            .collect();
+        let retrieval = BooleanQuery::new(vec![
+            (
+                Occur::Should,
+                Box::new(PhraseQuery::new_with_offset(name_terms)) as Box<dyn Query>,
+            ),
+            (
+                Occur::Should,
+                Box::new(PhraseQuery::new_with_offset(content_terms.clone())) as Box<dyn Query>,
+            ),
+        ]);
+        (
+            Box::new(retrieval),
+            Box::new(PhraseQuery::new_with_offset(content_terms)),
+        )
     }
 
-    /// 普通输入走独立 autocomplete 召回通道：每个 CJK 连续段是逐字短语，普通词的
-    /// 最后一段查索引期前缀，之前的段精确 AND。主 jieba 查询只是 Should 加分，
-    /// 所以分词边界无论怎样变化，都只能改变排序，不能让更长查询凭空新增文档。
-    fn build_typeahead_queries(
+    /// 构造单个普通词段（CJK 连续串或字母数字词）的召回与摘要高亮查询：
+    /// - CJK 段统一查 `name_chars` / `content_chars` 逐字短语（单字与跨词子串全覆盖）；
+    /// - 末尾正在输入的字母数字词查 `name_prefixes` / `content_prefixes` 并对精确词加权；
+    /// - 非末词或带尾空格的字母数字词在正文侧保持“高权重精确词 `fields.content` + 低权重前缀 `content_prefixes`”并联，
+    ///   彻底消除敲空格或继续输第二词时的前缀断崖；
+    /// - 对多词查询中非末尾的 `<= 2` 字母纯 ASCII 短词（如 `"go 规范"` 中的 `"go"`、`"js 架构"` 中的 `"js"`），
+    ///   文件名侧仅查 `fields.name` 原词与前缀，不查含汉字拼音的 `name_prefixes`，消除 `"公[gong]"` 半截全拼假阳性。
+    fn build_part_recall_queries(
         &self,
-        query_str: &str,
-        parts: &[TypeaheadPart],
-        prefix_last: bool,
+        part: &TypeaheadPart,
+        is_active_last_prefix: bool,
+        is_non_last_in_multi: bool,
     ) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
-        let last = parts.len() - 1;
-        let mut recall = Vec::with_capacity(parts.len());
-        let mut snippet = Vec::with_capacity(parts.len());
+        let (name_query, content_query, snippet_query): (
+            Box<dyn Query>,
+            Box<dyn Query>,
+            Box<dyn Query>,
+        ) = match part {
+            TypeaheadPart::Cjk(chars) => (
+                cjk_phrase_query(self.fields.name_chars, chars),
+                cjk_phrase_query(self.fields.content_chars, chars),
+                cjk_phrase_query(self.fields.content_chars, chars),
+            ),
+            TypeaheadPart::Word(word) => {
+                let is_short_ascii_alpha_non_last = is_non_last_in_multi
+                    && word.len() <= 2
+                    && word.bytes().all(|b| b.is_ascii_alphabetic());
 
-        for (index, part) in parts.iter().enumerate() {
-            let (name_query, content_query, snippet_query) = match part {
-                TypeaheadPart::Cjk(chars) => (
-                    cjk_phrase_query(self.fields.name_chars, chars),
-                    cjk_phrase_query(self.fields.content_chars, chars),
-                    cjk_phrase_query(self.fields.content_chars, chars),
-                ),
-                TypeaheadPart::Word(word) if prefix_last && index == last => (
-                    word_prefix_query(self.fields.name_prefixes, self.fields.name, word)?,
-                    word_prefix_query(self.fields.content_prefixes, self.fields.content, word)?,
-                    word_prefix_query(self.fields.content_prefixes, self.fields.content, word)?,
-                ),
-                TypeaheadPart::Word(word) => (
-                    word_prefix_query(self.fields.name_prefixes, self.fields.name, word)?,
-                    term_query(self.fields.content, word),
-                    term_query(self.fields.content, word),
-                ),
-            };
-            recall.push((
-                Occur::Must,
-                Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, name_query),
-                    (Occur::Should, content_query),
-                ])) as Box<dyn Query>,
+                let name_q: Box<dyn Query> = if is_short_ascii_alpha_non_last {
+                    Box::new(BooleanQuery::new(vec![
+                        (
+                            Occur::Should,
+                            Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
+                        ),
+                        (
+                            Occur::Should,
+                            Box::new(BoostQuery::new(
+                                word_prefix_on_raw_field(self.fields.name, word)?,
+                                0.35,
+                            )),
+                        ),
+                    ]))
+                } else {
+                    Box::new(BooleanQuery::new(vec![
+                        (
+                            Occur::Should,
+                            Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
+                        ),
+                        (
+                            Occur::Should,
+                            word_prefix_query(self.fields.name_prefixes, self.fields.name, word)?,
+                        ),
+                    ]))
+                };
+
+                let prefix_weight = if is_active_last_prefix { 1.0 } else { 0.35 };
+                let content_q: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
+                    (
+                        Occur::Should,
+                        Box::new(BoostQuery::new(term_query(self.fields.content, word), 2.0)),
+                    ),
+                    (
+                        Occur::Should,
+                        Box::new(BoostQuery::new(
+                            word_prefix_query(
+                                self.fields.content_prefixes,
+                                self.fields.content,
+                                word,
+                            )?,
+                            prefix_weight,
+                        )),
+                    ),
+                ]));
+
+                let snippet_q: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, term_query(self.fields.content, word)),
+                    (
+                        Occur::Should,
+                        word_prefix_query(self.fields.content_prefixes, self.fields.content, word)?,
+                    ),
+                ]));
+                (name_q, content_q, snippet_q)
+            }
+        };
+
+        let recall_clause = Box::new(BooleanQuery::new(vec![
+            (Occur::Should, name_query),
+            (Occur::Should, content_query),
+        ])) as Box<dyn Query>;
+        Ok((recall_clause, snippet_query))
+    }
+
+    fn build_atoms_queries(
+        &self,
+        raw_for_boost: &str,
+        atoms: &[FreeformAtom],
+        prefix_last: bool,
+        extra_group_clauses: usize,
+    ) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
+        if atoms.is_empty() {
+            return Ok((
+                Box::new(BooleanQuery::new(Vec::new())),
+                Box::new(BooleanQuery::new(Vec::new())),
             ));
-            snippet.push((Occur::Must, snippet_query));
+        }
+
+        let total_items = atoms.len() + extra_group_clauses;
+        let last_idx = atoms.len() - 1;
+        let mut recall: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(atoms.len());
+        let mut snippet: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(atoms.len());
+
+        for (idx, atom) in atoms.iter().enumerate() {
+            match atom {
+                FreeformAtom::Ext(clean_ext) => {
+                    let term = Term::from_field_text(self.fields.ext, clean_ext);
+                    recall.push((
+                        Occur::Must,
+                        Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
+                    ));
+                }
+                FreeformAtom::QuotedPhrase(inner) => {
+                    let (rq, sq) = self.build_quoted_phrase_queries(inner);
+                    recall.push((Occur::Must, rq));
+                    snippet.push((Occur::Must, sq));
+                }
+                FreeformAtom::Part(part) => {
+                    let is_active_last_prefix =
+                        prefix_last && extra_group_clauses == 0 && idx == last_idx;
+                    let is_non_last_in_multi =
+                        total_items >= 2 && (idx < last_idx || extra_group_clauses > 0);
+                    let (rq, sq) = self.build_part_recall_queries(
+                        part,
+                        is_active_last_prefix,
+                        is_non_last_in_multi,
+                    )?;
+                    recall.push((Occur::Must, rq));
+                    snippet.push((Occur::Must, sq));
+                }
+            }
         }
 
         let stable_recall = Box::new(BooleanQuery::new(recall)) as Box<dyn Query>;
-        let relevance_boost = BoostQuery::new(self.parse_query_resilient(query_str)?, 2.0);
+        let relevance_boost = BoostQuery::new(self.parse_query_resilient(raw_for_boost)?, 2.0);
         Ok((
             Box::new(BooleanQuery::new(vec![
                 (Occur::Must, stable_recall),
@@ -839,29 +1319,117 @@ impl Searcher {
         ))
     }
 
+    fn build_excluded_query(&self, raw_term: &str) -> Result<Option<Box<dyn Query>>> {
+        let atoms = parse_freeform_atoms(raw_term);
+        if atoms.is_empty() {
+            return Ok(None);
+        }
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(atoms.len());
+        for atom in &atoms {
+            match atom {
+                FreeformAtom::Ext(clean_ext) => {
+                    let term = Term::from_field_text(self.fields.ext, clean_ext);
+                    clauses.push((
+                        Occur::Must,
+                        Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
+                    ));
+                }
+                FreeformAtom::QuotedPhrase(inner) => {
+                    clauses.push((Occur::Must, self.build_quoted_phrase_queries(inner).0));
+                }
+                FreeformAtom::Part(TypeaheadPart::Cjk(chars)) => {
+                    clauses.push((
+                        Occur::Must,
+                        Box::new(BooleanQuery::new(vec![
+                            (
+                                Occur::Should,
+                                cjk_phrase_query(self.fields.name_chars, chars),
+                            ),
+                            (
+                                Occur::Should,
+                                cjk_phrase_query(self.fields.content_chars, chars),
+                            ),
+                        ])),
+                    ));
+                }
+                FreeformAtom::Part(TypeaheadPart::Word(word)) => {
+                    clauses.push((
+                        Occur::Must,
+                        Box::new(BooleanQuery::new(vec![
+                            (Occur::Should, term_query(self.fields.name, word)),
+                            (Occur::Should, term_query(self.fields.content, word)),
+                        ])),
+                    ));
+                }
+            }
+        }
+        if clauses.len() == 1 {
+            Ok(Some(clauses.pop().expect("len == 1").1))
+        } else {
+            Ok(Some(Box::new(BooleanQuery::new(clauses))))
+        }
+    }
+
+    fn build_queries(&self, query_str: &str) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
+        if query_str.len() > MAX_QUERY_BYTES {
+            bail!(
+                "查询串过长（{} 字节，上限 {} 字节）",
+                query_str.len(),
+                MAX_QUERY_BYTES
+            );
+        }
+        let parsed = query::parse(query_str)?;
+        if !parsed.has_operators {
+            let normalized = query::normalize_tag_separators(query_str);
+            let prefix_last = !normalized.chars().last().is_some_and(char::is_whitespace);
+            if let Some(parts) = plain_typeahead_parts(&normalized) {
+                return self.build_typeahead_queries(&normalized, &parts, prefix_last);
+            }
+            let atoms = parse_freeform_atoms(&normalized);
+            return self.build_atoms_queries(&normalized, &atoms, prefix_last, 0);
+        }
+        self.build_from_parsed(&parsed)
+    }
+
+    /// 普通输入走独立 autocomplete 召回通道：每个 CJK 连续段是逐字短语，普通字母数字词
+    /// 同时兼容前缀与精确匹配（精确词高权重置顶），彻底消除末尾空格与非末词前缀断崖。
+    fn build_typeahead_queries(
+        &self,
+        query_str: &str,
+        parts: &[TypeaheadPart],
+        prefix_last: bool,
+    ) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
+        let atoms: Vec<FreeformAtom> = parts.iter().cloned().map(FreeformAtom::Part).collect();
+        self.build_atoms_queries(query_str, &atoms, prefix_last, 0)
+    }
+
     /// 把结构化的 [`query::Parsed`] 拼成（检索查询, 纯内容高亮查询）。
     ///
     /// 组内各条件 AND（`Occur::Must`，排除词走 `Occur::MustNot`），组间 OR
-    /// （`Occur::Should`），落实"AND 优先级高于 OR"。纯内容查询把所有组的正内容词
-    /// 以 `Should` 并起来喂给 SnippetGenerator——高亮只关心"哪些词出现在原文里"，
-    /// 不需要复刻 AND/OR 的结构。
+    /// （`Occur::Should`），落实"AND 优先级高于 OR"。正向 `group.content` 与无操作符路径共用
+    /// 同一套 `*_chars` / `*_prefixes` / 短语召回原子，彻底消除带操作符时的召回断崖。
     fn build_from_parsed(
         &self,
         parsed: &query::Parsed,
     ) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
         let mut group_queries: Vec<Box<dyn Query>> = Vec::new();
-        // 所有组的正内容词并集，只给高亮用。
         let mut content_only: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
         for group in &parsed.groups {
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
-            for term in &group.content {
-                // 内容词原样交给主 QueryParser（同时查 name+content，短语/子词都由它处理），
-                // 遇到代码标点/未知字段前缀时自动降级为字面分词查询。
-                clauses.push((Occur::Must, self.parse_query_resilient(term)?));
-                // 再解析一份进高亮集合——Box<dyn Query> 不能克隆，只能重解析一次。
-                content_only.push((Occur::Should, self.parse_query_resilient(term)?));
+            if !group.content.is_empty() {
+                let joined = group.content.join(" ");
+                let atoms = parse_freeform_atoms(&joined);
+                if !atoms.is_empty() {
+                    let extra = group.texts.len()
+                        + group.paths.len()
+                        + group.mtimes.len()
+                        + group.sizes.len();
+                    let (rq, sq) = self.build_atoms_queries(&joined, &atoms, false, extra)?;
+                    clauses.push((Occur::Must, rq));
+                    content_only.push((Occur::Should, sq));
+                }
             }
             for text in &group.texts {
                 let (retrieval_q, snippet_q) = self.build_text_query(text)?;
@@ -869,7 +1437,9 @@ impl Searcher {
                 content_only.push((Occur::Should, snippet_q));
             }
             for term in &group.excluded {
-                clauses.push((Occur::MustNot, self.parse_query_resilient(term)?));
+                if let Some(excl_q) = self.build_excluded_query(term)? {
+                    clauses.push((Occur::MustNot, excl_q));
+                }
             }
             for path in &group.paths {
                 clauses.push((Occur::Must, self.build_path_query(path)?));
@@ -881,9 +1451,6 @@ impl Searcher {
                 clauses.push((Occur::Must, self.build_size_query(bound)));
             }
 
-            // 只有排除条件、没有任何正向条件的组（如 `-草稿` 单独成组）：tantivy 的
-            // BooleanQuery 只有 MustNot 会匹配空集，补一个 AllQuery 当正向底座，
-            // 语义才是"全部里排掉这些"。
             let has_positive = clauses.iter().any(|(occ, _)| *occ != Occur::MustNot);
             if !has_positive {
                 clauses.push((Occur::Must, Box::new(AllQuery)));
@@ -892,7 +1459,6 @@ impl Searcher {
         }
 
         let retrieval: Box<dyn Query> = if group_queries.len() == 1 {
-            // 单组不套 OR 外壳，省一层 BooleanQuery。
             group_queries.pop().expect("已判定非空")
         } else {
             let shoulds = group_queries
@@ -902,8 +1468,6 @@ impl Searcher {
             Box::new(BooleanQuery::new(shoulds))
         };
 
-        // 纯内容查询可能为空（整串只有操作符、没有内容词）：空 BooleanQuery 不匹配任何
-        // term，SnippetGenerator 拿不到高亮词，摘要走"文档开头无高亮"兜底，符合预期。
         let snippet: Box<dyn Query> = Box::new(BooleanQuery::new(content_only));
         Ok((retrieval, snippet))
     }
@@ -913,32 +1477,33 @@ impl Searcher {
     fn build_text_query(&self, text: &query::TextTerm) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
         let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
         let mut stream = tokenizer.token_stream(&text.operand);
-        let mut terms: Vec<Term> = Vec::new();
+        let mut pos_terms: Vec<(usize, Term)> = Vec::new();
         while stream.advance() {
-            terms.push(Term::from_field_text(
-                self.fields.content,
-                &stream.token().text,
+            let tok = stream.token();
+            pos_terms.push((
+                tok.position,
+                Term::from_field_text(self.fields.content, &tok.text),
             ));
         }
-        if terms.is_empty() {
+        if pos_terms.is_empty() {
             bail!(
                 "text: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 text.operand
             );
         }
 
-        let make_content_query = |terms: &[Term]| -> Box<dyn Query> {
-            if text.phrase && terms.len() >= 2 {
-                Box::new(PhraseQuery::new(terms.to_vec()))
-            } else if terms.len() == 1 {
+        let make_content_query = |items: &[(usize, Term)]| -> Box<dyn Query> {
+            if text.phrase && items.len() >= 2 {
+                Box::new(PhraseQuery::new_with_offset(items.to_vec()))
+            } else if items.len() == 1 {
                 Box::new(TermQuery::new(
-                    terms[0].clone(),
+                    items[0].1.clone(),
                     IndexRecordOption::WithFreqs,
                 ))
             } else {
-                let clauses = terms
+                let clauses = items
                     .iter()
-                    .map(|t| {
+                    .map(|(_, t)| {
                         (
                             Occur::Must,
                             Box::new(TermQuery::new(t.clone(), IndexRecordOption::WithFreqs))
@@ -950,100 +1515,143 @@ impl Searcher {
             }
         };
 
-        let snippet_query = make_content_query(&terms);
+        let snippet_query = make_content_query(&pos_terms);
 
-        // 非短语且含连续汉字时，按 `content_chars` 逐字短语匹配 CJK 段，避免因 jieba
-        // 把“北极星”切成单 token 而漏掉 `text:北极`。
-        if !text.phrase
-            && let Some(parts) = plain_typeahead_parts(&text.operand)
-            && parts.iter().any(|p| matches!(p, TypeaheadPart::Cjk(_)))
-        {
-            let clauses: Vec<(Occur, Box<dyn Query>)> = parts
-                .into_iter()
-                .map(|part| {
-                    let q: Box<dyn Query> = match part {
-                        TypeaheadPart::Cjk(chars) => {
-                            cjk_phrase_query(self.fields.content_chars, &chars)
-                        }
-                        TypeaheadPart::Word(word) => term_query(self.fields.content, &word),
-                    };
-                    (Occur::Must, q)
-                })
-                .collect();
-            return Ok((Box::new(BooleanQuery::new(clauses)), snippet_query));
+        // 非短语且含 CJK 字符（汉字 / 假名 / 谚文）时，按 `content_chars` 逐字短语匹配 CJK 段。
+        if !text.phrase {
+            let parts = extract_parts_from_unquoted(&text.operand);
+            if parts.iter().any(|p| matches!(p, TypeaheadPart::Cjk(_))) {
+                let clauses: Vec<(Occur, Box<dyn Query>)> = parts
+                    .into_iter()
+                    .map(|part| {
+                        let q: Box<dyn Query> = match part {
+                            TypeaheadPart::Cjk(chars) => {
+                                cjk_phrase_query(self.fields.content_chars, &chars)
+                            }
+                            TypeaheadPart::Word(word) => term_query(self.fields.content, &word),
+                        };
+                        (Occur::Must, q)
+                    })
+                    .collect();
+                return Ok((Box::new(BooleanQuery::new(clauses)), snippet_query));
+            }
         }
 
-        Ok((make_content_query(&terms), snippet_query))
+        Ok((make_content_query(&pos_terms), snippet_query))
     }
 
-    /// 把一条 `path:` 操作数拼成 path_text 字段上的查询。
+    /// 把一条 `path:` 操作数拼成 `path_text`（及含 CJK 时的 `path` FST 正则子串）查询。
     ///
-    /// 用跟索引侧同一个 [`crate::tokenizer::MixedTokenizer`] 把操作数切成 token，
-    /// 保证"查"和"建"两侧口径一致（否则大小写/子词边界对不上就搜不到）。带引号的
-    /// 操作数（`path:"my docs"`）且切出多个 token 时按短语（相邻位置）匹配，落实
-    /// "按整体处理"；否则多个 token 之间 AND、单 token 直接一个 TermQuery。
+    /// - 使用与索引侧同一套位置格点的 [`crate::tokenizer::MixedTokenizer`]，确保带引号跨词短语
+    ///   （如 `path:"大学\报告"`）按精确相邻位置匹配；
+    /// - 当查询词包含 CJK 字符时，额外用 `Occur::Should` 并联一条针对 `fields.path`（STRING）的
+    ///   安全转义子串 `RegexQuery`，无需升级 Schema 即可命中奇数长度跨词中文路径（如 `path:财务报`）。
     fn build_path_query(&self, path: &query::PathTerm) -> Result<Box<dyn Query>> {
         let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
         let mut stream = tokenizer.token_stream(&path.operand);
-        let mut terms: Vec<Term> = Vec::new();
+        let mut pos_terms: Vec<(usize, Term)> = Vec::new();
         while stream.advance() {
-            terms.push(Term::from_field_text(
-                self.fields.path_text,
-                &stream.token().text,
+            let tok = stream.token();
+            pos_terms.push((
+                tok.position,
+                Term::from_field_text(self.fields.path_text, &tok.text),
             ));
         }
-        if terms.is_empty() {
+
+        let has_cjk = path.operand.chars().any(crate::tokenizer::is_cjk);
+        if pos_terms.is_empty() && !has_cjk {
             bail!(
                 "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 path.operand
             );
         }
-        if path.phrase && terms.len() >= 2 {
-            return Ok(Box::new(PhraseQuery::new(terms)));
+
+        let mut branches: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        if !pos_terms.is_empty() {
+            let token_q: Box<dyn Query> = if path.phrase && pos_terms.len() >= 2 {
+                Box::new(PhraseQuery::new_with_offset(pos_terms))
+            } else if pos_terms.len() == 1 {
+                let (_, term) = pos_terms.pop().expect("刚判过长度为 1");
+                Box::new(TermQuery::new(term, IndexRecordOption::Basic))
+            } else {
+                let clauses: Vec<(Occur, Box<dyn Query>)> = pos_terms
+                    .into_iter()
+                    .map(|(_, t)| {
+                        (
+                            Occur::Must,
+                            Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
+                        )
+                    })
+                    .collect();
+                Box::new(BooleanQuery::new(clauses))
+            };
+            branches.push((Occur::Should, token_q));
         }
-        if terms.len() == 1 {
-            let term = terms.pop().expect("刚判过长度为 1");
-            return Ok(Box::new(TermQuery::new(term, IndexRecordOption::Basic)));
+
+        if has_cjk {
+            let mut pattern = String::with_capacity(path.operand.len() * 2 + 8);
+            pattern.push_str(".*");
+            for ch in path.operand.trim().chars() {
+                if matches!(ch, '/' | '\\') {
+                    pattern.push_str(r"[\\/]");
+                } else {
+                    let mut single = [0u8; 4];
+                    push_case_insensitive_regex_literal(ch.encode_utf8(&mut single), &mut pattern);
+                }
+            }
+            pattern.push_str(".*");
+            if let Ok(rq) = RegexQuery::from_pattern(&pattern, self.fields.path) {
+                branches.push((Occur::Should, Box::new(rq)));
+            }
         }
-        let clauses: Vec<(Occur, Box<dyn Query>)> = terms
-            .into_iter()
-            .map(|t| {
-                (
-                    Occur::Must,
-                    Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-                )
-            })
-            .collect();
-        Ok(Box::new(BooleanQuery::new(clauses)))
+
+        if branches.is_empty() {
+            bail!(
+                "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
+                path.operand
+            );
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().expect("len == 1").1)
+        } else {
+            Ok(Box::new(BooleanQuery::new(branches)))
+        }
     }
 
-    /// 构造扩展名分组过滤查询（`exts` 为空切片时返回 `None`）。
+    /// 构造扩展名分组过滤查询（自动裁剪空白、剥除前导 `.` 并转小写；无有效扩展名时返回 `None`）。
     pub(crate) fn build_ext_group_query(&self, exts: &[&str]) -> Option<Box<dyn Query>> {
-        if exts.is_empty() {
-            return None;
-        }
         let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
             .iter()
-            .map(|ext| {
-                let term = Term::from_field_text(self.fields.ext, &ext.to_ascii_lowercase());
-                (
+            .filter_map(|ext| {
+                let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                if clean.is_empty() {
+                    return None;
+                }
+                let term = Term::from_field_text(self.fields.ext, &clean);
+                Some((
                     Occur::Should,
                     Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>,
-                )
+                ))
             })
             .collect();
-        Some(Box::new(BooleanQuery::new(ext_should)))
+        if ext_should.is_empty() {
+            None
+        } else {
+            Some(Box::new(BooleanQuery::new(ext_should)))
+        }
     }
 
     /// 构造精确目录边界的 `path` 字段过滤查询（0 权重过滤，不干扰 BM25 打分）。
     ///
-    /// 同时兼容字面归一形态与磁盘 canonicalize（展开 Windows 8.3 短名）后的形态，确保
-    /// 无论索引存的是原始路径还是 `\\?\` 扩展长路径，都能严格按目录分隔符边界命中。
+    /// - 相对路径（如 `exclude_path: ["tests"]` 或 `["crates/dowse/tests"]`）仅走字面目录边界正则，
+    ///   绝不调用 `best_effort_normalize` 误绑到进程 CWD；
+    /// - 未注册在 `registered_roots` 中的远程 UNC 路径绝不调用磁盘 `canonicalize()`，彻底阻断出站 SMB 握手。
     pub(crate) fn build_path_prefix_query(&self, raw_prefix: &str) -> Result<Box<dyn Query>> {
         let trimmed = raw_prefix.trim();
         if trimmed.is_empty() {
             bail!("path_prefix 不能为空");
         }
+        let (root_kind, _) = parse_prefix_root_and_components(trimmed)?;
         let primary_pattern = path_prefix_regex_pattern(trimmed)?;
         let mut queries: Vec<(Occur, Box<dyn Query>)> = vec![(
             Occur::Should,
@@ -1053,16 +1661,18 @@ impl Searcher {
             )?) as Box<dyn Query>,
         )];
 
-        let disk_norm = crate::meta::best_effort_normalize(Path::new(trimmed));
-        let disk_norm_str = disk_norm.to_string_lossy();
-        if let Ok(alt_pattern) = path_prefix_regex_pattern(&disk_norm_str)
-            && alt_pattern != primary_pattern
-        {
-            queries.push((
-                Occur::Should,
-                Box::new(RegexQuery::from_pattern(&alt_pattern, self.fields.path)?)
-                    as Box<dyn Query>,
-            ));
+        if root_kind != PrefixRoot::Relative && self.can_touch_filesystem_for_path(trimmed) {
+            let disk_norm = crate::meta::best_effort_normalize(Path::new(trimmed));
+            let disk_norm_str = disk_norm.to_string_lossy();
+            if let Ok(alt_pattern) = path_prefix_regex_pattern(&disk_norm_str)
+                && alt_pattern != primary_pattern
+            {
+                queries.push((
+                    Occur::Should,
+                    Box::new(RegexQuery::from_pattern(&alt_pattern, self.fields.path)?)
+                        as Box<dyn Query>,
+                ));
+            }
         }
 
         let filter: Box<dyn Query> = if queries.len() == 1 {
@@ -1114,30 +1724,10 @@ impl Searcher {
     }
 
     /// `root` 前缀下的文档数——多根索引（里程碑 7）托盘"索引文件夹"子菜单
-    /// 每根一项要显示"路径 + N 篇"。查询构造跟 `updater.rs::delete_tree`
-    /// 是同一套"精确项 ∪ 前缀区间"思路（同前缀不误伤兄弟目录），这里只读
-    /// 计数、不删文档。
+    /// 每根一项要显示"路径 + N 篇"。使用大小写与 `\\?\` 前缀无关、且严格遵守目录分隔符边界的
+    /// 子树查询，避免同前缀兄弟目录误计或 Windows 路径大小写/扩展前缀差异漏计。
     pub fn count_under(&self, root: &Path) -> Result<u64> {
-        let exact = root.to_string_lossy().into_owned();
-        let mut prefix = exact.clone();
-        if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
-            prefix.push(std::path::MAIN_SEPARATOR);
-        }
-        let upper = format!("{prefix}\u{10FFFF}");
-
-        let exact_query = TermQuery::new(
-            Term::from_field_text(self.fields.path, &exact),
-            IndexRecordOption::Basic,
-        );
-        let subtree_query = RangeQuery::new(
-            Bound::Included(Term::from_field_text(self.fields.path, &prefix)),
-            Bound::Excluded(Term::from_field_text(self.fields.path, &upper)),
-        );
-        let query = BooleanQuery::new(vec![
-            (Occur::Should, Box::new(exact_query) as Box<dyn Query>),
-            (Occur::Should, Box::new(subtree_query) as Box<dyn Query>),
-        ]);
-
+        let query = build_path_tree_query(self.fields.path, root);
         let searcher = self.reader.searcher();
         Ok(searcher.search(&query, &Count)? as u64)
     }
@@ -1148,11 +1738,46 @@ impl Searcher {
     /// 不可变、读写可跨进程共存，但 reader 不会自己感知到别的进程提交了新段。
     /// 调用方（MCP 工具处理函数）应在每次请求前调用一次，保证读到浮窗侧最新的索引状态。
     pub fn reload(&self) -> Result<()> {
-        self.reader.reload().context("索引 reader 重载失败")
+        self.reader.reload().context("索引 reader 重载失败")?;
+        if let Some(ref dir) = self.index_dir
+            && let Ok(fresh_roots) = crate::meta::registered_roots(dir)
+        {
+            *self
+                .registered_roots
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = fresh_roots;
+        }
+        Ok(())
     }
 
-    fn path_lookup_candidates(path: &str) -> Vec<String> {
-        let mut out = Vec::with_capacity(4);
+    fn can_touch_filesystem_for_path(&self, raw: &str) -> bool {
+        if is_remote_unc_path(raw) {
+            let roots = self
+                .registered_roots
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            lexical_unc_under_registered_roots(Path::new(raw.trim()), &roots)
+        } else {
+            true
+        }
+    }
+
+    fn is_stored_path_allowed_by_roots(&self, stored_path: &str) -> bool {
+        let roots = self
+            .registered_roots
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if roots.is_empty() {
+            return true;
+        }
+        let candidate = Path::new(stored_path);
+        roots
+            .iter()
+            .any(|root| crate::meta::path_is_same_or_inside(candidate, root))
+    }
+
+    fn path_lookup_candidates(&self, path: &str) -> Vec<String> {
+        let mut out = Vec::with_capacity(5);
         let push_unique = |list: &mut Vec<String>, s: String| {
             if !s.is_empty() && !list.iter().any(|x| x == &s) {
                 list.push(s);
@@ -1170,7 +1795,9 @@ impl Searcher {
         } else {
             push_unique(&mut out, format!(r"\\?\{norm}"));
         }
-        if let Ok(canon) = std::path::Path::new(path).canonicalize() {
+        if self.can_touch_filesystem_for_path(path)
+            && let Ok(canon) = Path::new(path).canonicalize()
+        {
             push_unique(&mut out, canon.to_string_lossy().into_owned());
         }
         out
@@ -1181,13 +1808,29 @@ impl Searcher {
         searcher: &tantivy::Searcher,
         path: &str,
     ) -> Result<Option<(String, tantivy::DocAddress)>> {
-        for cand in Self::path_lookup_candidates(path) {
+        if crate::secret_guard::is_sensitive_path(Path::new(path.trim())) {
+            return Ok(None);
+        }
+        for cand in self.path_lookup_candidates(path) {
+            if crate::secret_guard::is_sensitive_path(Path::new(&cand)) {
+                continue;
+            }
             let path_query = TermQuery::new(
                 Term::from_field_text(self.fields.path, &cand),
                 IndexRecordOption::Basic,
             );
             let docs = searcher.search(&path_query, &TopDocs::with_limit(1).order_by_score())?;
             if let Some((_, addr)) = docs.into_iter().next() {
+                let doc: TantivyDocument = searcher.doc(addr)?;
+                let stored_path = doc
+                    .get_first(self.fields.path)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if crate::secret_guard::is_sensitive_path(Path::new(stored_path))
+                    || !self.is_stored_path_allowed_by_roots(stored_path)
+                {
+                    return Ok(None);
+                }
                 return Ok(Some((cand, addr)));
             }
         }
@@ -1257,6 +1900,13 @@ impl Searcher {
     /// # }
     /// ```
     pub fn preview(&self, path: &str, query_str: &str) -> Result<Option<PreviewHit>> {
+        if query_str.len() > MAX_QUERY_BYTES {
+            bail!(
+                "查询串过长（{} 字节，上限 {} 字节）",
+                query_str.len(),
+                MAX_QUERY_BYTES
+            );
+        }
         let searcher = self.reader.searcher();
         let typeahead_prefix = typeahead_prefix_token(query_str);
         let Some((matched_path, _)) = self.resolve_indexed_path(&searcher, path)? else {
@@ -1265,11 +1915,6 @@ impl Searcher {
         let path_term = Term::from_field_text(self.fields.path, &matched_path);
         let path_query = TermQuery::new(path_term, IndexRecordOption::Basic);
 
-        // path 精确匹配 AND 用户查询词的**内容词部分**：既锁定这一篇文档，又让
-        // SnippetGenerator 拿到内容词去定位高亮位置。用内容词那份而不是整串，是为了
-        // 让预览查询词里若带了 path:/mtime:/size: 等操作符时不会把预览搞挂——操作符
-        // 交给搜索层过滤即可，预览只关心"高亮哪些词"。普通输入下这份对应正文侧的
-        // autocomplete 召回条件。
         let (_retrieval, content_query) = self.build_queries(query_str)?;
         let combined = BooleanQuery::new(vec![
             (Occur::Must, Box::new(path_query.clone()) as Box<dyn Query>),
@@ -1287,13 +1932,42 @@ impl Searcher {
                 .get_first(self.fields.content)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let (snippet, highlighted) = match typeahead_prefix.as_deref() {
-                Some(prefix) => {
-                    snippet_for_typeahead_prefix(&snippet_gen, content, prefix, PREVIEW_MAX_CHARS)
-                }
-                None => snippet_with_fallback(&snippet_gen, content, PREVIEW_MAX_CHARS),
-            };
+            let kind = doc
+                .get_first(self.fields.kind)
+                .and_then(|v| v.as_str())
+                .unwrap_or("text");
             let (size, mtime, ext) = self.doc_meta(&doc);
+            let is_paged_pdf =
+                ext.eq_ignore_ascii_case("pdf") && kind != "image" && !content.is_empty();
+
+            let matchers = extract_content_matchers(query_str).unwrap_or_default();
+            let (best_anchor, merged_ranges) = if !content.is_empty() && !matchers.is_empty() {
+                locate_best_anchor_and_ranges(content, &matchers)
+            } else {
+                (None, Vec::new())
+            };
+
+            let (snippet, highlighted) = if let Some(anchor) = best_anchor
+                && !merged_ranges.is_empty()
+            {
+                snippet_around_anchor(
+                    content,
+                    anchor,
+                    &merged_ranges,
+                    is_paged_pdf,
+                    PREVIEW_MAX_CHARS,
+                )
+            } else {
+                match typeahead_prefix.as_deref() {
+                    Some(prefix) => snippet_for_typeahead_prefix(
+                        &snippet_gen,
+                        content,
+                        prefix,
+                        PREVIEW_MAX_CHARS,
+                    ),
+                    None => snippet_with_fallback(&snippet_gen, content, PREVIEW_MAX_CHARS),
+                }
+            };
             return Ok(Some(PreviewHit {
                 snippet,
                 highlighted,
@@ -1303,8 +1977,7 @@ impl Searcher {
             }));
         }
 
-        // 查询词和该文档实际不匹配（比如查询语法变了，或者调用方传了不相关的 query_str）：
-        // 退回纯路径匹配，给文档开头一段没有高亮的预览，而不是彻底失败。
+        // 查询词和该文档实际不匹配：退回纯路径匹配，给文档开头一段没有高亮的预览。
         let fallback = searcher.search(&path_query, &TopDocs::with_limit(1).order_by_score())?;
         let Some((_, addr)) = fallback.into_iter().next() else {
             return Ok(None);
@@ -1326,20 +1999,27 @@ impl Searcher {
     }
 
     /// 按路径提取同文件内多处命中的预览上下文窗口（至多 `max_windows` 个，最少保底 1 个），
-    /// 并精确计算每个窗口对应的 1-based 源码行号或分页 PDF 页码。
+    /// 并精确计算每个窗口对应的 1-based 源码行号或 PDF 页码。
     ///
-    /// - 邻近命中会自动聚类进同一个不重叠上下文窗口（每窗约 1200 字符）；
-    /// - 若正文内无查询词命中（如仅文件名匹配），仍返回文档开头的 1 个兜底窗口
-    ///   （`highlighted` 为空，`match_count` 为 `0`，文本文件 `line` 为 `Some(1)`，
-    ///   带 `\x0C` 分页符的 PDF `page` 为 `Some(1)`）；
-    /// - 切片内所有 `\x0C` 分页符均被干净剔除，并同步修正后续 UTF-8 多字节高亮区间偏移；
-    /// - `path` 不在索引中时返回 `Ok(None)`。
+    /// - 邻近命中会自动聚类进同一个不重叠上下文窗口（每窗约 1200 字符，硬上限 2400 字符）；
+    /// - 多词查询自动按“窗口内覆盖的不同查询词数降序、最稀有查询词频次升序、原文位置升序”优选窗口，
+    ///   防止首词高频词（如 `"fn"`）占满全部预览窗；
+    /// - PDF 文档（含无 `\x0C` 的单页 PDF）统一返回 1-based `page`，且每个窗口严格在当前页末尾 `\x0C`
+    ///   处截断（含最后一个命中窗口），杜绝跨页串文与 `char_offset` 偏移漂移；
+    /// - `path` 不在索引中或命中敏感路径防火墙时返回 `Ok(None)`。
     pub fn preview_windows(
         &self,
         path: &str,
         query_str: &str,
         max_windows: usize,
     ) -> Result<Option<PreviewDetail>> {
+        if query_str.len() > MAX_QUERY_BYTES {
+            bail!(
+                "查询串过长（{} 字节，上限 {} 字节）",
+                query_str.len(),
+                MAX_QUERY_BYTES
+            );
+        }
         let searcher = self.reader.searcher();
         let Some((_, addr)) = self.resolve_indexed_path(&searcher, path)? else {
             return Ok(None);
@@ -1359,12 +2039,18 @@ impl Searcher {
         let window_cap = max_windows.max(1);
         let total_chars = content.chars().count();
         let ext_lower = ext.to_ascii_lowercase();
-        let is_paged_pdf = ext_lower == "pdf" && content.contains('\x0C');
-        let all_matches = collect_content_match_ranges(content, query_str)?;
+        let is_paged_pdf = ext_lower == "pdf" && kind != "image" && !content.is_empty();
+
+        let matchers = extract_content_matchers(query_str)?;
+        let tagged = collect_tagged_content_matches(content, &matchers);
+        let all_matches = normalize_ranges(tagged.iter().map(|(r, _)| r.clone()).collect());
         let match_count = all_matches.len();
 
         if all_matches.is_empty() {
-            let win_end = step_forward_chars(content, 0, PREVIEW_WINDOW_CHARS);
+            let mut win_end = step_forward_chars(content, 0, PREVIEW_WINDOW_CHARS);
+            if is_paged_pdf && let Some(ff) = content[..win_end].find('\x0C') {
+                win_end = ff;
+            }
             let (line, page) = location_at_offset(content, &ext_lower, kind, is_paged_pdf, 0);
             let (snippet, _) = strip_form_feeds_and_adjust_ranges(&content[..win_end], Vec::new());
             return Ok(Some(PreviewDetail {
@@ -1383,76 +2069,170 @@ impl Searcher {
             }));
         }
 
-        let mut windows = Vec::with_capacity(all_matches.len().min(window_cap));
+        let num_matchers = matchers.len().max(1);
+        let mut doc_freq = vec![0usize; num_matchers];
+        for &(_, mid) in &tagged {
+            if mid < num_matchers {
+                doc_freq[mid] += 1;
+            }
+        }
+
+        struct CandidateWin {
+            win_start: usize,
+            win_end: usize,
+            match_idx_range: Range<usize>,
+            char_offset: usize,
+            anchor_byte: usize,
+            distinct_matchers: usize,
+            min_doc_freq: usize,
+        }
+
+        let mut candidates: Vec<CandidateWin> = Vec::new();
         let mut idx = 0usize;
+        let mut tagged_cursor = 0usize;
         let mut prev_win_end = 0usize;
         let mut char_cursor_byte = 0usize;
         let mut char_cursor_count = 0usize;
 
-        while idx < all_matches.len() && windows.len() < window_cap {
+        while idx < all_matches.len() {
             let first = &all_matches[idx];
-            let raw_start = step_back_chars(content, first.start, PREVIEW_WINDOW_LEAD_CHARS)
-                .max(prev_win_end)
-                .min(first.start);
+            if first.start < prev_win_end && first.end <= prev_win_end {
+                idx += 1;
+                continue;
+            }
+            let effective_first_start = first.start.max(prev_win_end);
+            let raw_start =
+                step_back_chars(content, effective_first_start, PREVIEW_WINDOW_LEAD_CHARS)
+                    .max(prev_win_end)
+                    .min(effective_first_start);
             let win_start = if is_paged_pdf
-                && let Some(rel_ff) = content[raw_start..first.start].rfind('\x0C')
+                && let Some(rel_ff) = content[raw_start..effective_first_start].rfind('\x0C')
             {
                 let mut page_start = raw_start + rel_ff + 1;
-                while page_start < first.start
+                while page_start < effective_first_start
                     && matches!(content.as_bytes()[page_start], b'\n' | b'\r')
                 {
                     page_start += 1;
                 }
                 page_start
             } else {
-                snap_window_start_to_line(content, raw_start, first.start)
+                snap_window_start_to_line(content, raw_start, effective_first_start)
             };
+
             char_cursor_count += content[char_cursor_byte..win_start].chars().count();
             char_cursor_byte = win_start;
             let char_offset = char_cursor_count;
 
-            let mut win_end =
-                step_forward_chars(content, win_start, PREVIEW_WINDOW_CHARS).max(first.end);
+            // 单窗口硬上限（2400 字符）+ PDF 当前页末尾 `\x0C` 硬边界（含最后一个命中窗口！）。
+            let mut hard_cap_end =
+                step_forward_chars(content, win_start, MAX_SINGLE_PREVIEW_WINDOW_CHARS);
+            if is_paged_pdf && let Some(rel_ff) = content[win_start..hard_cap_end].find('\x0C') {
+                hard_cap_end = win_start + rel_ff;
+            }
+            if hard_cap_end <= win_start {
+                hard_cap_end = step_forward_chars(content, win_start, 1);
+            }
+
+            let target_end = step_forward_chars(content, win_start, PREVIEW_WINDOW_CHARS);
+            let mut win_end = target_end
+                .max(first.end.min(hard_cap_end))
+                .min(hard_cap_end);
 
             let mut end_idx = idx + 1;
             while end_idx < all_matches.len() {
                 let candidate = &all_matches[end_idx];
-                if is_paged_pdf && content[first.start..candidate.start].contains('\x0C') {
-                    let prev_end = all_matches[end_idx - 1].end;
-                    if let Some(rel_ff) = content[prev_end..candidate.start].find('\x0C') {
-                        win_end = win_end.min(prev_end + rel_ff).max(prev_end);
-                    }
+                if candidate.start >= hard_cap_end {
                     break;
                 }
                 if candidate.end <= win_end {
                     end_idx += 1;
                 } else {
+                    let prev_clamped_end = all_matches[end_idx - 1].end.min(hard_cap_end);
                     win_end = win_end
                         .min(candidate.start)
-                        .max(all_matches[end_idx - 1].end);
+                        .max(prev_clamped_end)
+                        .min(hard_cap_end);
                     break;
                 }
             }
+            win_end = win_end.min(hard_cap_end);
 
-            let anchor = first.start;
-            let (line, page) = location_at_offset(content, &ext_lower, kind, is_paged_pdf, anchor);
-            let rel_ranges: Vec<Range<usize>> = all_matches[idx..end_idx]
-                .iter()
-                .map(|r| (r.start - win_start)..(r.end - win_start))
-                .collect();
-            let (snippet, highlighted) =
-                strip_form_feeds_and_adjust_ranges(&content[win_start..win_end], rel_ranges);
+            // 统计该窗口内命中的不同查询词数量、最稀有词频与最优定位锚点。
+            while tagged_cursor < tagged.len() && tagged[tagged_cursor].0.end <= win_start {
+                tagged_cursor += 1;
+            }
+            let win_tagged_start = tagged_cursor;
+            let mut win_tagged_end = win_tagged_start;
+            while win_tagged_end < tagged.len() && tagged[win_tagged_end].0.start < win_end {
+                win_tagged_end += 1;
+            }
+            let win_tagged = &tagged[win_tagged_start..win_tagged_end];
+            let mut seen_mask: Vec<bool> = vec![false; num_matchers];
+            let mut distinct_matchers = 0usize;
+            let mut min_doc_freq = usize::MAX;
+            for &(_, mid) in win_tagged {
+                if mid < num_matchers && !seen_mask[mid] {
+                    seen_mask[mid] = true;
+                    distinct_matchers += 1;
+                    min_doc_freq = min_doc_freq.min(doc_freq[mid]);
+                }
+            }
+            if distinct_matchers == 0 {
+                distinct_matchers = 1;
+                min_doc_freq = 1;
+            }
+            let anchor_byte = select_best_anchor_in_slice(win_tagged, &doc_freq, num_matchers)
+                .map(|pos| pos.clamp(win_start, win_end))
+                .unwrap_or(effective_first_start);
 
-            windows.push(PreviewWindow {
-                snippet,
-                highlighted,
+            candidates.push(CandidateWin {
+                win_start,
+                win_end,
+                match_idx_range: idx..end_idx,
                 char_offset,
-                line,
-                page,
+                anchor_byte,
+                distinct_matchers,
+                min_doc_freq,
             });
 
             prev_win_end = win_end;
+            // 若单个超长合并命中区间 `first.end > win_end` 被硬上限截断，向前推进避免死循环。
             idx = end_idx;
+        }
+
+        if num_matchers >= 2 && candidates.len() > 1 {
+            candidates.sort_by(|a, b| {
+                b.distinct_matchers
+                    .cmp(&a.distinct_matchers)
+                    .then_with(|| a.min_doc_freq.cmp(&b.min_doc_freq))
+                    .then_with(|| a.win_start.cmp(&b.win_start))
+            });
+        }
+        candidates.truncate(window_cap);
+
+        let mut windows = Vec::with_capacity(candidates.len());
+        for cand in candidates {
+            let (line, page) =
+                location_at_offset(content, &ext_lower, kind, is_paged_pdf, cand.anchor_byte);
+            let rel_ranges: Vec<Range<usize>> = all_matches[cand.match_idx_range]
+                .iter()
+                .filter_map(|r| {
+                    let s = r.start.clamp(cand.win_start, cand.win_end) - cand.win_start;
+                    let e = r.end.clamp(cand.win_start, cand.win_end) - cand.win_start;
+                    (s < e).then_some(s..e)
+                })
+                .collect();
+            let (snippet, highlighted) = strip_form_feeds_and_adjust_ranges(
+                &content[cand.win_start..cand.win_end],
+                rel_ranges,
+            );
+            windows.push(PreviewWindow {
+                snippet,
+                highlighted,
+                char_offset: cand.char_offset,
+                line,
+                page,
+            });
         }
 
         Ok(Some(PreviewDetail {
@@ -1523,28 +2303,152 @@ fn truncate_scan_window(content: &str) -> &str {
     &content[..end]
 }
 
-/// 在 UTF-8 字符边界上查找用户仍在输入的最后一段。中文按原字面匹配，ASCII
-/// 忽略大小写；返回的仍是原文 byte range，可直接交给前端切片。
+fn is_remote_unc_path(raw: &str) -> bool {
+    let t = raw.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'\\' | b'/') || !matches!(bytes[1], b'\\' | b'/') {
+        return false;
+    }
+    if let Some(after) = t.strip_prefix(r"\\?\").or_else(|| t.strip_prefix("//?/")) {
+        let ab = after.as_bytes();
+        if ab.len() >= 2
+            && ab[0].is_ascii_alphabetic()
+            && ab[1] == b':'
+            && (ab.len() == 2 || matches!(ab[2], b'\\' | b'/'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn lexical_unc_under_registered_roots(candidate: &Path, roots: &[PathBuf]) -> bool {
+    let cand_key = crate::meta::normalize_path_key(candidate);
+    roots.iter().any(|root| {
+        let root_key = crate::meta::normalize_path_key(root);
+        if cand_key == root_key {
+            return true;
+        }
+        let prefix = root_key.trim_end_matches('\\');
+        !prefix.is_empty()
+            && cand_key.len() > prefix.len()
+            && cand_key.starts_with(prefix)
+            && cand_key.as_bytes()[prefix.len()] == b'\\'
+    })
+}
+
+/// 在 UTF-8 字符边界上查找用户仍在输入的前缀：中文按原字面子串匹配，非 CJK 字母数字前缀
+/// 强制校验词首边界（前一个字符不能是非 CJK 字母数字，避免搜 `"fn cat"` 误高亮 `"// s«cat»ter"`）。
 fn literal_prefix_ranges(text: &str, prefix: &str) -> Vec<Range<usize>> {
     if prefix.is_empty() || prefix.len() > text.len() {
         return Vec::new();
     }
+    let require_word_start = prefix
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch));
 
-    text.char_indices()
-        .filter_map(|(start, _)| {
-            let end = start + prefix.len();
-            (end <= text.len()
-                && text.is_char_boundary(end)
-                && text[start..end].eq_ignore_ascii_case(prefix))
-            .then_some(start..end)
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut prev_is_word_char = false;
+    for (start, ch) in text.char_indices() {
+        if (!require_word_start || !prev_is_word_char)
+            && let Some(end) = match_word_or_cjk_prefix_at(&text[start..], prefix)
+        {
+            out.push(start..(start + end));
+        }
+        prev_is_word_char = ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch);
+    }
+    out
 }
 
-/// autocomplete 辅助字段不属于正文原字段，SnippetGenerator 不会据此计算高亮。
-/// 若扫描窗口里有字面前缀，主动
-/// 取它周围的窗口并只高亮用户已经输入的部分；命中只在文件名或超长正文后段时，
-/// 仍复用原来的安全兜底，保持截断边界不变。
+fn match_word_or_cjk_prefix_at(slice: &str, prefix: &str) -> Option<usize> {
+    let end = prefix.len();
+    if slice.is_ascii() && prefix.is_ascii() {
+        return (slice.len() >= end && slice[..end].eq_ignore_ascii_case(prefix)).then_some(end);
+    }
+    if slice.len() >= end
+        && slice.is_char_boundary(end)
+        && slice[..end].eq_ignore_ascii_case(prefix)
+    {
+        return Some(end);
+    }
+    None
+}
+
+/// 围绕已选定的最优定位锚点 `anchor`（支持 `>= 128 KB` 位置）截取不超过 `max_chars` 字符的摘要窗口，
+/// 并一次性套入查询中所有正向词项的命中区间（含多词共现高亮与 PDF 页边界 `\x0C` 隔离）。
+fn snippet_around_anchor(
+    content: &str,
+    anchor: usize,
+    merged_ranges: &[Range<usize>],
+    is_paged_pdf: bool,
+    max_chars: usize,
+) -> (String, Vec<Range<usize>>) {
+    let clamped_anchor = anchor.min(content.len());
+    let raw_start = step_back_chars(content, clamped_anchor, max_chars / 3).min(clamped_anchor);
+    let win_start = if is_paged_pdf
+        && let Some(rel_ff) = content[raw_start..clamped_anchor].rfind('\x0C')
+    {
+        let mut page_start = raw_start + rel_ff + 1;
+        while page_start < clamped_anchor && matches!(content.as_bytes()[page_start], b'\n' | b'\r')
+        {
+            page_start += 1;
+        }
+        page_start
+    } else {
+        raw_start
+    };
+
+    let hard_cap = max_chars.clamp(1, MAX_SINGLE_PREVIEW_WINDOW_CHARS);
+    let mut win_end = step_forward_chars(content, win_start, hard_cap);
+    if is_paged_pdf && let Some(rel_ff) = content[win_start..win_end].find('\x0C') {
+        win_end = win_start + rel_ff;
+    }
+
+    let first_idx = merged_ranges.partition_point(|r| r.end <= win_start);
+    let mut rel_ranges = Vec::new();
+    for r in &merged_ranges[first_idx..] {
+        if r.start >= win_end {
+            break;
+        }
+        let s = r.start.max(win_start) - win_start;
+        let e = r.end.min(win_end) - win_start;
+        if s < e {
+            rel_ranges.push(s..e);
+        }
+    }
+
+    strip_form_feeds_and_adjust_ranges(&content[win_start..win_end], rel_ranges)
+}
+
+fn cap_fragment_and_ranges(
+    fragment: &str,
+    ranges: Vec<Range<usize>>,
+    hard_cap_chars: usize,
+) -> (String, Vec<Range<usize>>) {
+    let normalized = normalize_ranges(ranges);
+    if fragment.chars().count() <= hard_cap_chars {
+        return strip_form_feeds_and_adjust_ranges(fragment, normalized);
+    }
+    let anchor = normalized
+        .first()
+        .map_or(0, |r| r.start.min(fragment.len()));
+    let win_start = step_back_chars(fragment, anchor, hard_cap_chars / 3).min(anchor);
+    let win_end = step_forward_chars(fragment, win_start, hard_cap_chars);
+    let rel: Vec<Range<usize>> = normalized
+        .into_iter()
+        .filter_map(|r| {
+            if r.end <= win_start || r.start >= win_end {
+                return None;
+            }
+            let s = r.start.max(win_start) - win_start;
+            let e = r.end.min(win_end) - win_start;
+            (s < e).then_some(s..e)
+        })
+        .collect();
+    strip_form_feeds_and_adjust_ranges(&fragment[win_start..win_end], rel)
+}
+
 fn snippet_for_typeahead_prefix(
     snippet_gen: &SnippetGenerator,
     content: &str,
@@ -1567,28 +2471,34 @@ fn snippet_for_typeahead_prefix(
         .map_or(scan_window.len(), |(index, _)| index);
     let fragment: String = scan_window[start_byte..].chars().take(max_chars).collect();
     let highlighted = normalize_ranges(literal_prefix_ranges(&fragment, prefix));
-    (fragment, highlighted)
+    strip_form_feeds_and_adjust_ranges(&fragment, highlighted)
 }
 
-/// 在截断后的扫描窗口内生成摘要；如果窗口内一个命中区间都没有（比如命中词
-/// 只出现在文档中后段、被截断切掉了），退回“文档开头一段、无高亮”的摘录，
-/// 跟 `preview()` 里查询词和文档完全不匹配时的回退写法保持一致——
-/// 都是“有文件但没有预览片段”的可接受降级，而不是给用户一个空字符串。
+/// 在截断后的扫描窗口内生成摘要；若窗口内无命中区间则退回文档开头无高亮摘录，
+/// 并强制施加单条摘要硬字符上限（`MAX_SNIPPET_HARD_CHARS = 600`，或 `preview` 的 `fallback_chars`），
+/// 防止无空白超长行穿透 `SnippetGenerator` 返回上百 KB 字符串。
 fn snippet_with_fallback(
     snippet_gen: &SnippetGenerator,
     content: &str,
     fallback_chars: usize,
 ) -> (String, Vec<Range<usize>>) {
+    let hard_cap = fallback_chars.clamp(MAX_SNIPPET_HARD_CHARS, MAX_SINGLE_PREVIEW_WINDOW_CHARS);
     let scan_window = truncate_scan_window(content);
     let snippet = snippet_gen.snippet(scan_window);
     if !snippet.highlighted().is_empty() {
-        return (
-            snippet.fragment().to_owned(),
-            normalize_ranges(snippet.highlighted().to_vec()),
+        return cap_fragment_and_ranges(
+            snippet.fragment(),
+            snippet.highlighted().to_vec(),
+            hard_cap,
         );
     }
 
-    let head: String = content.chars().take(fallback_chars).collect();
+    let head_limit = fallback_chars.min(hard_cap);
+    let head: String = content
+        .chars()
+        .filter(|&ch| ch != '\x0C')
+        .take(head_limit)
+        .collect();
     (head, Vec::new())
 }
 
@@ -1600,10 +2510,7 @@ enum PrefixRoot {
     Relative,
 }
 
-/// 把用户传入的目录前缀编译为 `fields.path`（STRING）上的锚定正则表达式：
-/// 兼容可选 `\\?\` / `\\?\UNC\` 前缀、正反斜杠混写与大小写不敏感，并强制末尾带 `[\\/].+`
-/// 分隔符边界，防止 `D:\docs` 误命中同级兄弟目录 `D:\docs中文` 或 `D:\docs2`。
-fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
+fn parse_prefix_root_and_components(raw: &str) -> Result<(PrefixRoot, Vec<&str>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("path_prefix 不能为空");
@@ -1676,8 +2583,38 @@ fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
     if root == PrefixRoot::Relative && components.is_empty() {
         bail!("path_prefix 不能为空或仅含当前目录符号");
     }
+    Ok((root, components))
+}
 
-    let mut pattern = String::with_capacity(trimmed.len() * 4 + 32);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathRegexMode {
+    /// 仅匹配严格后代（`[\\/].+`），供 `path_prefix` 搜索过滤使用。
+    StrictDescendants,
+    /// 仅匹配路径自身（无后缀），供 `delete_exact` 消除 Windows 单文件改大小写/`\\?\` 幽灵记录。
+    ExactSelf,
+    /// 同时匹配路径自身与其严格后代（`(?:[\\/].+)?`），供 `delete_tree`、`count_under` 与 `snapshot_indexed` 复用。
+    SelfOrDescendants,
+}
+
+fn compile_path_regex_pattern(raw: &str, mode: PathRegexMode) -> Result<String> {
+    let (root, components) = parse_prefix_root_and_components(raw)?;
+    let mut pattern = String::with_capacity(raw.len() * 4 + 32);
+    let push_tail = |pat: &mut String, empty_comps: bool| match mode {
+        PathRegexMode::StrictDescendants => pat.push_str(r"[\\/].+"),
+        PathRegexMode::ExactSelf => {
+            if empty_comps {
+                pat.push_str(r"[\\/]?");
+            }
+        }
+        PathRegexMode::SelfOrDescendants => {
+            if empty_comps {
+                pat.push_str(r"(?:[\\/].*)?");
+            } else {
+                pat.push_str(r"(?:[\\/].+)?");
+            }
+        }
+    };
+
     match root {
         PrefixRoot::Drive(drive) => {
             pattern.push_str(r"(?:\\\\\?\\)?[");
@@ -1688,7 +2625,7 @@ fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
                 pattern.push_str(r"[\\/]");
                 push_case_insensitive_regex_literal(comp, &mut pattern);
             }
-            pattern.push_str(r"[\\/].+");
+            push_tail(&mut pattern, components.is_empty());
         }
         PrefixRoot::Unc => {
             pattern.push_str(r"(?:\\\\\?\\[uU][nN][cC]\\|\\\\|//)");
@@ -1698,26 +2635,141 @@ fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
                 }
                 push_case_insensitive_regex_literal(comp, &mut pattern);
             }
-            pattern.push_str(r"[\\/].+");
+            push_tail(&mut pattern, false);
         }
         PrefixRoot::PosixRoot => {
             for comp in &components {
                 pattern.push_str(r"[\\/]");
                 push_case_insensitive_regex_literal(comp, &mut pattern);
             }
-            pattern.push_str(r"[\\/].+");
+            push_tail(&mut pattern, components.is_empty());
         }
         PrefixRoot::Relative => {
+            if mode == PathRegexMode::StrictDescendants {
+                pattern.push_str(r"(?:.*[\\/])?");
+            }
             for (idx, comp) in components.iter().enumerate() {
                 if idx > 0 {
                     pattern.push_str(r"[\\/]");
                 }
                 push_case_insensitive_regex_literal(comp, &mut pattern);
             }
-            pattern.push_str(r"[\\/].+");
+            if mode == PathRegexMode::StrictDescendants {
+                pattern.push_str(r"(?:[\\/].+)?");
+            } else {
+                push_tail(&mut pattern, false);
+            }
         }
     }
     Ok(pattern)
+}
+
+/// 把用户传入的目录前缀编译为 `fields.path`（STRING）上的锚定正则表达式：
+/// 兼容可选 `\\?\` / `\\?\UNC\` 前缀、正反斜杠混写与大小写不敏感，并强制末尾带 `[\\/].+`
+/// 分隔符边界，防止 `D:\docs` 误命中同级兄弟目录 `D:\docs中文` 或 `D:\docs2`。
+fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
+    compile_path_regex_pattern(raw, PathRegexMode::StrictDescendants)
+}
+
+/// 构造单文件精确主键匹配查询（原字面 `TermQuery` ∪ Windows 大小写/`\\?\` 无关 `RegexQuery`）。
+pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dyn Query> {
+    let raw = target.to_string_lossy();
+    let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
+        Occur::Should,
+        Box::new(TermQuery::new(
+            Term::from_field_text(path_field, &raw),
+            IndexRecordOption::Basic,
+        )),
+    )];
+
+    #[cfg(windows)]
+    {
+        let mut seen_patterns = Vec::with_capacity(2);
+        if let Ok(pat) = compile_path_regex_pattern(&raw, PathRegexMode::ExactSelf)
+            && let Ok(rq) = RegexQuery::from_pattern(&pat, path_field)
+        {
+            seen_patterns.push(pat);
+            clauses.push((Occur::Should, Box::new(rq)));
+        }
+        if raw.contains('~') {
+            let norm = crate::meta::best_effort_normalize(target);
+            let norm_str = norm.to_string_lossy();
+            if let Ok(pat) = compile_path_regex_pattern(&norm_str, PathRegexMode::ExactSelf)
+                && !seen_patterns.contains(&pat)
+                && let Ok(rq) = RegexQuery::from_pattern(&pat, path_field)
+            {
+                clauses.push((Occur::Should, Box::new(rq)));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let disp = crate::display_path(&raw);
+        if disp != raw.as_ref() {
+            clauses.push((
+                Occur::Should,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(path_field, &disp),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+    }
+
+    if clauses.len() == 1 {
+        clauses.pop().expect("len == 1").1
+    } else {
+        Box::new(BooleanQuery::new(clauses))
+    }
+}
+
+/// 构造路径自身或其严格目录子树匹配查询（原字面 `TermQuery + RangeQuery` ∪ Windows 大小写/`\\?\`
+/// 无关且强制带 `[\\/].+` 边界的 `RegexQuery`），供 `delete_tree`、`count_under` 与 `reconcile::snapshot_indexed` 共用。
+pub(crate) fn build_path_tree_query(path_field: Field, root: &Path) -> Box<dyn Query> {
+    let exact = root.to_string_lossy().into_owned();
+    let mut prefix = exact.clone();
+    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+        prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    let upper = format!("{prefix}\u{10FFFF}");
+
+    let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
+        (
+            Occur::Should,
+            Box::new(TermQuery::new(
+                Term::from_field_text(path_field, &exact),
+                IndexRecordOption::Basic,
+            )),
+        ),
+        (
+            Occur::Should,
+            Box::new(RangeQuery::new(
+                Bound::Included(Term::from_field_text(path_field, &prefix)),
+                Bound::Excluded(Term::from_field_text(path_field, &upper)),
+            )),
+        ),
+    ];
+
+    #[cfg(windows)]
+    {
+        let mut seen_patterns = Vec::with_capacity(2);
+        if let Ok(pat) = compile_path_regex_pattern(&exact, PathRegexMode::SelfOrDescendants)
+            && let Ok(rq) = RegexQuery::from_pattern(&pat, path_field)
+        {
+            seen_patterns.push(pat);
+            clauses.push((Occur::Should, Box::new(rq)));
+        }
+        let norm = crate::meta::best_effort_normalize(root);
+        let norm_str = norm.to_string_lossy();
+        if let Ok(pat) = compile_path_regex_pattern(&norm_str, PathRegexMode::SelfOrDescendants)
+            && !seen_patterns.contains(&pat)
+            && let Ok(rq) = RegexQuery::from_pattern(&pat, path_field)
+        {
+            clauses.push((Occur::Should, Box::new(rq)));
+        }
+    }
+
+    Box::new(BooleanQuery::new(clauses))
 }
 
 fn push_case_insensitive_regex_literal(text: &str, out: &mut String) {
@@ -1770,13 +2822,13 @@ fn push_case_insensitive_regex_literal(text: &str, out: &mut String) {
     }
 }
 
-/// 正文高亮匹配单元：覆盖输入即搜（CJK 连续子串 / 末尾词前缀）与结构化分词（单 token / 相邻短语）。
+/// 正文高亮匹配单元：覆盖输入即搜（CJK 连续子串 / 词首前缀）与结构化分词（单 token / 带位置格点偏移的相邻短语）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ContentMatcher {
     CjkSubstring(String),
     WordPrefix(String),
     ExactToken(String),
-    TokenPhrase(Vec<String>),
+    TokenPhrase(Vec<(usize, String)>),
 }
 
 fn tokenize_query_terms(text: &str) -> Vec<String> {
@@ -1789,21 +2841,39 @@ fn tokenize_query_terms(text: &str) -> Vec<String> {
     out
 }
 
-fn push_phrase_or_token_matcher(text: &str, out: &mut Vec<ContentMatcher>) {
-    let mut terms = tokenize_query_terms(text);
-    if terms.len() == 1 {
-        out.push(ContentMatcher::ExactToken(terms.pop().expect("len == 1")));
-    } else if terms.len() >= 2 {
-        out.push(ContentMatcher::TokenPhrase(terms));
+fn push_unique_matcher(matcher: ContentMatcher, out: &mut Vec<ContentMatcher>) {
+    if !out.contains(&matcher) {
+        out.push(matcher);
     }
 }
 
-/// 解析交给 QueryParser 的自由文本片段（如带引号短语、通配符或普通词组），只提取正向正文匹配项。
+fn push_phrase_or_token_matcher(text: &str, out: &mut Vec<ContentMatcher>) {
+    let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+    let mut stream = tokenizer.token_stream(text);
+    let mut pos_terms: Vec<(usize, String)> = Vec::new();
+    while stream.advance() {
+        let tok = stream.token();
+        pos_terms.push((tok.position, tok.text.clone()));
+    }
+    if pos_terms.len() == 1 {
+        push_unique_matcher(
+            ContentMatcher::ExactToken(pos_terms.pop().expect("len == 1").1),
+            out,
+        );
+    } else if pos_terms.len() >= 2 {
+        let base = pos_terms.iter().map(|(p, _)| *p).min().unwrap_or(0);
+        let normalized: Vec<(usize, String)> =
+            pos_terms.into_iter().map(|(p, t)| (p - base, t)).collect();
+        push_unique_matcher(ContentMatcher::TokenPhrase(normalized), out);
+    }
+}
+
+/// 解析自由文本片段（带引号短语、通配符、代码符号 `::` / IPv6 / Redis key 或普通词组），只提取正向正文匹配项。
 fn push_freeform_matchers(raw: &str, out: &mut Vec<ContentMatcher>) {
     let chars: Vec<(usize, char)> = raw.char_indices().collect();
     let mut i = 0usize;
     while i < chars.len() {
-        while i < chars.len() && chars[i].1.is_whitespace() {
+        while i < chars.len() && (chars[i].1.is_whitespace() || matches!(chars[i].1, ',' | '，')) {
             i += 1;
         }
         if i >= chars.len() {
@@ -1811,24 +2881,27 @@ fn push_freeform_matchers(raw: &str, out: &mut Vec<ContentMatcher>) {
         }
         if chars[i].1 == '"' {
             let start_byte = chars[i].0 + 1;
-            i += 1;
-            let mut end_byte = raw.len();
-            while i < chars.len() {
-                if chars[i].1 == '"' {
-                    end_byte = chars[i].0;
+            if let Some(rel_close) = raw[start_byte..].find('"') {
+                let end_byte = start_byte + rel_close;
+                push_phrase_or_token_matcher(&raw[start_byte..end_byte], out);
+                while i < chars.len() && chars[i].0 <= end_byte {
                     i += 1;
-                    break;
                 }
-                i += 1;
+                continue;
             }
-            push_phrase_or_token_matcher(&raw[start_byte..end_byte], out);
+            // 未闭合孤立引号：跳过引号本体，后续按普通字面词提取。
+            i += 1;
             continue;
         }
 
         let start_byte = chars[i].0;
         let mut end_byte = raw.len();
         while i < chars.len() {
-            if chars[i].1.is_whitespace() || chars[i].1 == '"' {
+            if chars[i].1.is_whitespace() || matches!(chars[i].1, ',' | '，') {
+                end_byte = chars[i].0;
+                break;
+            }
+            if chars[i].1 == '"' && raw[chars[i].0 + 1..].contains('"') {
                 end_byte = chars[i].0;
                 break;
             }
@@ -1837,34 +2910,62 @@ fn push_freeform_matchers(raw: &str, out: &mut Vec<ContentMatcher>) {
         let mut piece = raw[start_byte..end_byte]
             .trim_matches(|c| matches!(c, '(' | ')'))
             .trim_start_matches('+');
-        if piece.is_empty()
-            || piece.starts_with('-')
-            || piece.eq_ignore_ascii_case("AND")
-            || piece.eq_ignore_ascii_case("OR")
-            || piece.eq_ignore_ascii_case("NOT")
-        {
+        if piece.is_empty() || query::as_dash_exclusion(piece).is_some() || piece == "OR" {
             continue;
         }
-        if let Some((field, rest)) = piece.split_once(':') {
+        if let Some((field, rest)) = piece.split_once(':')
+            && !field.is_empty()
+            && field.bytes().all(|b| b.is_ascii_alphabetic())
+        {
             if field.eq_ignore_ascii_case("content") || field.eq_ignore_ascii_case("text") {
-                piece = rest.trim_matches('"');
-            } else {
-                continue;
+                if rest.is_empty() {
+                    piece = field;
+                } else {
+                    piece = rest.trim_matches('"');
+                }
+            } else if matches!(
+                field.to_ascii_lowercase().as_str(),
+                "path" | "ext" | "mtime" | "size"
+            ) {
+                if rest.is_empty() {
+                    piece = field;
+                } else {
+                    // 仅真正的非正文过滤操作符（path:/ext:/mtime:/size:）跳过；
+                    // 其余含 `:` 符号（如 `Searcher::open`、`billing:ledger`、`2605:52c0:2:872`、`kind:Deployment`）
+                    // 保留两侧字面词进入 matchers。
+                    continue;
+                }
             }
         }
         if let Some(stem) = piece.strip_suffix('*') {
             let stem = stem.trim_end_matches('*');
             if !stem.is_empty() {
-                if stem.chars().all(crate::tokenizer::is_cjk) {
-                    out.push(ContentMatcher::CjkSubstring(stem.to_owned()));
-                } else {
-                    out.push(ContentMatcher::WordPrefix(stem.to_lowercase()));
+                for part in extract_parts_from_unquoted(stem) {
+                    match part {
+                        TypeaheadPart::Cjk(c) => {
+                            push_unique_matcher(ContentMatcher::CjkSubstring(c.concat()), out)
+                        }
+                        TypeaheadPart::Word(w) => {
+                            push_unique_matcher(ContentMatcher::WordPrefix(w), out)
+                        }
+                    }
                 }
             }
             continue;
         }
-        for term in tokenize_query_terms(piece) {
-            out.push(ContentMatcher::ExactToken(term));
+        for part in extract_parts_from_unquoted(piece) {
+            match part {
+                TypeaheadPart::Cjk(c) => {
+                    push_unique_matcher(ContentMatcher::CjkSubstring(c.concat()), out)
+                }
+                TypeaheadPart::Word(w) => {
+                    if w.len() >= 3 {
+                        push_unique_matcher(ContentMatcher::WordPrefix(w), out);
+                    } else {
+                        push_unique_matcher(ContentMatcher::ExactToken(w), out);
+                    }
+                }
+            }
         }
     }
 }
@@ -1881,16 +2982,22 @@ fn extract_content_matchers(query_str: &str) -> Result<Vec<ContentMatcher>> {
         if let Some(parts) = plain_typeahead_parts(&normalized) {
             let prefix_last = !normalized.chars().last().is_some_and(char::is_whitespace);
             let last = parts.len() - 1;
+            let single_part = parts.len() == 1;
             for (idx, part) in parts.into_iter().enumerate() {
                 match part {
                     TypeaheadPart::Cjk(chars) => {
-                        matchers.push(ContentMatcher::CjkSubstring(chars.concat()));
+                        push_unique_matcher(
+                            ContentMatcher::CjkSubstring(chars.concat()),
+                            &mut matchers,
+                        );
                     }
-                    TypeaheadPart::Word(word) if prefix_last && idx == last => {
-                        matchers.push(ContentMatcher::WordPrefix(word));
+                    TypeaheadPart::Word(word)
+                        if (prefix_last && idx == last) || single_part || word.len() >= 3 =>
+                    {
+                        push_unique_matcher(ContentMatcher::WordPrefix(word), &mut matchers);
                     }
                     TypeaheadPart::Word(word) => {
-                        matchers.push(ContentMatcher::ExactToken(word));
+                        push_unique_matcher(ContentMatcher::ExactToken(word), &mut matchers);
                     }
                 }
             }
@@ -1907,22 +3014,29 @@ fn extract_content_matchers(query_str: &str) -> Result<Vec<ContentMatcher>> {
         for text_term in &group.texts {
             if text_term.phrase {
                 push_phrase_or_token_matcher(&text_term.operand, &mut matchers);
-            } else if let Some(parts) = plain_typeahead_parts(&text_term.operand)
-                && parts.iter().any(|p| matches!(p, TypeaheadPart::Cjk(_)))
-            {
-                for part in parts {
-                    match part {
-                        TypeaheadPart::Cjk(chars) => {
-                            matchers.push(ContentMatcher::CjkSubstring(chars.concat()));
-                        }
-                        TypeaheadPart::Word(word) => {
-                            matchers.push(ContentMatcher::ExactToken(word));
+            } else {
+                let parts = extract_parts_from_unquoted(&text_term.operand);
+                if parts.iter().any(|p| matches!(p, TypeaheadPart::Cjk(_))) {
+                    for part in parts {
+                        match part {
+                            TypeaheadPart::Cjk(chars) => {
+                                push_unique_matcher(
+                                    ContentMatcher::CjkSubstring(chars.concat()),
+                                    &mut matchers,
+                                );
+                            }
+                            TypeaheadPart::Word(word) => {
+                                push_unique_matcher(
+                                    ContentMatcher::ExactToken(word),
+                                    &mut matchers,
+                                );
+                            }
                         }
                     }
-                }
-            } else {
-                for term in tokenize_query_terms(&text_term.operand) {
-                    matchers.push(ContentMatcher::ExactToken(term));
+                } else {
+                    for term in tokenize_query_terms(&text_term.operand) {
+                        push_unique_matcher(ContentMatcher::ExactToken(term), &mut matchers);
+                    }
                 }
             }
         }
@@ -1957,36 +3071,40 @@ fn match_word_prefix_bytes(word_slice: &str, lower_prefix: &str) -> Option<usize
     None
 }
 
-/// 在整篇已索引 `content` 上收集查询词的所有 UTF-8 字节命中区间（已按起点排序并去重合并）。
-fn collect_content_match_ranges(content: &str, query_str: &str) -> Result<Vec<Range<usize>>> {
-    if content.is_empty() || query_str.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let matchers = extract_content_matchers(query_str)?;
-    if matchers.is_empty() {
-        return Ok(Vec::new());
+/// 在给定 `content` 上收集带 `matcher_id` 标记的所有 UTF-8 字节命中区间（按 `(start ASC, end DESC)` 排序）。
+///
+/// `TokenPhrase` 采用容量仅与最长短语跨度成正比的流式 `VecDeque<PosSlot>` 位置格点滑动窗口（$O(k)$ 内存），
+/// 既不在 20 MB 文档上分配整篇 `Vec<Token>`，也不会被 Jieba `Search` 模式重叠复合词打断跨界短语匹配。
+fn collect_tagged_content_matches(
+    content: &str,
+    matchers: &[ContentMatcher],
+) -> Vec<(Range<usize>, usize)> {
+    if content.is_empty() || matchers.is_empty() {
+        return Vec::new();
     }
 
-    let mut raw: Vec<Range<usize>> = Vec::new();
-    let mut word_prefixes: Vec<&str> = Vec::new();
-    let mut exact_tokens: HashSet<&str> = HashSet::new();
-    let mut phrases: Vec<&[String]> = Vec::new();
+    type PhraseMatcher<'a> = (&'a [(usize, String)], usize, usize);
+    let mut tagged: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut word_prefixes: Vec<(&str, usize)> = Vec::new();
+    let mut exact_tokens: Vec<(&str, usize)> = Vec::new();
+    let mut phrases: Vec<PhraseMatcher<'_>> = Vec::new();
 
-    for m in &matchers {
+    for (mid, m) in matchers.iter().enumerate() {
         match m {
             ContentMatcher::CjkSubstring(sub) if !sub.is_empty() => {
                 for (start, matched) in content.match_indices(sub.as_str()) {
-                    raw.push(start..(start + matched.len()));
+                    tagged.push((start..(start + matched.len()), mid));
                 }
             }
             ContentMatcher::WordPrefix(prefix) if !prefix.is_empty() => {
-                word_prefixes.push(prefix.as_str());
+                word_prefixes.push((prefix.as_str(), mid));
             }
             ContentMatcher::ExactToken(tok) if !tok.is_empty() => {
-                exact_tokens.insert(tok.as_str());
+                exact_tokens.push((tok.as_str(), mid));
             }
             ContentMatcher::TokenPhrase(phrase) if !phrase.is_empty() => {
-                phrases.push(phrase.as_slice());
+                let max_rel = phrase.iter().map(|(rel, _)| *rel).max().unwrap_or(0);
+                phrases.push((phrase.as_slice(), max_rel + 1, mid));
             }
             _ => {}
         }
@@ -1999,60 +3117,276 @@ fn collect_content_match_ranges(content: &str, query_str: &str) -> Result<Vec<Ra
                 run_start.get_or_insert(offset);
             } else if let Some(w_start) = run_start.take() {
                 let word = &content[w_start..offset];
-                for prefix in &word_prefixes {
+                for &(prefix, mid) in &word_prefixes {
                     if let Some(len) = match_word_prefix_bytes(word, prefix) {
-                        raw.push(w_start..(w_start + len));
+                        tagged.push((w_start..(w_start + len), mid));
                     }
                 }
             }
         }
         if let Some(w_start) = run_start {
             let word = &content[w_start..];
-            for prefix in &word_prefixes {
+            for &(prefix, mid) in &word_prefixes {
                 if let Some(len) = match_word_prefix_bytes(word, prefix) {
-                    raw.push(w_start..(w_start + len));
+                    tagged.push((w_start..(w_start + len), mid));
                 }
             }
         }
     }
 
     if !exact_tokens.is_empty() || !phrases.is_empty() {
+        let exact_set: HashSet<&str> = exact_tokens.iter().map(|(t, _)| *t).collect();
         let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
         let mut stream = tokenizer.token_stream(content);
+
         if phrases.is_empty() {
             while stream.advance() {
                 let tok = stream.token();
-                if exact_tokens.contains(tok.text.as_str()) {
-                    raw.push(tok.offset_from..tok.offset_to);
-                }
-            }
-        } else {
-            let mut doc_tokens = Vec::new();
-            while stream.advance() {
-                let tok = stream.token().clone();
-                if exact_tokens.contains(tok.text.as_str()) {
-                    raw.push(tok.offset_from..tok.offset_to);
-                }
-                doc_tokens.push(tok);
-            }
-            for phrase in &phrases {
-                let k = phrase.len();
-                if k <= doc_tokens.len() {
-                    for win in doc_tokens.windows(k) {
-                        if win.iter().zip(phrase.iter()).all(|(tok, p)| tok.text == *p) {
-                            let start = win.iter().map(|t| t.offset_from).min().unwrap_or(0);
-                            let end = win.iter().map(|t| t.offset_to).max().unwrap_or(start);
-                            if start < end {
-                                raw.push(start..end);
-                            }
+                if exact_set.contains(tok.text.as_str()) {
+                    for &(expected, mid) in &exact_tokens {
+                        if tok.text == expected {
+                            tagged.push((tok.offset_from..tok.offset_to, mid));
                         }
                     }
                 }
             }
+        } else {
+            struct PosSlotItem {
+                text: String,
+                offset_from: usize,
+                offset_to: usize,
+            }
+            struct PosSlot {
+                pos: usize,
+                items: Vec<PosSlotItem>,
+            }
+
+            let max_span = phrases.iter().map(|&(_, span, _)| span).max().unwrap_or(1);
+            // 额外保留 32 个槽位的回看缓冲，容纳单次汉字词组内复合词回指起始位置。
+            let keep_slots = max_span + 32;
+            let mut deque: VecDeque<PosSlot> = VecDeque::with_capacity(keep_slots + 2);
+
+            let eval_front = |dq: &VecDeque<PosSlot>,
+                              phrases: &[PhraseMatcher<'_>],
+                              out: &mut Vec<(Range<usize>, usize)>| {
+                let Some(front) = dq.front() else {
+                    return;
+                };
+                let base_pos = front.pos;
+                for &(phrase, span, mid) in phrases {
+                    if dq.len() < span {
+                        continue;
+                    }
+                    let mut min_start = usize::MAX;
+                    let mut max_end = 0usize;
+                    let mut all_ok = true;
+                    for (rel_pos, word) in phrase {
+                        let Some(slot) = dq.get(*rel_pos) else {
+                            all_ok = false;
+                            break;
+                        };
+                        if slot.pos != base_pos + *rel_pos {
+                            all_ok = false;
+                            break;
+                        }
+                        if let Some(hit) = slot.items.iter().find(|it| it.text == *word) {
+                            min_start = min_start.min(hit.offset_from);
+                            max_end = max_end.max(hit.offset_to);
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok && min_start < max_end {
+                        out.push((min_start..max_end, mid));
+                    }
+                }
+            };
+
+            while stream.advance() {
+                let tok = stream.token();
+                if exact_set.contains(tok.text.as_str()) {
+                    for &(expected, mid) in &exact_tokens {
+                        if tok.text == expected {
+                            tagged.push((tok.offset_from..tok.offset_to, mid));
+                        }
+                    }
+                }
+
+                if deque.is_empty() {
+                    deque.push_back(PosSlot {
+                        pos: tok.position,
+                        items: vec![PosSlotItem {
+                            text: tok.text.clone(),
+                            offset_from: tok.offset_from,
+                            offset_to: tok.offset_to,
+                        }],
+                    });
+                } else {
+                    let front_pos = deque.front().expect("non-empty").pos;
+                    if tok.position >= front_pos {
+                        let rel = tok.position - front_pos;
+                        while deque.len() <= rel {
+                            let next_p = deque.back().expect("non-empty").pos + 1;
+                            deque.push_back(PosSlot {
+                                pos: next_p,
+                                items: Vec::new(),
+                            });
+                        }
+                        deque[rel].items.push(PosSlotItem {
+                            text: tok.text.clone(),
+                            offset_from: tok.offset_from,
+                            offset_to: tok.offset_to,
+                        });
+                    }
+                }
+
+                while deque.len() > keep_slots {
+                    eval_front(&deque, &phrases, &mut tagged);
+                    deque.pop_front();
+                }
+            }
+
+            while !deque.is_empty() {
+                eval_front(&deque, &phrases, &mut tagged);
+                deque.pop_front();
+            }
         }
     }
 
-    Ok(normalize_ranges(raw))
+    tagged.sort_by(|a, b| {
+        a.0.start
+            .cmp(&b.0.start)
+            .then_with(|| b.0.end.cmp(&a.0.end))
+    });
+    tagged
+}
+
+/// 在已按起点排序的命中切片上用双指针线性滑动窗口选出最优定位锚点：
+/// 优先挑选邻域（`COOCCUR_RADIUS_BYTES`）内包含最多不同查询词共现的簇起点；
+/// 若各处均无多词邻近共现，则优先锚定文档内出现频次最低的稀有查询词（如 `"fn preview_windows"` 中的 `"preview_windows"`）。
+fn select_best_anchor_in_slice(
+    tagged: &[(Range<usize>, usize)],
+    doc_freq: &[usize],
+    num_matchers: usize,
+) -> Option<usize> {
+    if tagged.is_empty() {
+        return None;
+    }
+    if num_matchers <= 1 {
+        return Some(tagged[0].0.start);
+    }
+
+    let mut counts = vec![0u32; num_matchers];
+    let mut distinct = 0usize;
+    let mut left = 0usize;
+    let mut right = 0usize;
+    let mut best_key: Option<(usize, std::cmp::Reverse<usize>, std::cmp::Reverse<usize>)> = None;
+    let mut best_byte = tagged[0].0.start;
+
+    for i in 0..tagged.len() {
+        let cur_start = tagged[i].0.start;
+        let cur_end = tagged[i].0.end;
+        while right < tagged.len()
+            && tagged[right].0.start <= cur_end.saturating_add(COOCCUR_RADIUS_BYTES)
+        {
+            let mid = tagged[right].1;
+            if mid < num_matchers {
+                if counts[mid] == 0 {
+                    distinct += 1;
+                }
+                counts[mid] += 1;
+            }
+            right += 1;
+        }
+        while left < i && tagged[left].0.end.saturating_add(COOCCUR_RADIUS_BYTES) < cur_start {
+            let mid = tagged[left].1;
+            if mid < num_matchers {
+                counts[mid] -= 1;
+                if counts[mid] == 0 {
+                    distinct -= 1;
+                }
+            }
+            left += 1;
+        }
+
+        let mut min_freq_in_cluster = usize::MAX;
+        for (mid, &cnt) in counts.iter().enumerate() {
+            if cnt > 0 {
+                min_freq_in_cluster = min_freq_in_cluster.min(doc_freq[mid]);
+            }
+        }
+        let key = (
+            distinct,
+            std::cmp::Reverse(min_freq_in_cluster),
+            std::cmp::Reverse(cur_start),
+        );
+        if best_key.is_none_or(|prev| key > prev) {
+            best_key = Some(key);
+            best_byte = cur_start;
+        }
+    }
+
+    Some(best_byte)
+}
+
+fn locate_best_anchor_and_ranges(
+    content: &str,
+    matchers: &[ContentMatcher],
+) -> (Option<usize>, Vec<Range<usize>>) {
+    let prefix_slice = truncate_scan_window(content);
+    let mut tagged = collect_tagged_content_matches(prefix_slice, matchers);
+    let num_matchers = matchers.len().max(1);
+
+    let distinct_in_prefix = if num_matchers <= 1 {
+        usize::from(!tagged.is_empty())
+    } else {
+        let mut seen = vec![false; num_matchers];
+        let mut d = 0usize;
+        for &(_, mid) in &tagged {
+            if mid < num_matchers && !seen[mid] {
+                seen[mid] = true;
+                d += 1;
+            }
+        }
+        d
+    };
+
+    // 若前 128 KB 内未找齐查询中的所有正向词项（例如首词 `"fn"` 出现在前 128 KB，
+    // 但稀有词 `"preview_windows"` 或单哨兵词位于 128 KB 之后），扩展扫描全文以精确定位真实共现点。
+    if prefix_slice.len() < content.len() && distinct_in_prefix < num_matchers {
+        tagged = collect_tagged_content_matches(content, matchers);
+    }
+
+    if tagged.is_empty() {
+        return (None, Vec::new());
+    }
+
+    let mut doc_freq = vec![0usize; num_matchers];
+    for &(_, mid) in &tagged {
+        if mid < num_matchers {
+            doc_freq[mid] += 1;
+        }
+    }
+    let anchor = select_best_anchor_in_slice(&tagged, &doc_freq, num_matchers);
+    let merged = normalize_ranges(tagged.into_iter().map(|(r, _)| r).collect());
+    (anchor, merged)
+}
+
+/// 在整篇已索引 `content` 上收集查询词的所有 UTF-8 字节命中区间（已按起点排序并去重合并）。
+#[cfg(test)]
+fn collect_content_match_ranges(content: &str, query_str: &str) -> Result<Vec<Range<usize>>> {
+    if content.is_empty() || query_str.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let matchers = extract_content_matchers(query_str)?;
+    if matchers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tagged = collect_tagged_content_matches(content, &matchers);
+    Ok(normalize_ranges(
+        tagged.into_iter().map(|(r, _)| r).collect(),
+    ))
 }
 
 fn step_back_chars(text: &str, byte_idx: usize, max_chars: usize) -> usize {
@@ -2098,7 +3432,7 @@ fn is_line_oriented_file(ext_lower: &str, kind: &str) -> bool {
     kind != "image"
         && !matches!(
             ext_lower,
-            "pdf" | "docx" | "xlsx" | "pptx" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            "pdf" | "docx" | "xlsx" | "pptx" | "ipynb" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
         )
 }
 
@@ -2444,6 +3778,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         let totals = ["n", "n2", "n24"]
@@ -2779,6 +4115,17 @@ mod tests {
         let searcher = Searcher::open(index_dir.path())?;
 
         assert_eq!(searcher.count_under(target_dir.path())?, 2);
+        if cfg!(windows) {
+            let canonical = target_dir.path().canonicalize()?;
+            let upper = std::path::PathBuf::from(
+                crate::display_path(&canonical.to_string_lossy()).to_uppercase(),
+            );
+            assert_eq!(
+                searcher.count_under(&upper)?,
+                2,
+                "Windows 下 count_under 应兼容大小写与 \\\\?\\ 前缀差异且不误计同前缀兄弟目录"
+            );
+        }
 
         std::fs::remove_dir_all(&sibling_named_with_shared_prefix).ok();
         Ok(())
@@ -3068,10 +4415,10 @@ mod tests {
             .find(|h| h.path.ends_with("big.md"))
             .expect("大文档应该命中");
         assert!(
-            big_hit.highlighted.is_empty(),
-            "命中词被截断窗口挡在外面，摘要应退回无高亮兜底"
+            !big_hit.highlighted.is_empty() && big_hit.snippet.contains(SENTINEL),
+            "超过 128 KB 截断窗口的命中也应围绕真实锚点截取小窗口高亮摘要，不把整篇喂给 SnippetGenerator"
         );
-        assert!(!big_hit.snippet.is_empty(), "兜底摘要不应该是空字符串");
+        assert!(big_hit.snippet.chars().count() <= MAX_SNIPPET_HARD_CHARS);
 
         let small_hit = hits
             .iter()
@@ -3455,6 +4802,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         for variant in [
@@ -3654,6 +5003,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         let pdf_detail = searcher
@@ -3748,6 +5099,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         let code_fallback = searcher
@@ -3851,6 +5204,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         let code_detail = searcher
@@ -3941,6 +5296,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
         let pdf_hits = ram_searcher.search("anchor_hit", 5)?;
         assert_eq!(pdf_hits.len(), 1);
@@ -4041,6 +5398,824 @@ func wire() {
                     .is_some_and(|ch| ch.content.contains("path_norm_probe"))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn red_srch_01_eliminates_operator_recall_cliff_odd_cjk_path_kana_hangul_and_trailing_space()
+    -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-srch01-").tempdir()?;
+
+        let finance_dir = root.path().join("财务制度");
+        std::fs::create_dir_all(&finance_dir)?;
+        write_minimal_office_zip(
+            &finance_dir.join("2026财务报销规范_终版.docx"),
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:t>差旅报销审批与网关 /v1/domains 接口路由说明</w:t></w:p></w:body></w:document>",
+        )?;
+        std::fs::write(
+            finance_dir.join("废弃旧规.md"),
+            "差旅报销旧版草稿，已废弃。",
+        )?;
+        std::fs::write(
+            root.path().join("worker.rs"),
+            "pub struct BillingProjectionWorker {\n    pub batch_size: usize,\n}\n",
+        )?;
+        std::fs::write(
+            root.path().join("billing_exact.rs"),
+            "pub mod billing {\n    pub fn run_worker() {}\n}\n",
+        )?;
+        std::fs::write(
+            root.path().join("これはテストです.md"),
+            "東京メトロの路線図とシステム設計",
+        )?;
+        std::fs::write(
+            root.path().join("kr_guide.md"),
+            "한국어 검색 엔진 아키텍처 테스트 문서",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 1) 操作符 / 标点组合查询保持完整拼音、单汉字、跨词子串召回，不再掉回裸 Jieba 0 命中
+        for q in [
+            "bxgf ext:docx",
+            "bxgf ext:DOCX",
+            "bxgf mtime:>2020-01-01",
+            "报 -废弃",
+            "旅报 /v1/domains",
+            "path:财务报",
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert!(
+                hits.iter()
+                    .any(|h| h.path.ends_with("2026财务报销规范_终版.docx")),
+                "查询 {q:?} 应稳定命中 2026财务报销规范_终版.docx，实际: {:?}",
+                hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            );
+            assert!(
+                !hits.iter().any(|h| h.path.ends_with("废弃旧规.md"))
+                    || (!q.contains("-废弃")
+                        && !q.contains("ext:")
+                        && !q.contains("/v1/domains")
+                        && !q.contains("path:财务报")),
+                "查询 {q:?} 不应误带被排除文件"
+            );
+        }
+
+        // 2) 日文假名 / 韩文谚文带操作符与 path: 子串均一致命中
+        for (q, expected) in [
+            ("メトロ mtime:>2020-01-01", "これはテストです.md"),
+            ("テスト -废弃", "これはテストです.md"),
+            ("path:テスト", "これはテストです.md"),
+            ("\"東京 メトロ\"", "これはテストです.md"),
+            ("한국어 mtime:>2020-01-01", "kr_guide.md"),
+            ("\"한국어 검색\"", "kr_guide.md"),
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert!(
+                hits.iter().any(|h| h.path.ends_with(expected)),
+                "多语种查询 {q:?} 应命中 {expected}，实际: {:?}",
+                hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            );
+        }
+
+        // 3) 末尾空格与非末词前缀单调无断崖，且精确词排在前缀命中之前
+        for q in ["Billing", "Billing ", "Billing bat", "Billing batch"] {
+            let hits = searcher.search(q, 10)?;
+            assert!(
+                hits.iter().any(|h| h.path.ends_with("worker.rs")),
+                "查询 {q:?} 不应发生前缀断崖漏掉 BillingProjectionWorker: {:?}",
+                hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            );
+        }
+        let ranked = searcher.search("billing ", 10)?;
+        assert!(
+            ranked[0].path.ends_with("billing_exact.rs"),
+            "精确词命中应比前缀命中获得更高排序权重: {:?}",
+            ranked.iter().map(|h| &h.path).collect::<Vec<_>>()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn red_srch_02_jieba_compound_position_lattice_matches_cross_boundary_phrases() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-srch02-").tempdir()?;
+
+        let pku_dir = root.path().join("北京大学");
+        std::fs::create_dir_all(&pku_dir)?;
+        std::fs::write(
+            pku_dir.join("报告.md"),
+            "第一行导言\n合作方为北京大学 api 网关团队；同期对标中等技术学校 report 评测基线。",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for q in [
+            "\"北京 大学\"",
+            "\"北京大学 api\"",
+            "\"大学 api\"",
+            "text:\"大学 api\"",
+            "\"技术 学校\"",
+            "\"技术学校 report\"",
+            "\"学校 report\"",
+            r#"path:"大学\报告""#,
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert_eq!(
+                hits.len(),
+                1,
+                "跨复合词边界精确短语查询 {q:?} 必须 100% 命中 报告.md"
+            );
+        }
+
+        // 同时验证流式短语定位器 collect_content_match_ranges 不被重叠复合词打断
+        let sample = "合作方为北京大学 api 网关与技术学校 report 报告";
+        let r1 = collect_content_match_ranges(sample, "\"大学 api\"")?;
+        assert_eq!(
+            r1.iter().map(|r| &sample[r.clone()]).collect::<Vec<_>>(),
+            vec!["大学 api"]
+        );
+        let r2 = collect_content_match_ranges(sample, "\"学校 report\"")?;
+        assert_eq!(
+            r2.iter().map(|r| &sample[r.clone()]).collect::<Vec<_>>(),
+            vec!["学校 report"]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn red_srch_03_prevents_silent_query_parser_hijacking_on_code_sql_k8s_and_exponents()
+    -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-srch03-").tempdir()?;
+
+        std::fs::write(
+            root.path().join("types.rs"),
+            concat!(
+                "pub struct Entry {\n",
+                "    pub size: u64,\n",
+                "    pub mtime: i64,\n",
+                "    pub ext: String,\n",
+                "    pub content: String,\n",
+                "    pub content_chars: usize,\n",
+                "}\n",
+                "pub fn check(path: &Path, text: &str) -> i32 {\n",
+                "    // launch via: code --goto file:10\n",
+                "    return -1;\n",
+                "}\n",
+            ),
+        )?;
+        std::fs::write(
+            root.path().join("schema.sql"),
+            "CREATE TABLE IF NOT EXISTS users (id BIGINT NOT NULL, quota INT DEFAULT -1);\n",
+        )?;
+        std::fs::write(
+            root.path().join("deploy.yaml"),
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: anygate\n",
+        )?;
+        std::fs::write(
+            root.path().join("NOTES.md"),
+            "Git commit HEAD^2 scales bucket to 2^10 slots and polynomial x^0 term.\n",
+        )?;
+        std::fs::write(
+            root.path().join("decoy_head.md"),
+            "Git commit HEAD^1 without exponent two.\n",
+        )?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for (q, expected) in [
+            ("size: u64", "types.rs"),
+            ("mtime: i64", "types.rs"),
+            ("path: &Path", "types.rs"),
+            ("text: &str", "types.rs"),
+            ("content: String", "types.rs"),
+            ("pub ext: String", "types.rs"),
+            ("content_chars: usize", "types.rs"),
+            ("code --goto", "types.rs"),
+            ("return -1", "types.rs"),
+            ("CREATE TABLE users NOT NULL", "schema.sql"),
+            ("IF NOT EXISTS users", "schema.sql"),
+            ("kind: Deployment", "deploy.yaml"),
+            ("kind:Deployment", "deploy.yaml"),
+            ("name: anygate", "deploy.yaml"),
+            ("name:anygate", "deploy.yaml"),
+            ("ext:MD slots", "NOTES.md"),
+            ("ext:.MD slots", "NOTES.md"),
+            ("2^10", "NOTES.md"),
+            ("x^0", "NOTES.md"),
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert!(
+                hits.iter().any(|h| h.path.ends_with(expected)),
+                "查询 {q:?} 应命中 {expected}，不被语法劫持: {:?}",
+                hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            );
+        }
+
+        // HEAD^2 必须同时要求 "head" 与 "2"，绝不能被 BoostQuery 吃掉 "^2" 误命中只有 HEAD^1 的 decoy_head.md
+        let head2_hits = searcher.search("HEAD^2", 10)?;
+        assert_eq!(head2_hits.len(), 1);
+        assert!(head2_hits[0].path.ends_with("NOTES.md"));
+
+        // 孤立星号分隔线 `* * *` 不得变成 AllQuery 全表扫描，必须安全返回 0 命中
+        assert!(searcher.search("* * *", 10)?.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn red_srch_04_heteronym_budget_and_short_ascii_non_last_word_anti_false_positive() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-srch04-").tempdir()?;
+
+        write_minimal_office_zip(
+            &root.path().join("长途调度银行对账单.xlsx"),
+            "xl/sharedStrings.xml",
+            "<sst><si><t>银企直连对账明细</t></si></sst>",
+        )?;
+        write_minimal_office_zip(
+            &root.path().join("年度重大会计行业报告.docx"),
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:t>宏观数据综述</w:t></w:p></w:body></w:document>",
+        )?;
+        write_minimal_office_zip(
+            &root.path().join("2026公司报销规范.docx"),
+            "word/document.xml",
+            "<w:document><w:body><w:p><w:t>员工差旅费用报销规定</w:t></w:p></w:body></w:document>",
+        )?;
+        std::fs::write(
+            root.path().join("检索架构设计.md"),
+            "倒排索引与分词存储架构说明",
+        )?;
+        std::fs::write(
+            root.path().join("go_服务开发规范.md"),
+            "服务分层与错误处理规范",
+        )?;
+        std::fs::write(root.path().join("js_前端架构.md"), "组件状态管理架构")?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 1) 前序多音字不挤占后段多音字路径预算
+        for (q, expected) in [
+            ("yinhang", "长途调度银行对账单.xlsx"),
+            ("yhdzd", "长途调度银行对账单.xlsx"),
+            ("hangye", "年度重大会计行业报告.docx"),
+            ("hybg", "年度重大会计行业报告.docx"),
+        ] {
+            let hits = searcher.search(q, 10)?;
+            assert_eq!(hits.len(), 1, "查询 {q:?} 应唯一命中 {expected}");
+            assert!(hits[0].path.ends_with(expected));
+        }
+
+        // 2) 非末词 1~2 字母英文词（如 "go 规范"、"js 架构"）不得假阳性召回 "公[gong]" 或 "检索[js]"
+        let go_spec = searcher.search("go 规范", 10)?;
+        assert_eq!(go_spec.len(), 1, "go 规范不应误召回 2026公司报销规范.docx");
+        assert!(go_spec[0].path.ends_with("go_服务开发规范.md"));
+
+        let js_arch = searcher.search("js 架构", 10)?;
+        assert_eq!(js_arch.len(), 1, "js 架构不应误召回 检索架构设计.md");
+        assert!(js_arch[0].path.ends_with("js_前端架构.md"));
+
+        // 3) 单词输入 "go"、完整全拼 "gong" / "gong 规范"、首字母缩写 "gs" 照常命中
+        assert!(
+            searcher
+                .search("go", 10)?
+                .iter()
+                .any(|h| h.path.ends_with("go_服务开发规范.md"))
+        );
+        for valid_py in ["gong", "gong 规范", "gs"] {
+            let hits = searcher.search(valid_py, 10)?;
+            assert!(
+                hits.iter()
+                    .any(|h| h.path.ends_with("2026公司报销规范.docx")),
+                "合法拼音查询 {valid_py:?} 仍应命中 2026公司报销规范.docx"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn red_srch_06_anchors_ipynb_single_page_pdf_colon_symbols_cooccurrence_and_pdf_tail_ff()
+    -> Result<()> {
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 30_000_000)?;
+
+        // (a) .ipynb：拼接 cells[].source 不应报告虚假 JSON 行号
+        let nb_body = "# Cell 1\n\nimport torch\nx = notebook_target_anchor()\n";
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\exp.ipynb",
+            fields.name => "exp.ipynb",
+            fields.ext => "ipynb",
+            fields.content => nb_body,
+            fields.mtime => 1i64,
+            fields.size => 64u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\exp.ipynb",
+            fields.name_chars => "exp.ipynb",
+            fields.content_chars => nb_body,
+            fields.name_prefixes => "exp ipynb",
+            fields.content_prefixes => nb_body,
+        ))?;
+
+        // (b) 单页 PDF（不含 \x0C）：仍必须返回 first_page = Some(1) 与 window.page = Some(1)
+        let single_pdf = "Single page executive summary with single_pdf_beacon.";
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\one_page.pdf",
+            fields.name => "one_page.pdf",
+            fields.ext => "pdf",
+            fields.content => single_pdf,
+            fields.mtime => 1i64,
+            fields.size => 64u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\one_page.pdf",
+            fields.name_chars => "one_page.pdf",
+            fields.content_chars => single_pdf,
+            fields.name_prefixes => "one page pdf",
+            fields.content_prefixes => single_pdf,
+        ))?;
+
+        // (c) 含 `:` 代码符号 / Rust `::` / IPv6 + (e) 词首边界防 s«cat»ter 误高亮
+        let rust_code = concat!(
+            "// line 1: scatter helper note\n",
+            "// line 2: redis billing:ledger and ipv6 2605:52c0:2:872::1\n",
+            "pub fn cat() {\n",
+            "    let _ = Searcher::open(Path::new(\".\"));\n",
+            "}\n",
+        );
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\src\cat.rs",
+            fields.name => "cat.rs",
+            fields.ext => "rs",
+            fields.content => rust_code,
+            fields.mtime => 1i64,
+            fields.size => rust_code.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\src\cat.rs",
+            fields.name_chars => "cat.rs",
+            fields.content_chars => rust_code,
+            fields.name_prefixes => "cat rs",
+            fields.content_prefixes => rust_code,
+        ))?;
+
+        // (d) >128 KB 长源码多词 AND 防首词高频劫持：前 140 KB 布满 50 个 `fn filler_xx()`，
+        // 真实共现 `pub fn preview_windows()` 在第 260 行（>140 KB）
+        let mut big_rs_lines = Vec::with_capacity(265);
+        for ln in 1..260 {
+            if ln % 5 == 0 {
+                big_rs_lines.push(format!(
+                    "fn filler_routine_{ln:03}() {{ let pad = \"{}\"; }}",
+                    "x".repeat(620)
+                ));
+            } else {
+                big_rs_lines.push(format!("// line {ln:03}: {}", "p".repeat(620)));
+            }
+        }
+        assert_eq!(big_rs_lines.len(), 259);
+        big_rs_lines.push(
+            "pub fn preview_windows(&self, max_windows: usize) { /* cooccurrence target */ }"
+                .to_string(),
+        ); // line 260
+        let big_rs = big_rs_lines.join("\n");
+        assert!(big_rs.len() > SNIPPET_SCAN_MAX_BYTES + 16 * 1024);
+
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\src\big_engine.rs",
+            fields.name => "big_engine.rs",
+            fields.ext => "rs",
+            fields.content => big_rs.as_str(),
+            fields.mtime => 1i64,
+            fields.size => big_rs.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\src\big_engine.rs",
+            fields.name_chars => "big_engine.rs",
+            fields.content_chars => big_rs.as_str(),
+            fields.name_prefixes => "big engine rs",
+            fields.content_prefixes => big_rs.as_str(),
+        ))?;
+
+        // (e) 多页 PDF 最后一个命中位于第 2 页、第 3 页无命中但紧邻：窗口必须在第 2 页末尾 \x0C 截断
+        let three_page_pdf = concat!(
+            "Page1 intro text.\x0C",
+            "Page2 hit tail_pdf_keyword right before break.\x0C",
+            "Page3 trailing appendix MUST_NOT_BLEED_INTO_PAGE2_WINDOW."
+        );
+        writer.add_document(doc!(
+            fields.path => r"D:\repo\three_page.pdf",
+            fields.name => "three_page.pdf",
+            fields.ext => "pdf",
+            fields.content => three_page_pdf,
+            fields.mtime => 1i64,
+            fields.size => three_page_pdf.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\repo\three_page.pdf",
+            fields.name_chars => "three_page.pdf",
+            fields.content_chars => three_page_pdf,
+            fields.name_prefixes => "three page pdf",
+            fields.content_prefixes => three_page_pdf,
+        ))?;
+        writer.commit()?;
+
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
+        };
+
+        // (a) .ipynb 不报虚假行号或页码
+        let nb_hits = searcher.search("notebook_target_anchor", 5)?;
+        assert_eq!(nb_hits.len(), 1);
+        assert_eq!(nb_hits[0].first_line, None);
+        assert_eq!(nb_hits[0].first_page, None);
+        let nb_prev = searcher
+            .preview_windows(r"D:\repo\exp.ipynb", "notebook_target_anchor", 4)?
+            .unwrap();
+        assert_eq!(nb_prev.windows[0].line, None);
+        assert_eq!(nb_prev.windows[0].page, None);
+
+        // (b) 单页 PDF 返回 first_page = Some(1)
+        let pdf1_hits = searcher.search("single_pdf_beacon", 5)?;
+        assert_eq!(pdf1_hits.len(), 1);
+        assert_eq!(pdf1_hits[0].first_line, None);
+        assert_eq!(pdf1_hits[0].first_page, Some(1));
+        let pdf1_prev = searcher
+            .preview_windows(r"D:\repo\one_page.pdf", "single_pdf_beacon", 4)?
+            .unwrap();
+        assert_eq!(pdf1_prev.windows[0].page, Some(1));
+
+        // (c) 含 `:` 代码符号保留精准 first_line 与高亮
+        for (q, expected_line) in [
+            ("Searcher::open", 4usize),
+            ("billing:ledger", 2usize),
+            ("2605:52c0:2:872", 2usize),
+        ] {
+            let hits = searcher.search(q, 5)?;
+            assert_eq!(hits.len(), 1, "query={q}");
+            assert_eq!(hits[0].first_line, Some(expected_line), "query={q}");
+            assert!(!hits[0].highlighted.is_empty(), "query={q} 摘要应有高亮");
+            let pw = searcher
+                .preview_windows(r"D:\repo\src\cat.rs", q, 4)?
+                .unwrap();
+            assert!(
+                pw.match_count >= 2,
+                "query={q} preview_windows 应保留匹配项"
+            );
+            assert_eq!(pw.windows[0].line, Some(expected_line));
+        }
+
+        // (e) `literal_prefix_ranges` 词首边界 + 多词同时高亮（"fn cat" 不误高亮 "scatter"）
+        assert_eq!(
+            literal_prefix_ranges("// scatter\npub fn cat()", "cat")
+                .into_iter()
+                .map(|r| &"// scatter\npub fn cat()"[r])
+                .collect::<Vec<_>>(),
+            vec!["cat"]
+        );
+        let cat_hits = searcher.search("fn cat", 5)?;
+        assert_eq!(cat_hits.len(), 1);
+        assert_eq!(cat_hits[0].first_line, Some(3));
+        let hl_tokens: Vec<&str> = cat_hits[0]
+            .highlighted
+            .iter()
+            .map(|r| &cat_hits[0].snippet[r.clone()])
+            .collect();
+        assert!(
+            hl_tokens.contains(&"fn") && hl_tokens.contains(&"cat"),
+            "多词查询摘要应同时高亮 fn 与 cat，且不误伤 scatter，实际: {hl_tokens:?}"
+        );
+        assert_eq!(
+            hl_tokens.iter().filter(|&&s| s == "cat").count(),
+            1,
+            "scatter 中的 cat 子串不得被高亮: {hl_tokens:?}"
+        );
+
+        // (d) >128 KB 多词共现锚定第 260 行，不被前 50 个高频 `fn` 劫持
+        let co_hits = searcher.search("fn preview_windows", 5)?;
+        assert_eq!(co_hits.len(), 1);
+        assert_eq!(co_hits[0].first_line, Some(260));
+        assert!(
+            co_hits[0].snippet.contains("preview_windows") && !co_hits[0].highlighted.is_empty(),
+            ">128 KB 共现命中摘要必须对齐到第 260 行并高亮: {:?}",
+            co_hits[0].snippet
+        );
+        let co_prev = searcher
+            .preview_windows(r"D:\repo\src\big_engine.rs", "fn preview_windows", 8)?
+            .unwrap();
+        assert_eq!(
+            co_prev.windows[0].line,
+            Some(260),
+            "主预览窗应优先展示多词共现的第 260 行，而非第 1 个高频 fn"
+        );
+
+        // (e) 多页 PDF 最后一个命中窗口也在当前页末尾 \x0C 截断，零跨页泄漏与 char_offset 漂移
+        let p3_prev = searcher
+            .preview_windows(r"D:\repo\three_page.pdf", "tail_pdf_keyword", 4)?
+            .unwrap();
+        assert_eq!(p3_prev.windows.len(), 1);
+        assert_eq!(p3_prev.windows[0].page, Some(2));
+        assert!(
+            !p3_prev.windows[0]
+                .snippet
+                .contains("MUST_NOT_BLEED_INTO_PAGE2_WINDOW"),
+            "PDF 末尾命中窗口必须在当页 \\x0C 截断，不得跨入第 3 页: {:?}",
+            p3_prev.windows[0].snippet
+        );
+        let chunk = searcher
+            .read_indexed_content_chunk(
+                r"D:\repo\three_page.pdf",
+                p3_prev.windows[0].char_offset,
+                p3_prev.windows[0].snippet.chars().count(),
+            )?
+            .unwrap();
+        assert_eq!(chunk.content, p3_prev.windows[0].snippet);
+
+        Ok(())
+    }
+
+    #[test]
+    fn p1_hardening_unc_guard_sensitive_filter_window_query_caps_zero_limit_and_relative_paths()
+    -> Result<()> {
+        let (schema, fields) = build_schema();
+        let index = Index::create_in_ram(schema);
+        register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 30_000_000)?;
+
+        // 1) 超长无换行单行连续命中文本（10_000 词连续相邻，归一化合并为单条 ~60 KB 命中区间）
+        let minified = "tok ".repeat(12_000);
+        writer.add_document(doc!(
+            fields.path => r"D:\workspace\app\src\bundle.js",
+            fields.name => "bundle.js",
+            fields.ext => "js",
+            fields.content => minified.as_str(),
+            fields.mtime => 1i64,
+            fields.size => minified.len() as u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\workspace\app\src\bundle.js",
+            fields.name_chars => "",
+            fields.content_chars => "",
+            fields.name_prefixes => "bundle js",
+            fields.content_prefixes => minified.as_str(),
+        ))?;
+        writer.add_document(doc!(
+            fields.path => r"D:\workspace\app\tests\integration.rs",
+            fields.name => "integration.rs",
+            fields.ext => "rs",
+            fields.content => "shared_rel_filter_probe",
+            fields.mtime => 1i64,
+            fields.size => 32u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\workspace\app\tests\integration.rs",
+            fields.name_chars => "",
+            fields.content_chars => "",
+            fields.name_prefixes => "integration rs",
+            fields.content_prefixes => "shared_rel_filter_probe",
+        ))?;
+        writer.add_document(doc!(
+            fields.path => r"D:\workspace\app\my_tests\keep_me.rs",
+            fields.name => "keep_me.rs",
+            fields.ext => "rs",
+            fields.content => "shared_rel_filter_probe",
+            fields.mtime => 1i64,
+            fields.size => 32u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\workspace\app\my_tests\keep_me.rs",
+            fields.name_chars => "",
+            fields.content_chars => "",
+            fields.name_prefixes => "keep me rs",
+            fields.content_prefixes => "shared_rel_filter_probe",
+        ))?;
+        // 模拟遗留敏感文档
+        writer.add_document(doc!(
+            fields.path => r"D:\workspace\app\.env.production",
+            fields.name => ".env.production",
+            fields.ext => "production",
+            fields.content => "shared_rel_filter_probe secret_val",
+            fields.mtime => 1i64,
+            fields.size => 32u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\workspace\app\.env.production",
+            fields.name_chars => "",
+            fields.content_chars => "",
+            fields.name_prefixes => "env production",
+            fields.content_prefixes => "shared_rel_filter_probe secret_val",
+        ))?;
+        writer.commit()?;
+
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(vec![PathBuf::from(r"D:\workspace\app")]),
+        };
+
+        // P1-13: 未注册远程 UNC 禁止触发磁盘 canonicalize（即使传入不可达 TEST-NET IP 也瞬间纯内存返回）
+        assert!(!searcher.can_touch_filesystem_for_path(r"\\192.0.2.1\share\secret.txt"));
+        assert!(!searcher.can_touch_filesystem_for_path("//192.0.2.1/share/secret.txt"));
+        assert!(!searcher.can_touch_filesystem_for_path(r"\\?\UNC\192.0.2.1\share\secret.txt"));
+        assert!(searcher.can_touch_filesystem_for_path(r"\\?\D:\workspace\app\src\bundle.js"));
+
+        // P1-13: Searcher 读取侧二次敏感路径拦截覆盖 search / preview / preview_windows / read_indexed_content_chunk
+        let all_probe = searcher.search("shared_rel_filter_probe", 10)?;
+        assert!(
+            all_probe
+                .iter()
+                .all(|h| !h.path.contains(".env.production")),
+            "Searcher 输出层必须二次拦截敏感路径"
+        );
+        assert!(
+            searcher
+                .preview(r"D:\workspace\app\.env.production", "secret_val")?
+                .is_none()
+        );
+        assert!(
+            searcher
+                .preview_windows(r"D:\workspace\app\.env.production", "secret_val", 4)?
+                .is_none()
+        );
+        assert!(
+            searcher
+                .read_indexed_content_chunk(r"D:\workspace\app\.env.production", 0, 100)?
+                .is_none()
+        );
+
+        // P1-14: 超长单行连续命中单窗硬上限（<= 2400 chars）与搜索摘要硬上限（<= 600 chars）
+        let tok_hits = searcher.search("tok", 5)?;
+        assert_eq!(tok_hits.len(), 1);
+        assert!(tok_hits[0].snippet.chars().count() <= MAX_SNIPPET_HARD_CHARS);
+        for r in &tok_hits[0].highlighted {
+            assert!(r.start < r.end && r.end <= tok_hits[0].snippet.len());
+        }
+        let min_prev = searcher
+            .preview_windows(r"D:\workspace\app\src\bundle.js", "tok", 3)?
+            .unwrap();
+        assert!(!min_prev.windows.is_empty());
+        for win in &min_prev.windows {
+            assert!(
+                win.snippet.chars().count() <= MAX_SINGLE_PREVIEW_WINDOW_CHARS,
+                "单个预览窗不得被连续命中无界撑大，实际字符数: {}",
+                win.snippet.chars().count()
+            );
+            for r in &win.highlighted {
+                assert!(r.start < r.end && r.end <= win.snippet.len());
+            }
+        }
+
+        // P1-14: 超长 query（> 4096 bytes）立即报错拦截
+        let huge_q = "a ".repeat(2500);
+        assert!(huge_q.len() > MAX_QUERY_BYTES);
+        assert!(searcher.search(&huge_q, 5).is_err());
+        assert!(
+            searcher
+                .preview(r"D:\workspace\app\src\bundle.js", &huge_q)
+                .is_err()
+        );
+        assert!(
+            searcher
+                .preview_windows(r"D:\workspace\app\src\bundle.js", &huge_q, 3)
+                .is_err()
+        );
+
+        // P1-16: limit == 0 安全返回 Err，绝不触发 Tantivy TopDocs assert_ne!(limit, 0) panic
+        assert!(searcher.search("tok", 0).is_err());
+
+        // P1-17: ext_group 支持前导 `.` 与空白/大写清洗；相对 exclude_paths/path_prefix 精准目录边界匹配且不误伤 my_tests
+        let dot_ext_page = searcher.search_paged_with_filters(
+            "shared_rel_filter_probe",
+            10,
+            0,
+            SortMode::Relevance,
+            SearchFilters {
+                ext_group: Some(&[" .RS "]),
+                exclude_paths: Some(&["tests"]),
+                ..SearchFilters::default()
+            },
+        )?;
+        assert_eq!(dot_ext_page.total, 1);
+        assert_eq!(dot_ext_page.hits.len(), 1);
+        assert_eq!(
+            dot_ext_page.hits[0].path,
+            r"D:\workspace\app\my_tests\keep_me.rs"
+        );
+
+        let rel_inc_page = searcher.search_paged_with_filters(
+            "shared_rel_filter_probe",
+            10,
+            0,
+            SortMode::Relevance,
+            SearchFilters {
+                path_prefix: Some("app/tests"),
+                ..SearchFilters::default()
+            },
+        )?;
+        assert_eq!(rel_inc_page.total, 1);
+        assert_eq!(
+            rel_inc_page.hits[0].path,
+            r"D:\workspace\app\tests\integration.rs"
+        );
+
+        // P1-13 深度防御：即便调用方通过已注册根内的软链/目录联接经 canonicalize() 解析到了已注销孤儿根的文档，
+        // resolve_indexed_path 也必须在命中后再次核验 stored_path 归属当前 registered_roots，且 reload() 同步刷新根表。
+        let storage = tempfile::tempdir()?;
+        let disk_idx = storage.path().join("index");
+        let root_keep = tempfile::Builder::new()
+            .prefix("dowse-sr-keep-")
+            .tempdir()?;
+        let root_orphan = tempfile::Builder::new()
+            .prefix("dowse-sr-orph-")
+            .tempdir()?;
+        let keep_file = root_keep.path().join("keep.md");
+        let orphan_file = root_orphan.path().join("orphan.md");
+        std::fs::write(&keep_file, "post_lookup_root_guard_token alpha")?;
+        std::fs::write(&orphan_file, "post_lookup_root_guard_token secret_orphan")?;
+
+        crate::rebuild_index(&disk_idx, root_keep.path())?;
+        {
+            let mut updater = crate::IndexUpdater::open(&disk_idx)?;
+            crate::index_root_incremental(&disk_idx, root_orphan.path(), &mut updater)?;
+        }
+        let disk_searcher = Searcher::open_manual_reload(&disk_idx)?;
+        let orphan_canon_str = orphan_file.canonicalize()?.to_string_lossy().into_owned();
+        assert!(
+            disk_searcher
+                .preview_windows(&orphan_canon_str, "secret_orphan", 2)?
+                .is_some()
+        );
+
+        // 模拟 meta.json 已移除 root_orphan，但 Tantivy 段内尚未清掉孤儿文档，且 disk_searcher 是旧缓存实例
+        let meta_file = storage.path().join("index-meta.json");
+        let mut meta_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_file)?)?;
+        meta_json["roots"] = serde_json::json!([root_keep.path().canonicalize()?]);
+        std::fs::write(&meta_file, serde_json::to_vec(&meta_json)?)?;
+
+        disk_searcher.reload()?;
+        assert!(
+            disk_searcher
+                .preview(&orphan_canon_str, "secret_orphan")?
+                .is_none(),
+            "reload 刷新 registered_roots 后，孤儿根文档在 preview 中必须被后置校验拦截"
+        );
+        assert!(
+            disk_searcher
+                .preview_windows(&orphan_canon_str, "secret_orphan", 2)?
+                .is_none()
+        );
+        assert!(
+            disk_searcher
+                .read_indexed_content_chunk(&orphan_canon_str, 0, 100)?
+                .is_none()
+        );
+
+        #[cfg(windows)]
+        {
+            // 在已注册 root_keep 内创建指向已注销 root_orphan 的目录联接（Junction）：
+            // 输入路径字面上位于 root_keep 内，但 canonicalize() 会落到孤儿根文档，必须同样返回 None！
+            let junction_dir = root_keep.path().join("linked_orphan_dir");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction_dir)
+                .arg(root_orphan.path())
+                .output();
+            if let Ok(out) = status
+                && out.status.success()
+            {
+                let via_junction = junction_dir
+                    .join("orphan.md")
+                    .to_string_lossy()
+                    .into_owned();
+                assert!(
+                    disk_searcher
+                        .preview_windows(&via_junction, "secret_orphan", 2)?
+                        .is_none(),
+                    "通过已注册根内目录联接绕过前置校验的孤儿文档，必须被 resolve_indexed_path 后置根校验拦截"
+                );
+                assert!(
+                    disk_searcher
+                        .read_indexed_content_chunk(&via_junction, 0, 100)?
+                        .is_none()
+                );
+                let _ = std::fs::remove_dir(&junction_dir);
+            }
+        }
+
         Ok(())
     }
 }

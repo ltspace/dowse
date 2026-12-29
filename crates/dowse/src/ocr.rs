@@ -4,6 +4,7 @@
 //! 返回"不可用"的桩实现，让 dowse 在其他平台上也能正常编译）。
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// 支持 OCR 的图片扩展名（不含点，小写）。见设计文档第三节"索引侧变化"。
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
@@ -13,9 +14,66 @@ const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 /// 硬把 extract.rs 的私有常量拉成 pub(crate)）。
 pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
+/// WinRT 解码图片像素前的单边最大像素硬上限（65,535 px）。
+pub(crate) const MAX_OCR_IMAGE_DIMENSION: u32 = 65_535;
+/// WinRT 解码图片像素前的总像素硬上限（1 亿像素 ≈ 400 MB RGBA）：
+/// 既完整覆盖 `2160 × 40000` 超长网页/手机长截图，又在全帧解码前拦截 `65535 × 65535` 图像炸弹。
+pub(crate) const MAX_OCR_IMAGE_PIXELS: u64 = 100_000_000;
+
 /// 扫描件 PDF 自动离线 OCR 的最大渲染页数上限：兼顾多页合同/票据的全文召回与后台 CPU 预算。
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const MAX_SCANNED_PDF_PAGES: u32 = 25;
+
+#[cfg_attr(not(test), allow(dead_code))]
+static NEVER_STOP: AtomicBool = AtomicBool::new(false);
+
+/// OCR 任务因收到外部停止信号（`OcrPipeline::stop` / `drain_ocr_queue` 超时）而被中途主动取消。
+/// `worker_loop` 据此区分"优雅中断退回 `pending`"与"文件损坏标记 `Failed`"。
+#[derive(Debug)]
+pub(crate) struct OcrCancelledError;
+
+impl std::fmt::Display for OcrCancelledError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OCR 任务已响应停止信号取消")
+    }
+}
+
+impl std::error::Error for OcrCancelledError {}
+
+pub(crate) fn is_ocr_cancelled(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<OcrCancelledError>().is_some()
+}
+
+/// 在调用 `GetSoftwareBitmap*` 触发底层 WIC 全帧像素分配之前校验图片尺寸头部。
+pub(crate) fn validate_ocr_image_dimensions(
+    raw_w: u32,
+    raw_h: u32,
+    oriented_w: u32,
+    oriented_h: u32,
+) -> anyhow::Result<()> {
+    if raw_w == 0 || raw_h == 0 || oriented_w == 0 || oriented_h == 0 {
+        anyhow::bail!(
+            "图片像素尺寸非法（存在 0 边长: raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h}）"
+        );
+    }
+    if raw_w > MAX_OCR_IMAGE_DIMENSION
+        || raw_h > MAX_OCR_IMAGE_DIMENSION
+        || oriented_w > MAX_OCR_IMAGE_DIMENSION
+        || oriented_h > MAX_OCR_IMAGE_DIMENSION
+    {
+        anyhow::bail!(
+            "图片单边像素超过安全上限 {MAX_OCR_IMAGE_DIMENSION} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+        );
+    }
+    let raw_pixels = (raw_w as u64) * (raw_h as u64);
+    let oriented_pixels = (oriented_w as u64) * (oriented_h as u64);
+    if raw_pixels > MAX_OCR_IMAGE_PIXELS || oriented_pixels > MAX_OCR_IMAGE_PIXELS {
+        anyhow::bail!(
+            "图片总像素超过安全上限 {MAX_OCR_IMAGE_PIXELS} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+        );
+    }
+    Ok(())
+}
 
 /// 超大图/长截图切片 OCR 的最大切片数上限，防止极端尺寸图片耗尽 CPU/内存。
 const MAX_OCR_TILES: usize = 24;
@@ -63,13 +121,18 @@ fn axis_tile_spans(len: u32, tile_size: u32, step: u32) -> Vec<(u32, u32)> {
 }
 
 fn ceil_tile_count(len: u32, tile_size: u32, step: u32) -> usize {
-    axis_tile_spans(len, tile_size, step).len()
+    if len <= tile_size {
+        1
+    } else {
+        ((len - tile_size - 1) / step.max(1)) as usize + 2
+    }
 }
 
 /// 根据图片尺寸和 `OcrEngine::MaxImageDimension` 生成切片规划：
 /// - 若宽高均不超过 `max_dim`，走单图快速路径（`needs_scale = false`，1 个切片）；
 /// - 否则优先保持 1:1 分辨率按重叠条带/网格切片（如 `2160 × 20630` 长截图）；
-/// - 仅当 1:1 网格切片数超过 `MAX_OCR_TILES` 时才等比缩小到刚好不超过 `MAX_OCR_TILES`。
+/// - 仅当 1:1 网格切片数超过 `MAX_OCR_TILES` 时才按单轴闭式上界二分缩小到不超过 `MAX_OCR_TILES`，
+///   并在生成切片前施加最终硬夹紧兜底，保证对 `0..=u32::MAX` 的任意输入恒满足 `tiles.len() <= MAX_OCR_TILES`。
 pub(crate) fn plan_ocr_tiles(width: u32, height: u32, max_dim: u32) -> OcrTilePlan {
     let w = width.max(1);
     let h = height.max(1);
@@ -87,26 +150,52 @@ pub(crate) fn plan_ocr_tiles(width: u32, height: u32, max_dim: u32) -> OcrTilePl
     let overlap = (tile_max / 12).clamp(96, 192);
     let step = tile_max.saturating_sub(overlap).max(1);
 
-    let mut scale = 1.0f64;
     let mut scaled_w = w;
     let mut scaled_h = h;
-    for _ in 0..96 {
-        let nx = ceil_tile_count(scaled_w, tile_max, step);
-        let ny = ceil_tile_count(scaled_h, tile_max, step);
-        if nx.saturating_mul(ny) <= MAX_OCR_TILES {
-            break;
+    let unscaled_tiles =
+        ceil_tile_count(w, tile_max, step).saturating_mul(ceil_tile_count(h, tile_max, step));
+    if unscaled_tiles > MAX_OCR_TILES {
+        let max_axis_len = tile_max.saturating_add((MAX_OCR_TILES as u32 - 1).saturating_mul(step));
+        let mut lo = 0.0f64;
+        let mut hi = ((max_axis_len as f64) / (w.max(h) as f64)).min(1.0);
+        let mut best_w = 1u32;
+        let mut best_h = 1u32;
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            let sw = ((w as f64) * mid).round().clamp(1.0, max_axis_len as f64) as u32;
+            let sh = ((h as f64) * mid).round().clamp(1.0, max_axis_len as f64) as u32;
+            let nx = ceil_tile_count(sw, tile_max, step);
+            let ny = ceil_tile_count(sh, tile_max, step);
+            if nx.saturating_mul(ny) <= MAX_OCR_TILES {
+                best_w = sw;
+                best_h = sh;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        scale *= 0.94;
-        scaled_w = ((w as f64) * scale).round().max(1.0) as u32;
-        scaled_h = ((h as f64) * scale).round().max(1.0) as u32;
+        scaled_w = best_w;
+        scaled_h = best_h;
     }
-    let needs_scale = scaled_w != w || scaled_h != h;
 
+    // 最终硬兜底：无论浮点舍入如何，绝不允许展开超出 MAX_OCR_TILES。
+    if ceil_tile_count(scaled_w, tile_max, step)
+        .saturating_mul(ceil_tile_count(scaled_h, tile_max, step))
+        > MAX_OCR_TILES
+    {
+        scaled_w = scaled_w.min(tile_max);
+        scaled_h = scaled_h.min(tile_max);
+    }
+
+    let needs_scale = scaled_w != w || scaled_h != h;
     let x_spans = axis_tile_spans(scaled_w, tile_max, step);
     let y_spans = axis_tile_spans(scaled_h, tile_max, step);
-    let mut tiles = Vec::with_capacity(x_spans.len() * y_spans.len());
-    for &(y, th) in &y_spans {
+    let mut tiles = Vec::with_capacity((x_spans.len() * y_spans.len()).min(MAX_OCR_TILES));
+    'tile_build: for &(y, th) in &y_spans {
         for &(x, tw) in &x_spans {
+            if tiles.len() >= MAX_OCR_TILES {
+                break 'tile_build;
+            }
             tiles.push(OcrTileRect { x, y, w: tw, h: th });
         }
     }
@@ -237,23 +326,169 @@ pub(crate) fn dual_form_content(raw: &str) -> String {
 mod engine_impl {
     use std::io::Read;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     use anyhow::Context;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+    use windows::Foundation::{
+        AsyncActionCompletedHandler, AsyncOperationCompletedHandler, AsyncStatus, IAsyncAction,
+        IAsyncInfo, IAsyncOperation,
+    };
     use windows::Graphics::Imaging::{
         BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat,
         BitmapTransform, ColorManagementMode, ExifOrientationMode,
     };
     use windows::Media::Ocr::{OcrEngine, OcrResult};
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    use windows::core::{Interface, RuntimeType};
 
-    /// 用 pollster 驱动 WinRT 异步操作（`IAsyncOperation<T>`、`DataWriterStoreOperation` 等）。
-    /// `windows` 0.101 (via `windows-future`) 为这些异步句柄实现了 `IntoFuture`，可以直接喂给 `pollster::block_on`。
-    fn block_on<Op, T>(op: windows::core::Result<Op>) -> windows::core::Result<T>
-    where
-        Op: std::future::IntoFuture<Output = windows::core::Result<T>>,
-    {
-        pollster::block_on(op?.into_future())
+    /// 等待 WinRT 异步句柄时的取消信号轮询步长（正常完成走 Condvar 即刻唤醒，零轮询延迟）。
+    const WINRT_CANCEL_POLL: Duration = Duration::from_millis(50);
+    /// 单个 WinRT 异步步骤（解码/单页渲染/单切片识别）的最大超时上限，防止损坏流在 WIC/PDF 层永久挂死。
+    const WINRT_STEP_TIMEOUT: Duration = Duration::from_secs(30);
+
+    enum WinRtWaitError {
+        Win(windows::core::Error),
+        Cancelled,
+        TimedOut,
+    }
+
+    impl WinRtWaitError {
+        fn into_anyhow(self, ctx: impl FnOnce() -> String) -> anyhow::Error {
+            match self {
+                Self::Cancelled => anyhow::Error::new(super::OcrCancelledError),
+                Self::TimedOut => anyhow::anyhow!("{}（等待 WinRT 异步操作超过 30s 超时）", ctx()),
+                Self::Win(e) => anyhow::anyhow!("{}: {e}", ctx()),
+            }
+        }
+    }
+
+    trait WinRtCancelableOp: Interface {
+        type Output;
+        fn set_completed(
+            &self,
+            notify: impl Fn() + Send + Sync + 'static,
+        ) -> windows::core::Result<()>;
+        fn get_results(&self) -> windows::core::Result<Self::Output>;
+    }
+
+    impl WinRtCancelableOp for IAsyncAction {
+        type Output = ();
+
+        fn set_completed(
+            &self,
+            notify: impl Fn() + Send + Sync + 'static,
+        ) -> windows::core::Result<()> {
+            self.SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
+                notify();
+                Ok(())
+            }))
+        }
+
+        fn get_results(&self) -> windows::core::Result<Self::Output> {
+            self.GetResults()
+        }
+    }
+
+    impl<T: RuntimeType + 'static> WinRtCancelableOp for IAsyncOperation<T> {
+        type Output = T;
+
+        fn set_completed(
+            &self,
+            notify: impl Fn() + Send + Sync + 'static,
+        ) -> windows::core::Result<()> {
+            self.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
+                notify();
+                Ok(())
+            }))
+        }
+
+        fn get_results(&self) -> windows::core::Result<Self::Output> {
+            self.GetResults()
+        }
+    }
+
+    /// 驱动 WinRT 异步操作并同时支持 `stop` 信号即时 `IAsyncInfo::Cancel()` 与单步超时熔断。
+    fn wait_winrt_op<Op: WinRtCancelableOp>(
+        op: windows::core::Result<Op>,
+        stop: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<Op::Output, WinRtWaitError> {
+        if stop.load(Ordering::Relaxed) {
+            if let Ok(started_op) = op
+                && let Ok(info) = started_op.cast::<IAsyncInfo>()
+            {
+                let _ = info.Cancel();
+                let _ = info.Close();
+            }
+            return Err(WinRtWaitError::Cancelled);
+        }
+
+        let op = op.map_err(WinRtWaitError::Win)?;
+        let info: IAsyncInfo = op.cast().map_err(WinRtWaitError::Win)?;
+
+        if stop.load(Ordering::Relaxed) {
+            let _ = info.Cancel();
+            let _ = info.Close();
+            return Err(WinRtWaitError::Cancelled);
+        }
+
+        if info.Status().map_err(WinRtWaitError::Win)? != AsyncStatus::Started {
+            let res = op.get_results().map_err(WinRtWaitError::Win);
+            let _ = info.Close();
+            return res;
+        }
+
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let pair_cb = pair.clone();
+        op.set_completed(move || {
+            let (lock, cvar) = &*pair_cb;
+            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *done = true;
+            cvar.notify_all();
+        })
+        .map_err(WinRtWaitError::Win)?;
+
+        let started = Instant::now();
+        let (lock, cvar) = &*pair;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*done {
+            if stop.load(Ordering::Relaxed) {
+                // 先释放锁再调用 Cancel()，防止 WinRT 在同线程同步回调 Completed 造成重入死锁。
+                drop(done);
+                let _ = info.Cancel();
+                let _ = info.Close();
+                return Err(WinRtWaitError::Cancelled);
+            }
+            if info.Status().map_err(WinRtWaitError::Win)? != AsyncStatus::Started {
+                break;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= timeout {
+                drop(done);
+                let _ = info.Cancel();
+                let _ = info.Close();
+                return Err(WinRtWaitError::TimedOut);
+            }
+            let slice = (timeout - elapsed).min(WINRT_CANCEL_POLL);
+            let (next_guard, _) = cvar
+                .wait_timeout(done, slice)
+                .unwrap_or_else(|e| e.into_inner());
+            done = next_guard;
+        }
+        drop(done);
+
+        if stop.load(Ordering::Relaxed) {
+            let _ = info.Cancel();
+            let _ = info.Close();
+            return Err(WinRtWaitError::Cancelled);
+        }
+
+        let res = op.get_results().map_err(WinRtWaitError::Win);
+        let _ = info.Close();
+        res
     }
 
     /// 探测系统是否有任何可用的 OCR 语言包。管线启动前调一次；没有就整体停用，
@@ -307,15 +542,16 @@ mod engine_impl {
 
     fn bytes_to_random_access_stream(
         bytes: &[u8],
-    ) -> windows::core::Result<InMemoryRandomAccessStream> {
-        let stream = InMemoryRandomAccessStream::new()?;
-        let writer = DataWriter::CreateDataWriter(&stream)?;
-        writer.WriteBytes(bytes)?;
-        let _ = block_on(writer.StoreAsync())?;
-        let _ = block_on(writer.FlushAsync())?;
+        stop: &AtomicBool,
+    ) -> Result<InMemoryRandomAccessStream, WinRtWaitError> {
+        let stream = InMemoryRandomAccessStream::new().map_err(WinRtWaitError::Win)?;
+        let writer = DataWriter::CreateDataWriter(&stream).map_err(WinRtWaitError::Win)?;
+        writer.WriteBytes(bytes).map_err(WinRtWaitError::Win)?;
+        let _ = wait_winrt_op(writer.StoreAsync(), stop, WINRT_STEP_TIMEOUT)?;
+        let _ = wait_winrt_op(writer.FlushAsync(), stop, WINRT_STEP_TIMEOUT)?;
         // DetachStream 防止 DataWriter drop 时把底层 InMemoryRandomAccessStream 一并关掉。
-        let _ = writer.DetachStream()?;
-        stream.Seek(0)?;
+        let _ = writer.DetachStream().map_err(WinRtWaitError::Win)?;
+        stream.Seek(0).map_err(WinRtWaitError::Win)?;
         Ok(stream)
     }
 
@@ -346,16 +582,33 @@ mod engine_impl {
             .collect())
     }
 
-    /// 对一张图片跑 OCR，返回原始识别文本（未清洗，调用方自己过 dual_form_content）。
-    /// 超出 WinRT `MaxImageDimension` 的长截图或超大图自动按重叠切片逐块识别并合并，
-    /// 每块识别完立刻关闭 `SoftwareBitmap` 控制内存峰值。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn recognize(engine: &Engine, path: &Path) -> anyhow::Result<String> {
+        recognize_cancelable(engine, path, &super::NEVER_STOP)
+    }
+
+    /// 对一张图片跑支持即时取消的 OCR，返回原始识别文本（未清洗，调用方自己过 dual_form_content）。
+    /// 解码全帧像素前先硬性校验单边与总像素预算，并立即释放 `Vec<u8>` 消除双份原始字节驻留。
+    pub fn recognize_cancelable(
+        engine: &Engine,
+        path: &Path,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(anyhow::Error::new(super::OcrCancelledError));
+        }
         let bytes = read_image_bytes(path)?;
-        let stream = bytes_to_random_access_stream(&bytes)
-            .map_err(|e| anyhow::anyhow!("创建图片内存流失败 {}: {e}", path.display()))?;
+        let stream = bytes_to_random_access_stream(&bytes, stop)
+            .map_err(|e| e.into_anyhow(|| format!("创建图片内存流失败 {}", path.display())))?;
+        drop(bytes);
+
         let res = (|| -> anyhow::Result<String> {
-            let decoder = block_on(BitmapDecoder::CreateAsync(&stream))
-                .map_err(|e| anyhow::anyhow!("解码图片失败 {}: {e}", path.display()))?;
+            let decoder = wait_winrt_op(
+                BitmapDecoder::CreateAsync(&stream),
+                stop,
+                WINRT_STEP_TIMEOUT,
+            )
+            .map_err(|e| e.into_anyhow(|| format!("解码图片失败 {}", path.display())))?;
             let orig_w = decoder
                 .OrientedPixelWidth()
                 .map_err(|e| anyhow::anyhow!("读取图片宽度失败 {}: {e}", path.display()))?;
@@ -364,6 +617,9 @@ mod engine_impl {
                 .map_err(|e| anyhow::anyhow!("读取图片高度失败 {}: {e}", path.display()))?;
             let raw_w = decoder.PixelWidth().unwrap_or(orig_w);
             let raw_h = decoder.PixelHeight().unwrap_or(orig_h);
+            super::validate_ocr_image_dimensions(raw_w, raw_h, orig_w, orig_h)
+                .with_context(|| format!("图片像素尺寸超出安全阈值 {}", path.display()))?;
+
             // WinRT `BitmapTransform` 先在原始像素方向上应用 ScaledWidth/ScaledHeight，
             // 再做 EXIF 旋转并应用 Bounds；90°/270° 旋转图需要互换缩放宽高。
             let exif_swapped = orig_w != raw_w && orig_h != raw_h;
@@ -371,12 +627,16 @@ mod engine_impl {
             let plan = super::plan_ocr_tiles(orig_w, orig_h, max_dim);
 
             if !plan.needs_scale && plan.tiles.len() == 1 {
-                let bitmap = block_on(decoder.GetSoftwareBitmapAsync())
-                    .map_err(|e| anyhow::anyhow!("加载图片位图失败 {}: {e}", path.display()))?;
-                let result = block_on(engine.0.RecognizeAsync(&bitmap));
-                let _ = bitmap.Close();
+                let bitmap =
+                    wait_winrt_op(decoder.GetSoftwareBitmapAsync(), stop, WINRT_STEP_TIMEOUT)
+                        .map_err(|e| {
+                            e.into_anyhow(|| format!("加载图片位图失败 {}", path.display()))
+                        })?;
                 let result =
-                    result.map_err(|e| anyhow::anyhow!("OCR 识别失败 {}: {e}", path.display()))?;
+                    wait_winrt_op(engine.0.RecognizeAsync(&bitmap), stop, WINRT_STEP_TIMEOUT);
+                let _ = bitmap.Close();
+                let result = result
+                    .map_err(|e| e.into_anyhow(|| format!("OCR 识别失败 {}", path.display())))?;
                 return Ok(result
                     .Text()
                     .map_err(|e| anyhow::anyhow!("读取 OCR 文本失败 {}: {e}", path.display()))?
@@ -385,6 +645,9 @@ mod engine_impl {
 
             let mut tile_groups: Vec<Vec<String>> = Vec::with_capacity(plan.tiles.len());
             for (idx, tile) in plan.tiles.iter().enumerate() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(anyhow::Error::new(super::OcrCancelledError));
+                }
                 let transform = BitmapTransform::new()
                     .map_err(|e| anyhow::anyhow!("创建图片裁剪变换失败 {}: {e}", path.display()))?;
                 if plan.needs_scale {
@@ -412,30 +675,39 @@ mod engine_impl {
                     })
                     .map_err(|e| anyhow::anyhow!("设置切片区域失败 {}: {e}", path.display()))?;
 
-                let bitmap = block_on(decoder.GetSoftwareBitmapTransformedAsync(
-                    BitmapPixelFormat::Bgra8,
-                    BitmapAlphaMode::Premultiplied,
-                    &transform,
-                    ExifOrientationMode::RespectExifOrientation,
-                    ColorManagementMode::DoNotColorManage,
-                ))
+                let bitmap = wait_winrt_op(
+                    decoder.GetSoftwareBitmapTransformedAsync(
+                        BitmapPixelFormat::Bgra8,
+                        BitmapAlphaMode::Premultiplied,
+                        &transform,
+                        ExifOrientationMode::RespectExifOrientation,
+                        ColorManagementMode::DoNotColorManage,
+                    ),
+                    stop,
+                    WINRT_STEP_TIMEOUT,
+                )
                 .map_err(|e| {
-                    anyhow::anyhow!(
-                        "裁剪图片切片 {}/{} 失败 {}: {e}",
-                        idx + 1,
-                        plan.tiles.len(),
-                        path.display()
-                    )
+                    e.into_anyhow(|| {
+                        format!(
+                            "裁剪图片切片 {}/{} 失败 {}",
+                            idx + 1,
+                            plan.tiles.len(),
+                            path.display()
+                        )
+                    })
                 })?;
-                let ocr_res = block_on(engine.0.RecognizeAsync(&bitmap));
+                let ocr_res =
+                    wait_winrt_op(engine.0.RecognizeAsync(&bitmap), stop, WINRT_STEP_TIMEOUT);
                 let _ = bitmap.Close();
                 let ocr_res = ocr_res.map_err(|e| {
-                    anyhow::anyhow!(
-                        "OCR 识别切片 {}/{} 失败 {}: {e}",
-                        idx + 1,
-                        plan.tiles.len(),
-                        path.display()
-                    )
+                    e.into_anyhow(|| {
+                        format!(
+                            "OCR 识别切片 {}/{} 失败 {}",
+                            idx + 1,
+                            plan.tiles.len(),
+                            path.display()
+                        )
+                    })
                 })?;
                 tile_groups.push(
                     extract_ocr_lines(&ocr_res).map_err(|e| {
@@ -453,11 +725,15 @@ mod engine_impl {
         engine: &Engine,
         pdf_doc: &PdfDocument,
         page_idx: u32,
-    ) -> windows::core::Result<String> {
-        let page = pdf_doc.GetPage(page_idx)?;
-        let page_stream = InMemoryRandomAccessStream::new()?;
-        let res = (|| -> windows::core::Result<String> {
-            let render_opts = PdfPageRenderOptions::new()?;
+        stop: &AtomicBool,
+    ) -> Result<String, WinRtWaitError> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(WinRtWaitError::Cancelled);
+        }
+        let page = pdf_doc.GetPage(page_idx).map_err(WinRtWaitError::Win)?;
+        let page_stream = InMemoryRandomAccessStream::new().map_err(WinRtWaitError::Win)?;
+        let res = (|| -> Result<String, WinRtWaitError> {
+            let render_opts = PdfPageRenderOptions::new().map_err(WinRtWaitError::Win)?;
             if let Ok(size) = page.Size()
                 && size.Width > 0.0
                 && size.Height > 0.0
@@ -474,17 +750,41 @@ mod engine_impl {
                 }
                 let dest_w = (size.Width * scale).round().max(1.0) as u32;
                 let dest_h = (size.Height * scale).round().max(1.0) as u32;
-                render_opts.SetDestinationWidth(dest_w)?;
-                render_opts.SetDestinationHeight(dest_h)?;
+                render_opts
+                    .SetDestinationWidth(dest_w)
+                    .map_err(WinRtWaitError::Win)?;
+                render_opts
+                    .SetDestinationHeight(dest_h)
+                    .map_err(WinRtWaitError::Win)?;
             }
 
-            block_on(page.RenderWithOptionsToStreamAsync(&page_stream, &render_opts))?;
-            page_stream.Seek(0)?;
-            let decoder = block_on(BitmapDecoder::CreateAsync(&page_stream))?;
-            let bitmap = block_on(decoder.GetSoftwareBitmapAsync())?;
-            let ocr_res = block_on(engine.0.RecognizeAsync(&bitmap));
+            wait_winrt_op(
+                page.RenderWithOptionsToStreamAsync(&page_stream, &render_opts),
+                stop,
+                WINRT_STEP_TIMEOUT,
+            )?;
+            page_stream.Seek(0).map_err(WinRtWaitError::Win)?;
+            let decoder = wait_winrt_op(
+                BitmapDecoder::CreateAsync(&page_stream),
+                stop,
+                WINRT_STEP_TIMEOUT,
+            )?;
+            let orig_w = decoder.OrientedPixelWidth().map_err(WinRtWaitError::Win)?;
+            let orig_h = decoder.OrientedPixelHeight().map_err(WinRtWaitError::Win)?;
+            let raw_w = decoder.PixelWidth().unwrap_or(orig_w);
+            let raw_h = decoder.PixelHeight().unwrap_or(orig_h);
+            if super::validate_ocr_image_dimensions(raw_w, raw_h, orig_w, orig_h).is_err() {
+                return Err(WinRtWaitError::Win(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_INVALIDARG,
+                )));
+            }
+            let bitmap = wait_winrt_op(decoder.GetSoftwareBitmapAsync(), stop, WINRT_STEP_TIMEOUT)?;
+            let ocr_res = wait_winrt_op(engine.0.RecognizeAsync(&bitmap), stop, WINRT_STEP_TIMEOUT);
             let _ = bitmap.Close();
-            let raw = ocr_res?.Text()?.to_string_lossy();
+            let raw = ocr_res?
+                .Text()
+                .map_err(WinRtWaitError::Win)?
+                .to_string_lossy();
             Ok(super::dual_form_content(&raw.replace('\x0C', "")))
         })();
         let _ = page_stream.Close();
@@ -492,15 +792,33 @@ mod engine_impl {
         res
     }
 
-    /// 对无文本层的扫描件 PDF 逐页渲染并跑离线系统 OCR（最多前 `MAX_SCANNED_PDF_PAGES` 页），
-    /// 每页独立走 `dual_form_content` 清洗后以 `\n\x0C\n` 拼接，保持与文本 PDF 一致的页边界。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn recognize_pdf(engine: &Engine, path: &Path, max_bytes: u64) -> anyhow::Result<String> {
-        let bytes = read_bounded_bytes(path, max_bytes, "PDF")?;
-        let pdf_stream = bytes_to_random_access_stream(&bytes)
-            .map_err(|e| anyhow::anyhow!("创建 PDF 内存流失败 {}: {e}", path.display()))?;
+        recognize_pdf_cancelable(engine, path, max_bytes, &super::NEVER_STOP)
+    }
 
-        let load_res = block_on(PdfDocument::LoadFromStreamAsync(&pdf_stream));
-        if let Err(ref err) = load_res
+    /// 对无文本层的扫描件 PDF 逐页渲染并跑支持即时取消的离线系统 OCR（最多前 `MAX_SCANNED_PDF_PAGES` 页），
+    /// 每页独立走 `dual_form_content` 清洗后以 `\n\x0C\n` 拼接，保持与文本 PDF 一致的页边界。
+    pub fn recognize_pdf_cancelable(
+        engine: &Engine,
+        path: &Path,
+        max_bytes: u64,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(anyhow::Error::new(super::OcrCancelledError));
+        }
+        let bytes = read_bounded_bytes(path, max_bytes, "PDF")?;
+        let pdf_stream = bytes_to_random_access_stream(&bytes, stop)
+            .map_err(|e| e.into_anyhow(|| format!("创建 PDF 内存流失败 {}", path.display())))?;
+        drop(bytes);
+
+        let load_res = wait_winrt_op(
+            PdfDocument::LoadFromStreamAsync(&pdf_stream),
+            stop,
+            WINRT_STEP_TIMEOUT,
+        );
+        if let Err(WinRtWaitError::Win(ref err)) = load_res
             && err.code() == windows::Win32::Foundation::ERROR_WRONG_PASSWORD.to_hresult()
         {
             // 受用户密码保护的加密 PDF 无法无密渲染：记为空文本完成态，避免后台无限重试。
@@ -511,7 +829,7 @@ mod engine_impl {
             Ok(doc) => doc,
             Err(e) => {
                 let _ = pdf_stream.Close();
-                anyhow::bail!("加载 PDF 失败 {}: {e}", path.display());
+                return Err(e.into_anyhow(|| format!("加载 PDF 失败 {}", path.display())));
             }
         };
 
@@ -528,12 +846,17 @@ mod engine_impl {
             let pages_to_ocr = total_pages.min(super::MAX_SCANNED_PDF_PAGES);
             let mut page_texts = Vec::with_capacity(pages_to_ocr as usize);
             for page_idx in 0..pages_to_ocr {
-                let text = recognize_pdf_page(engine, &pdf_doc, page_idx).map_err(|e| {
-                    anyhow::anyhow!(
-                        "PDF 第 {} 页渲染或 OCR 失败 {}: {e}",
-                        page_idx + 1,
-                        path.display()
-                    )
+                if stop.load(Ordering::Relaxed) {
+                    return Err(anyhow::Error::new(super::OcrCancelledError));
+                }
+                let text = recognize_pdf_page(engine, &pdf_doc, page_idx, stop).map_err(|e| {
+                    e.into_anyhow(|| {
+                        format!(
+                            "PDF 第 {} 页渲染或 OCR 失败 {}",
+                            page_idx + 1,
+                            path.display()
+                        )
+                    })
                 })?;
                 page_texts.push(text);
             }
@@ -583,6 +906,7 @@ mod engine_impl {
 #[cfg(not(windows))]
 mod engine_impl {
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// 非 Windows 平台的桩实现：OCR 管线整个不可用。dowse 是 Windows 专用工具，
     /// 这里存在只是让 dowse 在非 Windows 平台上也能 `cargo check` 过，
@@ -597,15 +921,40 @@ mod engine_impl {
         anyhow::bail!("OCR 仅支持 Windows")
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn recognize(_engine: &Engine, _path: &Path) -> anyhow::Result<String> {
         anyhow::bail!("OCR 仅支持 Windows")
     }
 
+    pub fn recognize_cancelable(
+        _engine: &Engine,
+        _path: &Path,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(anyhow::Error::new(super::OcrCancelledError));
+        }
+        anyhow::bail!("OCR 仅支持 Windows")
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn recognize_pdf(
         _engine: &Engine,
         _path: &Path,
         _max_bytes: u64,
     ) -> anyhow::Result<String> {
+        Err(anyhow::anyhow!("当前平台不支持系统 OCR"))
+    }
+
+    pub fn recognize_pdf_cancelable(
+        _engine: &Engine,
+        _path: &Path,
+        _max_bytes: u64,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(anyhow::Error::new(super::OcrCancelledError));
+        }
         Err(anyhow::anyhow!("当前平台不支持系统 OCR"))
     }
 }
@@ -616,7 +965,9 @@ pub fn is_available() -> bool {
     engine_impl::is_available()
 }
 
-pub(crate) use engine_impl::{create_engine, recognize, recognize_pdf};
+pub(crate) use engine_impl::{create_engine, recognize_cancelable, recognize_pdf_cancelable};
+#[cfg(test)]
+pub(crate) use engine_impl::{recognize, recognize_pdf};
 
 #[cfg(test)]
 mod tests {
@@ -770,5 +1121,62 @@ mod tests {
             merge_tile_ocr_lines(&groups),
             "第一行内容\n重叠标题 alpha\n重叠正文 beta\n第二块独有行\n重叠标题 alpha"
         );
+    }
+
+    #[test]
+    fn plan_ocr_tiles_converges_for_u32_max_and_extreme_aspect_ratios() {
+        for &(w, h, max_dim) in &[
+            (u32::MAX, u32::MAX, 512),
+            (u32::MAX, u32::MAX, 0),
+            (u32::MAX, u32::MAX, u32::MAX),
+            (u32::MAX, 1, 512),
+            (1, u32::MAX, 512),
+            (0, 0, 0),
+            (65_535, 65_535, 2400),
+            (2160, 40_000, 2400),
+        ] {
+            let plan = plan_ocr_tiles(w, h, max_dim);
+            assert!(
+                !plan.tiles.is_empty() && plan.tiles.len() <= MAX_OCR_TILES,
+                "尺寸 ({w}, {h}, max_dim={max_dim}) 切片数必须满足 1..={MAX_OCR_TILES}，实际 {}",
+                plan.tiles.len()
+            );
+            for t in &plan.tiles {
+                assert!(t.w >= 1 && t.h >= 1);
+                assert!(t.x.saturating_add(t.w) <= plan.scaled_w);
+                assert!(t.y.saturating_add(t.h) <= plan.scaled_h);
+            }
+        }
+    }
+
+    #[test]
+    fn validate_ocr_image_dimensions_allows_tall_screenshots_and_blocks_pixel_bombs() {
+        // 合法高清图与 2160x40000（8640 万像素）超长截图必须放行
+        assert!(validate_ocr_image_dimensions(1920, 1080, 1920, 1080).is_ok());
+        assert!(validate_ocr_image_dimensions(2160, 40_000, 2160, 40_000).is_ok());
+        assert!(validate_ocr_image_dimensions(40_000, 2160, 2160, 40_000).is_ok());
+
+        // 0 边长、单边超过 65535、总像素超过 1 亿像素（如 65535x65535 = 42.9 亿像素 / ~17GB RGBA）必须拒绝
+        assert!(validate_ocr_image_dimensions(0, 1080, 1920, 1080).is_err());
+        assert!(validate_ocr_image_dimensions(1920, 1080, 1920, 0).is_err());
+        assert!(validate_ocr_image_dimensions(65_536, 100, 65_536, 100).is_err());
+        assert!(validate_ocr_image_dimensions(100, 65_536, 100, 65_536).is_err());
+        assert!(validate_ocr_image_dimensions(65_535, 65_535, 65_535, 65_535).is_err());
+        assert!(validate_ocr_image_dimensions(10_001, 10_000, 10_001, 10_000).is_err());
+
+        // 验证 recognize/recognize_pdf 在预置取消标志时立即返回 OcrCancelledError
+        if let Ok(engine) = create_engine() {
+            let cancelled = AtomicBool::new(true);
+            let err = recognize_cancelable(&engine, Path::new("nonexistent.png"), &cancelled)
+                .unwrap_err();
+            assert!(is_ocr_cancelled(&err));
+            let pdf_err =
+                recognize_pdf_cancelable(&engine, Path::new("nonexistent.pdf"), 1024, &cancelled)
+                    .unwrap_err();
+            assert!(is_ocr_cancelled(&pdf_err));
+            // 保留对非取消薄封装的覆盖断言
+            assert!(recognize(&engine, Path::new("nonexistent.png")).is_err());
+            assert!(recognize_pdf(&engine, Path::new("nonexistent.pdf"), 1024).is_err());
+        }
     }
 }

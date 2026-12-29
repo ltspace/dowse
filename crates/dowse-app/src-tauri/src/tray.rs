@@ -198,7 +198,7 @@ pub fn refresh_menu(app: &AppHandle) {
 }
 
 fn build_menu(app: &AppHandle, busy: bool) -> tauri::Result<Menu<tauri::Wry>> {
-    let autostart_enabled = crate::msix::is_autostart_enabled(app);
+    let autostart_enabled = crate::msix::is_autostart_enabled_cached(app);
     let s = crate::i18n::strings();
 
     let show_item = MenuItemBuilder::with_id(MENU_SHOW, s.menu_show).build(app)?;
@@ -337,16 +337,22 @@ pub(crate) fn tray_root_labels(roots: &[PathBuf]) -> Vec<String> {
 /// 末尾"添加文件夹…"。索引还没建过、或者 schema 需要重建（`registered_roots`
 /// 读不出来）时没有根可列，子菜单只剩"添加文件夹…"一项。
 fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<tauri::Wry>> {
-    let roots = crate::config::index_dir()
-        .ok()
-        .and_then(|dir| dowse::registered_roots(&dir).ok())
+    let index_dir = crate::config::index_dir().ok();
+    let roots = index_dir
+        .as_deref()
+        .map(crate::rebuild::effective_or_recoverable_roots)
         .unwrap_or_default();
+    let searcher = index_dir
+        .as_deref()
+        .filter(|_| !roots.is_empty())
+        .and_then(|dir| app.state::<SearchState>().acquire(dir));
+    let can_mutate_single_root = !busy && searcher.is_some();
 
     let s = crate::i18n::strings();
     let labels = tray_root_labels(&roots);
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::new();
     for (idx, root) in roots.iter().take(TRAY_MAX_VISIBLE_ROOTS).enumerate() {
-        let docs = root_doc_count(app, root);
+        let docs = root_doc_count_with(searcher.as_deref(), root);
         let label = format!(
             "{} · {} {}",
             labels[idx],
@@ -355,11 +361,11 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
         );
         let rebuild_item =
             MenuItemBuilder::with_id(format!("{FOLDER_REBUILD_PREFIX}{idx}"), s.rebuild_item)
-                .enabled(!busy)
+                .enabled(can_mutate_single_root)
                 .build(app)?;
         let remove_item =
             MenuItemBuilder::with_id(format!("{FOLDER_REMOVE_PREFIX}{idx}"), s.remove_item)
-                .enabled(!busy)
+                .enabled(can_mutate_single_root)
                 .build(app)?;
         let root_submenu = Submenu::with_items(app, label, true, &[&rebuild_item, &remove_item])?;
         items.push(Box::new(root_submenu));
@@ -394,13 +400,16 @@ fn build_folders_submenu(app: &AppHandle, busy: bool) -> tauri::Result<Submenu<t
     Submenu::with_items(app, submenu_title, true, &refs)
 }
 
+pub(crate) fn root_doc_count_with(
+    searcher: Option<&dowse::Searcher>,
+    root: &std::path::Path,
+) -> u64 {
+    searcher.and_then(|s| s.count_under(root).ok()).unwrap_or(0)
+}
+
 pub(crate) fn root_doc_count(app: &AppHandle, root: &std::path::Path) -> u64 {
-    app.state::<SearchState>()
-        .0
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().and_then(|s| s.count_under(root).ok()))
-        .unwrap_or(0)
+    let searcher = app.state::<SearchState>().acquire_current();
+    root_doc_count_with(searcher.as_deref(), root)
 }
 
 /// 把托盘 tooltip 同步成 `IndexingStatus` 当前快照对应的文案——空闲时是
@@ -518,9 +527,12 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             }
         }
         MENU_AUTOSTART => {
-            // 托盘是 toggle 语义：读当前态、取反，交给共用实现落地。
-            let enabled = crate::msix::is_autostart_enabled(app);
-            let _ = apply_autostart(app, !enabled);
+            // 托盘是 toggle 语义：从内存缓存取当前态再投递到后台工作线程切换，杜绝阻塞主 UI STA 线程。
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let enabled = crate::msix::is_autostart_enabled_cached(&app);
+                let _ = apply_autostart(&app, !enabled);
+            });
         }
         MENU_HELP_GUIDE => {
             let url = match crate::i18n::lang() {
@@ -536,7 +548,11 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 crate::logging::log_warn("tray", &format!("打开反馈页面失败: {err}"));
             }
         }
-        MENU_QUIT => app.exit(0),
+        MENU_QUIT => {
+            window_fx::flush_pending_window_position(app);
+            app.state::<crate::watcher::WatchController>().stop();
+            app.exit(0);
+        }
         _ if id.starts_with(FOLDER_REBUILD_PREFIX) => {
             if let Ok(idx) = id[FOLDER_REBUILD_PREFIX.len()..].parse::<usize>() {
                 rebuild_folder(app, idx);

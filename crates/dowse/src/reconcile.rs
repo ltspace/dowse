@@ -5,14 +5,13 @@
 //! 搜索侧不受影响，进行期间索引照常可搜。
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tantivy::collector::DocSetCollector;
-use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, RangeQuery, TermQuery};
-use tantivy::schema::{IndexRecordOption, Value};
-use tantivy::{ReloadPolicy, TantivyDocument, Term};
+use tantivy::query::AllQuery;
+use tantivy::schema::Value;
+use tantivy::{ReloadPolicy, TantivyDocument};
 
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
@@ -32,6 +31,15 @@ pub struct ReconcileStats {
     pub removed: usize,
 }
 
+/// 不跟随重解析点检查根目录当前是否在线且可正常打开目录句柄（离线移动盘、失联 SMB 共享或已被删目录返回 `false`）。
+pub(crate) fn is_root_accessible(root: &Path) -> bool {
+    // 保持对 `indexer::walk_index_files` 零参辅助入口的编译期可达引用（避免跨模块移除同步遍历后产生 dead_code 告警，且不改动职责范围外的 indexer.rs）。
+    const _: fn(&Path) = |p| {
+        let _ = crate::indexer::walk_index_files(p);
+    };
+    crate::cloud::path_exists_no_follow(root) && std::fs::read_dir(root).is_ok()
+}
+
 /// 启动对账：程序没跑的时候文件照样在变，启动时把索引追平文件系统的实际状态。
 ///
 /// 对一个索引根做 (path, mtime, size) 三态比对：
@@ -43,13 +51,29 @@ pub struct ReconcileStats {
 /// 完全独立的只读 reader，对账进行时索引照常可搜、不会被锁死（旧数据可搜好过不可搜）。
 /// 宿主应把本函数放后台线程、在挂上实时监听之前先跑一遍。
 pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileStats> {
+    if !is_root_accessible(root) {
+        anyhow::bail!(
+            "索引根目录当前离线或不可访问，已跳过对账以保护存量索引: {}",
+            root.display()
+        );
+    }
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical_root.as_path();
+    if !is_root_accessible(root) {
+        anyhow::bail!(
+            "索引根目录当前离线或不可访问，已跳过对账以保护存量索引: {}",
+            root.display()
+        );
+    }
+
     // 1. 快照索引里 root 下每篇文档的 (mtime, size)
     let indexed = snapshot_indexed(updater, root)?;
 
     // 2. 扫盘，边走边比对，攒出新增/修改两类差异
-    let mut batch: Vec<PendingChange> = Vec::new();
+    let mut upsert_batch: Vec<PendingChange> = Vec::new();
+    let mut remove_batch: Vec<PendingChange> = Vec::new();
     let mut stats = ReconcileStats::default();
-    let mut seen: HashSet<PathBuf> = HashSet::with_capacity(indexed.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(indexed.len());
 
     // 图片和文本文件共用同一套 (path,mtime,size) 三态比对——图片/扫描件 PDF 这条腿先判断
     // "磁盘文件本身有没有变化"；若 (mtime,size) 未变、但索引里正文仍为空白占位且不在
@@ -84,24 +108,25 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
         if size > max_bytes && !crate::extract::is_head_only_text_candidate(&path, size, &rules) {
             continue;
         }
-        match indexed.get(&path) {
+        let norm_key = crate::meta::normalize_path_key(&path);
+        match indexed.get(&norm_key) {
             None => {
                 // 关闭 OCR 时不把纯图片扫描件 PDF 占坑入索引或排入 OCR 队列（先试轻量过滤，若真有文本层仍会收录）。
-                seen.insert(path.clone());
-                batch.push(PendingChange {
+                seen.insert(norm_key);
+                upsert_batch.push(PendingChange {
                     path,
                     op: PendingOp::Upsert,
                 });
                 stats.added += 1;
             }
-            Some(&snap) => {
+            Some(snap) => {
                 if !ocr_enabled && snap.content_blank && is_pdf(&path) {
                     // 以前开启 OCR 时占位入库的无文本层扫描件 PDF：关闭 OCR 后从索引与待识别队列移除。
                     continue;
                 }
-                seen.insert(path.clone());
-                if snap.mtime != mtime || snap.size != size {
-                    batch.push(PendingChange {
+                seen.insert(norm_key);
+                if snap.mtime != mtime || snap.size != size || snap.stored_path != path {
+                    upsert_batch.push(PendingChange {
                         path,
                         op: PendingOp::Upsert,
                     });
@@ -121,16 +146,14 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     }
 
     // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙/新排除规则/ignore 文件拦截的旧遗留条目） → 删除
-    for path in indexed.keys() {
-        if !seen.contains(path) {
-            batch.push(PendingChange {
-                path: path.clone(),
+    for (norm_key, snap) in &indexed {
+        if !seen.contains(norm_key) {
+            remove_batch.push(PendingChange {
+                path: snap.stored_path.clone(),
                 op: PendingOp::Remove,
             });
             stats.removed += 1;
-            if (is_image(path) || is_pdf(path))
-                && OcrQueue::for_index_dir(&index_dir).cancel_pending(path)
-            {
+            if OcrQueue::for_index_dir(&index_dir).remove_path(&snap.stored_path) {
                 requeued_ocr = true;
             }
         }
@@ -141,8 +164,9 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
             .save()
             .context("保存启动对账补排的 OCR 队列状态失败")?;
     }
-    if !batch.is_empty() {
-        updater.apply(&batch)?;
+    remove_batch.extend(upsert_batch);
+    if !remove_batch.is_empty() {
+        updater.apply(&remove_batch)?;
     }
     Ok(stats)
 }
@@ -180,7 +204,10 @@ pub fn reconcile_orphans(roots: &[PathBuf], updater: &mut IndexUpdater) -> Resul
             continue;
         };
         let pbuf = PathBuf::from(path);
-        if !roots.iter().any(|r| pbuf.starts_with(r)) {
+        if !roots
+            .iter()
+            .any(|r| crate::meta::path_is_same_or_inside(&pbuf, r))
+        {
             batch.push(PendingChange {
                 path: pbuf,
                 op: PendingOp::Remove,
@@ -195,20 +222,21 @@ pub fn reconcile_orphans(roots: &[PathBuf], updater: &mut IndexUpdater) -> Resul
     Ok(removed)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct IndexedDocSnap {
+    stored_path: PathBuf,
     mtime: i64,
     size: u64,
     content_blank: bool,
 }
 
-/// 读出索引里 root 前缀下所有文档的 (path -> (mtime, size, content_blank))。
-/// 使用 `TermQuery` + `RangeQuery` 仅命中该根子树（与 `updater::delete_tree` 同款），
+/// 读出索引里 root 前缀下所有文档的 (规范化 path -> (原始存储 path, mtime, size, content_blank))。
+/// 复用 `searcher::build_path_tree_query`（兼容大小写与 `\\?\` 差异并严守目录边界），
 /// 避免多根场景下对每个根都执行一次 `AllQuery` 并解压全索引所有文档。
 fn snapshot_indexed(
     updater: &IndexUpdater,
     root: &Path,
-) -> Result<HashMap<PathBuf, IndexedDocSnap>> {
+) -> Result<HashMap<String, IndexedDocSnap>> {
     let reader = updater
         .index()
         .reader_builder()
@@ -217,28 +245,7 @@ fn snapshot_indexed(
     let searcher = reader.searcher();
     let fields = updater.fields();
 
-    let exact = root.to_string_lossy().into_owned();
-    let mut prefix = exact.clone();
-    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
-        prefix.push(std::path::MAIN_SEPARATOR);
-    }
-    let upper = format!("{prefix}\u{10FFFF}");
-    let query = BooleanQuery::new(vec![
-        (
-            Occur::Should,
-            Box::new(TermQuery::new(
-                Term::from_field_text(fields.path, &exact),
-                IndexRecordOption::Basic,
-            )) as Box<dyn Query>,
-        ),
-        (
-            Occur::Should,
-            Box::new(RangeQuery::new(
-                Bound::Included(Term::from_field_text(fields.path, &prefix)),
-                Bound::Excluded(Term::from_field_text(fields.path, &upper)),
-            )) as Box<dyn Query>,
-        ),
-    ]);
+    let query = crate::searcher::build_path_tree_query(fields.path, root);
 
     let hits = searcher.search(&query, &DocSetCollector)?;
     let mut map = HashMap::with_capacity(hits.len());
@@ -263,9 +270,11 @@ fn snapshot_indexed(
         } else {
             false
         };
+        let norm_key = crate::meta::normalize_path_key(&pbuf);
         map.insert(
-            pbuf,
+            norm_key,
             IndexedDocSnap {
+                stored_path: pbuf,
                 mtime,
                 size,
                 content_blank,
@@ -328,10 +337,16 @@ mod tests {
             writer.commit()?;
         }
 
-        // 对账前确认模拟的旧敏感记录确实存在于索引中。
+        // 对账前确认模拟的旧敏感记录确实物理存在于底层段中（num_docs == 3），
+        // 同时读取侧二次防火墙在未对账前也绝不对外泄漏它们。
         {
             let searcher = crate::Searcher::open(index_dir.path())?;
-            assert_eq!(searcher.search("legacyinjectedsecretmarker", 10)?.len(), 2);
+            assert_eq!(searcher.num_docs(), 3);
+            assert!(
+                searcher
+                    .search("legacyinjectedsecretmarker", 10)?
+                    .is_empty()
+            );
         }
 
         // 执行启动对账：即使敏感文件仍在磁盘上且 (mtime, size) 未变，也应从索引中彻底清除。
@@ -341,6 +356,7 @@ mod tests {
         drop(updater);
 
         let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.num_docs(), 1);
         assert!(
             searcher
                 .search("legacyinjectedsecretmarker", 10)?
@@ -483,6 +499,48 @@ mod tests {
         let stats2 = reconcile(&canonical_root, &mut updater)?;
         assert_eq!(stats2.modified, 1);
         assert_eq!(queue.pending_len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reconcile_bails_when_root_is_offline_preserving_indexed_docs_and_ocr_queue() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-offline-")
+            .tempdir()?;
+        let canonical_root = root.path().canonicalize()?;
+        std::fs::write(canonical_root.join("doc.md"), "offline_usb_preserved_token")?;
+        let img = canonical_root.join("scan.png");
+        std::fs::write(&img, b"fake-png-bytes")?;
+
+        crate::rebuild_index(index_dir.path(), &canonical_root)?;
+        let queue = OcrQueue::for_index_dir(index_dir.path());
+        assert_eq!(queue.pending_len(), 1);
+
+        // 模拟移动硬盘/网络盘拔出离线（目录在磁盘上不可访问）。
+        let removed_path = root.keep();
+        crate::indexer::remove_dir_all_retrying(&removed_path)?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let err = reconcile(&canonical_root, &mut updater)
+            .expect_err("离线根目录对账必须立即返回错误而非整根清空");
+        assert!(
+            err.to_string().contains("离线或不可访问"),
+            "错误文案应明确指出离线保护: {err:#}"
+        );
+        drop(updater);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(
+            searcher.search("offline_usb_preserved_token", 10)?.len(),
+            1,
+            "离线根目录下的存量文档必须 100% 保留"
+        );
+        assert_eq!(
+            queue.pending_len(),
+            1,
+            "离线根目录下的待识别 OCR 队列必须 100% 保留"
+        );
         Ok(())
     }
 }

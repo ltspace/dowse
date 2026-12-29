@@ -114,6 +114,79 @@ pub(crate) fn is_dir_no_follow(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Win32 `IO_REPARSE_TAG_MOUNT_POINT`（NTFS 目录联接点 Junction / 卷挂载点）。
+#[cfg(windows)]
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+/// Win32 `IO_REPARSE_TAG_SYMLINK`（文件或目录符号链接）。
+#[cfg(windows)]
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+#[cfg(windows)]
+const fn is_symlink_or_junction_reparse_tag(tag: u32) -> bool {
+    matches!(tag, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+}
+
+/// 不跟随目标地判定路径自身是否为符号链接或 NTFS 目录联接点（Junction）。
+///
+/// 在 Windows 上：
+/// - 普通本地文件无 `FILE_ATTRIBUTE_REPARSE_POINT`（`0x400`），通过 `GetFileAttributesW`
+///   一次元数据读取即可 O(1) 返回 `false`，零句柄打开、绝不触发云盘水合；
+/// - 仅当携带 `FILE_ATTRIBUTE_REPARSE_POINT` 时，用 `FindFirstFileW` 读取
+///   `WIN32_FIND_DATAW.dwReserved0` 重解析标签，精准拦截 `IO_REPARSE_TAG_SYMLINK`
+///   （`0xA000000C`）与 `IO_REPARSE_TAG_MOUNT_POINT`（`0xA0000003`），**绝不**误杀
+///   正常的 OneDrive / iCloud 已水合云盘文件（`0x9000*` CFAPI 标签）。
+#[cfg(windows)]
+pub(crate) fn is_symlink_path(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, WIN32_FIND_DATAW,
+    };
+    use windows::core::PCWSTR;
+
+    let Some(attrs) = win32_file_attributes(path) else {
+        return std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+    };
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
+        return false;
+    }
+
+    // FindFirstFileW 不接受末尾带反斜杠的目录名（盘符根本身如 `C:\` 除外）。
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        return false;
+    }
+    let wide: Vec<u16> = std::ffi::OsStr::new(trimmed)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut find_data = WIN32_FIND_DATAW::default();
+    if let Ok(handle) = unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut find_data) } {
+        unsafe {
+            let _ = FindClose(handle);
+        }
+        if (find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+            && is_symlink_or_junction_reparse_tag(find_data.dwReserved0)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_symlink_path(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +274,35 @@ mod tests {
             .unwrap();
         }
         assert!(!should_skip_path(&cloud_file, &skip_on));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reparse_tag_filter_blocks_symlink_and_junction_but_allows_cfapi_cloud_tags() {
+        assert!(is_symlink_or_junction_reparse_tag(0xA000_000C));
+        assert!(is_symlink_or_junction_reparse_tag(0xA000_0003));
+        // OneDrive / iCloud CFAPI 已水合云文件的 IO_REPARSE_TAG_CLOUD* (0x9000_001A 等) 绝不误拦。
+        assert!(!is_symlink_or_junction_reparse_tag(0x9000_001A));
+        assert!(!is_symlink_or_junction_reparse_tag(0x9000_101A));
+        assert!(!is_symlink_or_junction_reparse_tag(0));
+
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("real_dir");
+        let real_file = target_dir.join("doc.txt");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(&real_file, "hello").unwrap();
+        assert!(!is_symlink_path(&real_file));
+        assert!(!is_symlink_path(&target_dir));
+
+        // NTFS 目录联接点（mklink /J）无需管理员权限，必须被识别为重解析跳转链接。
+        let junction_dir = dir.path().join("junction_dir");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_dir)
+            .arg(&target_dir)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "mklink /J failed: {status:?}");
+        assert!(is_symlink_path(&junction_dir));
     }
 }

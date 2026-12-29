@@ -89,6 +89,10 @@ pub struct Strings {
     pub ctx_reveal: &'static str,
     pub ctx_copy_path: &'static str,
     pub ctx_copy_name: &'static str,
+    pub exec_warn_title: &'static str,
+    pub exec_warn_prefix: &'static str,
+    pub exec_warn_suffix: &'static str,
+    pub script_editor_required_error: &'static str,
 }
 
 const ZH: Strings = Strings {
@@ -121,6 +125,10 @@ const ZH: Strings = Strings {
     ctx_reveal: "打开所在文件夹",
     ctx_copy_path: "复制完整路径",
     ctx_copy_name: "复制文件名",
+    exec_warn_title: "dowse — 安全确认",
+    exec_warn_prefix: "即将直接运行可执行文件或脚本：\n\n",
+    exec_warn_suffix: "\n\n运行不受信任的脚本可能修改系统或带来安全风险。确定要执行吗？",
+    script_editor_required_error: "已拦截直接运行脚本或可执行文件；请在「设置 → 通用」中配置文本编辑器后再查看源码。",
 };
 
 const EN: Strings = Strings {
@@ -153,6 +161,10 @@ const EN: Strings = Strings {
     ctx_reveal: "Reveal in File Explorer",
     ctx_copy_path: "Copy full path",
     ctx_copy_name: "Copy file name",
+    exec_warn_title: "dowse — Security Warning",
+    exec_warn_prefix: "You are about to execute a script or program:\n\n",
+    exec_warn_suffix: "\n\nRunning untrusted scripts or executables can harm your system. Do you want to run it?",
+    script_editor_required_error: "Blocked direct execution of script or executable file. Configure a text editor in Settings → General to inspect it safely.",
 };
 
 /// 当前语言对应的整张文案表。

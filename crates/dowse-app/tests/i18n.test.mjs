@@ -27,6 +27,8 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.esQuickDesktop, '桌面');
 		assert.equal(dictionary.t.esIndexSummary('9,902', 27), '已索引 9,902 篇内容 · 27 个文件夹');
 		assert.equal(dictionary.t.esManageFolders, '管理目录');
+		assert.equal(dictionary.t.esNeedsRebuildTitle, '索引需要重建。');
+		assert.equal(dictionary.t.esRebuildAllFolders(27), '恢复并重建全部 27 个文件夹');
 		assert.equal(dictionary.t.setFoldersFilterCount(4, 27), '4 / 27');
 		assert.equal(dictionary.t.setEditorLabel, '直达行号编辑器');
 		assert.equal(dictionary.t.setEditorAuto('Antigravity IDE'), '自动检测（Antigravity IDE）');
@@ -63,6 +65,9 @@ test('startup config overrides stale cache even when storage is unavailable', as
 		assert.equal(dictionary.t.esIndexSummary('9,902', 27), '9,902 indexed items · 27 folders');
 		assert.equal(dictionary.t.esIndexSummary('12', 1), '12 indexed items · 1 folder');
 		assert.equal(dictionary.t.esManageFolders, 'Manage folders');
+		assert.equal(dictionary.t.esNeedsRebuildTitle, 'Index needs rebuild.');
+		assert.equal(dictionary.t.esRebuildAllFolders(27), 'Rebuild all 27 folders');
+		assert.equal(dictionary.t.esRebuildAllFolders(1), 'Rebuild all 1 folder');
 		assert.equal(dictionary.t.mcpCopied, 'Copied ✓');
 		assert.equal(dictionary.t.scHide, 'Hide');
 		assert.equal(dictionary.t.setEditorLabel, 'Line-jump editor');

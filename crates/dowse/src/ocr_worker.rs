@@ -5,14 +5,14 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
 use crate::ocr;
-use crate::ocr_queue::OcrQueue;
+use crate::ocr_queue::{OcrQueue, PopOutcome};
 use crate::updater::IndexUpdater;
 
 /// worker 池线程数范围。设计文档的性能预算按 4 worker 估算（约 30 张/秒吞吐），
@@ -39,12 +39,83 @@ const OCR_BATCH_MAX: usize = 32;
 /// 可搜"的验收预算还有余量，同时足够把大多数正常吞吐下的一批 32 张
 /// 图片自然凑满（约 30 张/秒的预算下一秒多就够一批）。
 const OCR_BATCH_WINDOW: Duration = Duration::from_secs(5);
+/// `OcrPipeline::stop` 发出 `IAsyncInfo::Cancel()` 后等待 worker 线程退出的宽限期：
+/// 正常取消百毫秒内即可退完；若撞上极端 WIC 驱动死锁超出 3s，关闭共享提交闸门并安全分离僵死线程。
+const STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// OCR 后台管线句柄：持有 worker 线程，stop() 时等待它们干净退出（当前正在跑的
-/// 那一张 OCR 会跑完，不会被中途打断留下半张写坏的文档）。
+type CommitGate = Mutex<Option<Arc<Mutex<IndexUpdater>>>>;
+
+struct WorkerPoolLifecycle {
+    active_count: AtomicUsize,
+    lock: Mutex<usize>,
+    cvar: Condvar,
+}
+
+impl WorkerPoolLifecycle {
+    fn new() -> Self {
+        Self {
+            active_count: AtomicUsize::new(0),
+            lock: Mutex::new(0),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn on_worker_spawn(&self) {
+        let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard += 1;
+        self.active_count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn on_worker_exit(&self) {
+        self.active_count.fetch_sub(1, Ordering::AcqRel);
+        let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = guard.saturating_sub(1);
+        if *guard == 0 {
+            self.cvar.notify_all();
+        }
+    }
+
+    fn active(&self) -> usize {
+        self.active_count.load(Ordering::Acquire)
+    }
+
+    fn wait_all_exited(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *guard > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, _) = self
+                .cvar
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
+        true
+    }
+}
+
+struct ActiveWorkerGuard(Arc<WorkerPoolLifecycle>);
+
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.on_worker_exit();
+    }
+}
+
+/// OCR 后台管线句柄：持有 worker 线程，`stop()` 时触发 `IAsyncInfo::Cancel()` 即时中断在途识别，
+/// 将被取消的任务无损退回 `pending` 并在有界宽限期内刷盘释放 `IndexUpdater`。
 pub struct OcrPipeline {
     stop: Arc<AtomicBool>,
     handles: Vec<JoinHandle<()>>,
+    lifecycle: Arc<WorkerPoolLifecycle>,
+    commit_gate: Arc<CommitGate>,
+    shared_batch: Arc<Mutex<SharedOcrBatch>>,
+    queue: Arc<OcrQueue>,
+    counters: Arc<WorkerCounters>,
+    on_progress: Arc<dyn Fn(usize) + Send + Sync>,
 }
 
 /// 单个 OCR 管线运行期间的共享批次状态，让所有 worker 线程把结果合并进
@@ -103,6 +174,10 @@ impl SharedOcrBatch {
             self.batch_started = None;
         }
         true
+    }
+
+    fn is_clean(&self) -> bool {
+        self.items.is_empty() && self.dirty_queue_since_save == 0
     }
 }
 
@@ -168,10 +243,14 @@ impl OcrPipeline {
         let worker_count = worker_count.clamp(MIN_WORKERS, MAX_WORKERS);
         let on_progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(on_progress);
         let shared_batch = Arc::new(Mutex::new(SharedOcrBatch::default()));
+        let lifecycle = Arc::new(WorkerPoolLifecycle::new());
+        let commit_gate: Arc<CommitGate> = Arc::new(Mutex::new(Some(updater)));
 
         let handles = (0..worker_count)
             .map(|_| {
-                let updater = updater.clone();
+                lifecycle.on_worker_spawn();
+                let worker_guard = ActiveWorkerGuard(lifecycle.clone());
+                let commit_gate = commit_gate.clone();
                 let queue = queue.clone();
                 let stop = stop.clone();
                 let counters = counters.clone();
@@ -180,8 +259,9 @@ impl OcrPipeline {
                 let on_progress = on_progress.clone();
                 std::thread::spawn(move || {
                     worker_loop(
+                        worker_guard,
                         queue,
-                        updater,
+                        commit_gate,
                         stop,
                         counters,
                         in_flight,
@@ -192,15 +272,72 @@ impl OcrPipeline {
             })
             .collect();
 
-        Some(Self { stop, handles })
+        Some(Self {
+            stop,
+            handles,
+            lifecycle,
+            commit_gate,
+            shared_batch,
+            queue,
+            counters,
+            on_progress,
+        })
     }
 
-    /// 通知所有 worker 停止、并等它们退出。每个 worker 手头正在跑的那一次识别
-    /// 会跑完（不会被中途打断），退出前各自把队列进度落一次盘。
+    pub(crate) fn active_workers(&self) -> usize {
+        self.lifecycle.active()
+    }
+
+    pub(crate) fn is_batch_clean(&self) -> bool {
+        self.shared_batch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_clean()
+    }
+
+    /// 通知所有 worker 立即取消在途 WinRT 识别、把已完成批次刷回索引并落盘队列进度。
+    /// 若遇到底层 WIC 驱动死锁超出 `STOP_GRACE_TIMEOUT`（3s），关闭共享提交闸门并释放 `IndexUpdater`
+    /// 引用，确保迟到的僵死线程绝不再触碰 `IndexUpdater` 或持有写锁。
     pub fn stop(self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for handle in self.handles {
-            let _ = handle.join();
+        self.stop.store(true, Ordering::Release);
+        let all_exited = self.lifecycle.wait_all_exited(STOP_GRACE_TIMEOUT);
+        if all_exited {
+            for handle in self.handles {
+                let _ = handle.join();
+            }
+        } else {
+            crate::diag::log_warn(
+                "ocr",
+                format!(
+                    "OCR 管线停止等待满 {:?} 仍有 {} 个 worker 未退出，关闭提交闸门并安全分离线程",
+                    STOP_GRACE_TIMEOUT,
+                    self.lifecycle.active()
+                ),
+            );
+        }
+
+        // 关闭共享提交闸门并取出最后的 `IndexUpdater` 引用，刷掉任何残留已完成项并持久化队列状态。
+        let updater_opt = {
+            let mut gate = self.commit_gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.take()
+        };
+        if let Some(updater) = updater_opt {
+            let mut items = self
+                .shared_batch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take_items();
+            if !items.is_empty() {
+                flush_batch(
+                    &mut items,
+                    &self.queue,
+                    &updater,
+                    &self.counters,
+                    &self.on_progress,
+                );
+            } else if let Err(err) = self.queue.save() {
+                crate::diag::log_warn("ocr", format!("OCR 管线停止时队列落盘失败: {err:#}"));
+            }
         }
     }
 }
@@ -208,12 +345,28 @@ impl OcrPipeline {
 fn maybe_flush_shared(
     shared_batch: &Arc<Mutex<SharedOcrBatch>>,
     queue: &Arc<OcrQueue>,
-    updater: &Mutex<IndexUpdater>,
+    commit_gate: &Arc<CommitGate>,
     counters: &WorkerCounters,
     on_progress: &Arc<dyn Fn(usize) + Send + Sync>,
     idle_and_drained: bool,
     force: bool,
 ) {
+    let gate_guard = commit_gate.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ref updater) = *gate_guard else {
+        // 管线已过 stop 宽限期并关闭闸门：将任何迟到产出退回队列并落盘，绝不再碰 IndexUpdater。
+        let leftover = shared_batch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_items();
+        if !leftover.is_empty() {
+            for (path, mtime, size, _) in leftover {
+                queue.requeue_cancelled(path, mtime, size);
+            }
+            let _ = queue.save();
+        }
+        return;
+    };
+
     let (items, dirty_only) = {
         let mut guard = shared_batch.lock().unwrap_or_else(|e| e.into_inner());
         let (flush_items, save_dirty_only) = guard.should_flush(idle_and_drained, force);
@@ -233,13 +386,25 @@ fn maybe_flush_shared(
     }
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
 /// 单个 worker 的主循环：独占创建一个 OcrEngine（绝不跨线程共享），不断从队列取
 /// 图片、识别、清洗，识别结果统一攒进进程级共享批次 `shared_batch`，凑够
 /// `OCR_BATCH_MAX` 张、超过 `OCR_BATCH_WINDOW` 或队列与在途任务全部清零时一次性
 /// 写回索引，减少多 worker 各自提交导致的段碎片与杀软冲突。
+#[allow(clippy::too_many_arguments)]
 fn worker_loop(
+    _active_guard: ActiveWorkerGuard,
     queue: Arc<OcrQueue>,
-    updater: Arc<Mutex<IndexUpdater>>,
+    commit_gate: Arc<CommitGate>,
     stop: Arc<AtomicBool>,
     counters: Arc<WorkerCounters>,
     in_flight: Arc<AtomicUsize>,
@@ -258,14 +423,59 @@ fn worker_loop(
     };
 
     loop {
-        // 先占位 in_flight 再 pop_pending，杜绝在 pop 与 fetch_add 之间的空窗期
+        if stop.load(Ordering::Relaxed) {
+            maybe_flush_shared(
+                &shared_batch,
+                &queue,
+                &commit_gate,
+                &counters,
+                &on_progress,
+                true,
+                true,
+            );
+            return;
+        }
+
+        // 先占位 in_flight 再 pop_next，杜绝在 pop 与 fetch_add 之间的空窗期
         // 被其他 worker 误判为 pending==0 && in_flight==0 而提前刷出半批。
         in_flight.fetch_add(1, Ordering::AcqRel);
         let guard = InFlightGuard(in_flight.clone());
-        let next_job = queue.pop_pending();
+        let next_job = queue.pop_next();
 
         match next_job {
-            Some((path, mtime, size)) => {
+            PopOutcome::Quarantined { path } => {
+                crate::diag::log_warn(
+                    "ocr",
+                    format!(
+                        "文件此前连续在 OCR 途中引发非正常中断，已自动隔离标记失败: {}",
+                        crate::display_path(&path.to_string_lossy())
+                    ),
+                );
+                counters.failed.fetch_add(1, Ordering::Relaxed);
+                shared_batch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_dirty_non_item();
+                on_progress(queue.pending_len());
+                drop(guard);
+                let idle_and_drained =
+                    queue.pending_len() == 0 && in_flight.load(Ordering::Acquire) == 0;
+                maybe_flush_shared(
+                    &shared_batch,
+                    &queue,
+                    &commit_gate,
+                    &counters,
+                    &on_progress,
+                    idle_and_drained,
+                    false,
+                );
+            }
+            PopOutcome::Job {
+                path,
+                mtime,
+                size,
+                prior_crashes: _,
+            } => {
                 if crate::cloud::should_skip_path(&path, &crate::rules::active_rules()) {
                     crate::diag::log_info(
                         "ocr",
@@ -274,33 +484,67 @@ fn worker_loop(
                             crate::display_path(&path.to_string_lossy())
                         ),
                     );
+                    queue.discard_in_flight(&path, mtime, size);
                     shared_batch
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .mark_dirty_non_item();
                     on_progress(queue.pending_len());
                 } else {
-                    let recognized = if ocr::is_pdf(&path) {
-                        ocr::recognize_pdf(
-                            &engine,
-                            &path,
-                            crate::rules::active_rules().max_file_bytes(),
-                        )
-                    } else {
-                        ocr::recognize(&engine, &path).map(|raw| ocr::dual_form_content(&raw))
-                    };
+                    let recognized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if ocr::is_pdf(&path) {
+                            ocr::recognize_pdf_cancelable(
+                                &engine,
+                                &path,
+                                crate::rules::active_rules().max_file_bytes(),
+                                &stop,
+                            )
+                        } else {
+                            ocr::recognize_cancelable(&engine, &path, &stop)
+                                .map(|raw| ocr::dual_form_content(&raw))
+                        }
+                    }));
+
                     match recognized {
-                        Ok(content) => {
+                        Ok(Ok(content)) => {
+                            queue.finish_winrt_stage(&path, mtime, size);
                             shared_batch
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .push_item((path, mtime, size, content));
                         }
-                        Err(err) => {
+                        Ok(Err(err))
+                            if ocr::is_ocr_cancelled(&err) || stop.load(Ordering::Relaxed) =>
+                        {
+                            // 响应停止信号中断：原样退回 pending 供下次会话继续识别，绝不误记为 Failed。
+                            queue.requeue_cancelled(path, mtime, size);
+                            shared_batch
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .mark_dirty_non_item();
+                        }
+                        Ok(Err(err)) => {
                             crate::diag::log_warn(
                                 "ocr",
                                 format!(
                                     "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err:#}",
+                                    crate::display_path(&path.to_string_lossy())
+                                ),
+                            );
+                            queue.mark_failed(path, mtime, size);
+                            counters.failed.fetch_add(1, Ordering::Relaxed);
+                            shared_batch
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .mark_dirty_non_item();
+                            on_progress(queue.pending_len());
+                        }
+                        Err(panic_payload) => {
+                            let msg = panic_payload_message(panic_payload);
+                            crate::diag::log_warn(
+                                "ocr",
+                                format!(
+                                    "OCR worker 捕获单文件识别 panic，已隔离标记失败 {}: {msg}",
                                     crate::display_path(&path.to_string_lossy())
                                 ),
                             );
@@ -321,21 +565,21 @@ fn worker_loop(
                 maybe_flush_shared(
                     &shared_batch,
                     &queue,
-                    &updater,
+                    &commit_gate,
                     &counters,
                     &on_progress,
                     idle_and_drained,
                     false,
                 );
             }
-            None => {
+            PopOutcome::Empty => {
                 drop(guard);
                 let idle_and_drained =
                     queue.pending_len() == 0 && in_flight.load(Ordering::Acquire) == 0;
                 maybe_flush_shared(
                     &shared_batch,
                     &queue,
-                    &updater,
+                    &commit_gate,
                     &counters,
                     &on_progress,
                     idle_and_drained,
@@ -345,7 +589,7 @@ fn worker_loop(
                     maybe_flush_shared(
                         &shared_batch,
                         &queue,
-                        &updater,
+                        &commit_gate,
                         &counters,
                         &on_progress,
                         true,
@@ -362,7 +606,7 @@ fn worker_loop(
             maybe_flush_shared(
                 &shared_batch,
                 &queue,
-                &updater,
+                &commit_gate,
                 &counters,
                 &on_progress,
                 true,
@@ -399,10 +643,16 @@ fn flush_batch(
     };
 
     match commit_result {
-        Ok(()) => {
-            let count = items.len();
-            for (path, mtime, size, content) in items {
-                queue.mark_processed(path, mtime, size, content);
+        Ok(applied_indices) => {
+            let applied_set: std::collections::HashSet<usize> =
+                applied_indices.into_iter().collect();
+            let count = applied_set.len();
+            for (idx, (path, mtime, size, content)) in items.into_iter().enumerate() {
+                if applied_set.contains(&idx) {
+                    queue.mark_processed(path, mtime, size, content);
+                } else {
+                    queue.discard_in_flight(&path, mtime, size);
+                }
             }
             counters.succeeded.fetch_add(count, Ordering::Relaxed);
         }
@@ -415,7 +665,7 @@ fn flush_batch(
                 ),
             );
             for (path, mtime, size, _content) in items {
-                queue.enqueue(path, mtime, size);
+                queue.requeue_cancelled(path, mtime, size);
             }
         }
     }
@@ -501,10 +751,13 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
     };
 
     let start = Instant::now();
-    while (queue.pending_len() > 0 || in_flight.load(Ordering::Acquire) > 0)
+    while (queue.pending_len() > 0
+        || in_flight.load(Ordering::Acquire) > 0
+        || !pipeline.is_batch_clean())
+        && pipeline.active_workers() > 0
         && start.elapsed() < DRAIN_TIMEOUT
     {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(25));
     }
     pipeline.stop();
 
@@ -542,5 +795,87 @@ mod tests {
         assert_eq!(batch.should_flush(true, false), (false, true));
         assert!(batch.take_dirty_only());
         assert!(!batch.take_dirty_only());
+    }
+
+    #[test]
+    fn flush_batch_only_marks_processed_items_actually_applied_by_updater() -> anyhow::Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-ocr-flush-")
+            .tempdir()?;
+        let kept_img = root.path().join("kept.png");
+        let gone_img = root.path().join("gone.png");
+        std::fs::write(&kept_img, b"kept-png-data")?;
+        std::fs::write(&gone_img, b"gone-png-data")?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let kept_canon = kept_img.canonicalize()?;
+        let gone_canon = gone_img.canonicalize()?;
+        let (k_mtime, k_size) = crate::indexer::file_stat(&kept_canon).unwrap();
+        let (g_mtime, g_size) = crate::indexer::file_stat(&gone_canon).unwrap();
+
+        let queue = OcrQueue::for_index_dir(index_dir.path());
+        // 模拟 worker 已从 pending 取出两张图片，而在写回前 gone.png 已被用户删除。
+        while queue.pop_pending().is_some() {}
+        std::fs::remove_file(&gone_canon)?;
+        queue.remove_path(&gone_canon);
+
+        let updater = Mutex::new(IndexUpdater::open(index_dir.path())?);
+        let counters = WorkerCounters::default();
+        let on_progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(|_| {});
+        let mut batch = vec![
+            (
+                kept_canon.clone(),
+                k_mtime,
+                k_size,
+                "kept_ocr_text".to_string(),
+            ),
+            (
+                gone_canon.clone(),
+                g_mtime,
+                g_size,
+                "gone_ocr_text".to_string(),
+            ),
+        ];
+
+        flush_batch(&mut batch, &queue, &updater, &counters, &on_progress);
+
+        assert_eq!(counters.succeeded.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            queue
+                .cached_content(&kept_canon, k_mtime, k_size)
+                .as_deref(),
+            Some("kept_ocr_text")
+        );
+        assert!(
+            queue.cached_content(&gone_canon, g_mtime, g_size).is_none(),
+            "因磁盘已删被跳过的条目不得污染 OcrQueue::processed 缓存"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn worker_pool_lifecycle_tracks_active_workers_and_wakes_immediately_on_exit() {
+        let lifecycle = Arc::new(WorkerPoolLifecycle::new());
+        lifecycle.on_worker_spawn();
+        lifecycle.on_worker_spawn();
+        assert_eq!(lifecycle.active(), 2);
+
+        let lc1 = lifecycle.clone();
+        let lc2 = lifecycle.clone();
+        let h1 = std::thread::spawn(move || {
+            let _g = ActiveWorkerGuard(lc1);
+        });
+        let h2 = std::thread::spawn(move || {
+            let _g = ActiveWorkerGuard(lc2);
+            let _ = std::panic::catch_unwind(|| panic!("worker panic guard test"));
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+
+        let started = Instant::now();
+        assert!(lifecycle.wait_all_exited(Duration::from_secs(3)));
+        assert_eq!(lifecycle.active(), 0);
+        assert!(started.elapsed() < Duration::from_millis(200));
     }
 }

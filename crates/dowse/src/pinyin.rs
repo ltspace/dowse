@@ -288,6 +288,9 @@ fn expand_reading_paths(run: &[HanChar]) -> Vec<Vec<&str>> {
 }
 
 /// 为文件名提取去重后的拼音前缀词项（含任意汉字起点开始的连续首字母前缀与全拼拼接前缀）。
+///
+/// 按每个汉字起始偏移 `start` 独立对后段 `&run[start..]` 展开至多 [`MAX_READING_PATHS`] 条多音字路径，
+/// 避免前序多音字（如“长途调度”中的 `长`、`调`）耗尽路径预算导致后段多音字（如“银行”的 `yinhang` / `yhdzd`）漏产出。
 pub(crate) fn filename_pinyin_tokens(name: &str) -> Vec<PinyinSpanToken> {
     let runs = extract_han_runs(name);
     if runs.is_empty() {
@@ -298,20 +301,21 @@ pub(crate) fn filename_pinyin_tokens(name: &str) -> Vec<PinyinSpanToken> {
     let mut out: Vec<PinyinSpanToken> = Vec::new();
 
     for run in &runs {
-        let paths = expand_reading_paths(run);
         let k = run.len();
-        for path in &paths {
-            for start in 0..k {
-                let offset_from = run[start].byte_start;
+        for start in 0..k {
+            let offset_from = run[start].byte_start;
+            let sub_run = &run[start..];
+            let paths = expand_reading_paths(sub_run);
 
+            for path in &paths {
                 // 1) 首字母缩写前缀：如从“报”起依次发出 b, bx, bxg, bxgf。
-                let mut initials = String::with_capacity(k - start);
-                for end in start..k {
-                    initials.push(path[end].as_bytes()[0] as char);
+                let mut initials = String::with_capacity(sub_run.len());
+                for (rel, &syllable) in path.iter().enumerate() {
+                    initials.push(syllable.as_bytes()[0] as char);
                     if seen.insert(initials.clone()) {
                         out.push(PinyinSpanToken {
                             offset_from,
-                            offset_to: run[end].byte_end,
+                            offset_to: sub_run[rel].byte_end,
                             text: initials.clone(),
                         });
                     }
@@ -319,9 +323,9 @@ pub(crate) fn filename_pinyin_tokens(name: &str) -> Vec<PinyinSpanToken> {
 
                 // 2) 全拼拼接前缀：如从“报”起依次发出 b, ba, bao, baox, ..., baoxiao, ...（上限 32 字符）。
                 let mut full = String::with_capacity(PINYIN_MAX_FULL_PREFIX_CHARS);
-                'full_loop: for end in start..k {
-                    let offset_to = run[end].byte_end;
-                    for b in path[end].bytes() {
+                'full_loop: for (rel, &syllable) in path.iter().enumerate() {
+                    let offset_to = sub_run[rel].byte_end;
+                    for b in syllable.bytes() {
                         if full.len() >= PINYIN_MAX_FULL_PREFIX_CHARS {
                             break 'full_loop;
                         }
@@ -376,37 +380,44 @@ pub fn pinyin_match_char_ranges(name: &str, token: &str) -> Vec<Range<usize>> {
 
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for run in &runs {
-        let paths = expand_reading_paths(run);
         let k = run.len();
-        for path in &paths {
-            for start in 0..k {
+        for start in 0..k {
+            let sub_run = &run[start..];
+            let paths = expand_reading_paths(sub_run);
+
+            for path in &paths {
                 // 全拼前缀匹配：一旦累计拼接长度达到 needle.len() 即判定并停止扩展，
                 // 确保 "baoxiao" 只高亮 "报销" 而不会继续吞入后面的 "规范"。
+                // 对长度 <= 2 的超短查询词（如 "go"），要求完整匹配整音节（acc == needle，如 "wu"），
+                // 避免把单汉字长音节的半截 2 字母前缀（如 "公" -> "gong" 的 "go"）误高亮。
                 if needle.len() <= PINYIN_MAX_FULL_PREFIX_CHARS {
                     let mut acc = String::with_capacity(PINYIN_MAX_FULL_PREFIX_CHARS);
-                    for end in start..k {
+                    for (rel, &syllable) in path.iter().enumerate() {
                         let remaining = PINYIN_MAX_FULL_PREFIX_CHARS - acc.len();
-                        let syllable = path[end];
                         if syllable.len() <= remaining {
                             acc.push_str(syllable);
                         } else {
                             acc.push_str(&syllable[..remaining]);
                         }
                         if acc.len() >= needle.len() {
-                            if acc.starts_with(&needle) {
-                                ranges.push(run[start].byte_start..run[end].byte_end);
+                            let full_matched = if needle.len() <= 2 {
+                                acc == needle
+                            } else {
+                                acc.starts_with(&needle)
+                            };
+                            if full_matched {
+                                ranges.push(run[start].byte_start..sub_run[rel].byte_end);
                             }
                             break;
                         }
                     }
                 }
 
-                // 首字母缩写前缀匹配：长度不超过剩余字数，且逐字首字母全等。
-                if needle.len() <= k - start
-                    && (0..needle.len())
-                        .all(|off| path[start + off].as_bytes()[0] == needle_bytes[off])
+                // 首字母缩写前缀匹配：长度不超过剩余字数，且逐字首字母全等（如 "gs" -> "公司"、"bxgf" -> "报销规范"）。
+                if needle.len() <= sub_run.len()
+                    && (0..needle.len()).all(|off| path[off].as_bytes()[0] == needle_bytes[off])
                 {
-                    ranges.push(run[start].byte_start..run[start + needle.len() - 1].byte_end);
+                    ranges.push(run[start].byte_start..sub_run[needle.len() - 1].byte_end);
                 }
             }
         }
@@ -538,6 +549,42 @@ mod tests {
         assert_eq!(
             r_yh.iter().map(|r| &bank[r.clone()]).collect::<Vec<_>>(),
             vec!["银行"]
+        );
+
+        // 2 字母半截单字全拼（如 "go" 对 "公[gong]"）不应误高亮，但双字首字母 "gs" 与完整音节 "wu" 正常高亮。
+        let corp = "2026公司财务规范.docx";
+        assert!(pinyin_match_char_ranges(corp, "go").is_empty());
+        let r_gs = pinyin_match_char_ranges(corp, "gs");
+        assert_eq!(
+            r_gs.iter().map(|r| &corp[r.clone()]).collect::<Vec<_>>(),
+            vec!["公司"]
+        );
+        let r_wu = pinyin_match_char_ranges(corp, "wu");
+        assert_eq!(
+            r_wu.iter().map(|r| &corp[r.clone()]).collect::<Vec<_>>(),
+            vec!["务"]
+        );
+    }
+
+    #[test]
+    fn leading_heteronyms_do_not_starve_later_heteronyms_in_same_run() {
+        let sched_bank = token_texts("长途调度银行对账单.xlsx");
+        assert!(
+            sched_bank.contains("yinhang") && sched_bank.contains("yhdzd"),
+            "前序多音字（长、调）不应耗尽预算导致后段“银行”漏掉 yinhang/yhdzd"
+        );
+        let r = pinyin_match_char_ranges("长途调度银行对账单.xlsx", "yinhang");
+        assert_eq!(
+            r.iter()
+                .map(|span| &"长途调度银行对账单.xlsx"[span.clone()])
+                .collect::<Vec<_>>(),
+            vec!["银行"]
+        );
+
+        let report = token_texts("年度重大会计行业报告.docx");
+        assert!(
+            report.contains("hangye") && report.contains("hybg"),
+            "前序多音字（重、会）不应阻塞后段“行业报告”产出 hangye/hybg"
         );
     }
 }

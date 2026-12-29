@@ -18,9 +18,18 @@
 //!    而外部 `explorer.exe` 运行在容器外，打开目录前需优先映射回真实落盘的 VFS 路径。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+
+const AUTOSTART_CACHE_UNINIT: u8 = 0;
+const AUTOSTART_CACHE_DISABLED: u8 = 1;
+const AUTOSTART_CACHE_ENABLED: u8 = 2;
+
+/// 进程内缓存的开机自启状态，供高频 `tray::refresh_menu` 在主 UI STA 线程零阻塞读取，
+/// 彻底杜绝在 STA 线程同步 `.join()` WinRT `StartupTask` 引发消息泵重入卡死。
+static AUTOSTART_CACHE: AtomicU8 = AtomicU8::new(AUTOSTART_CACHE_UNINIT);
 
 /// 与 `AppxManifest.xml` 中 `<uap5:StartupTask TaskId="DowseStartup" />` 保持一致。
 #[cfg(target_os = "windows")]
@@ -130,8 +139,46 @@ pub fn resolve_explorer_visible_dir_with(
     dir.to_path_buf()
 }
 
-/// 查询当前系统的开机自启真实状态（MSIX 走 `StartupTask`，未打包走 `tauri-plugin-autostart`）。
-pub fn is_autostart_enabled(app: &AppHandle) -> bool {
+/// 更新进程内 `autostart_enabled` 内存缓存。
+pub fn update_cached_autostart(enabled: bool) {
+    let val = if enabled {
+        AUTOSTART_CACHE_ENABLED
+    } else {
+        AUTOSTART_CACHE_DISABLED
+    };
+    AUTOSTART_CACHE.store(val, Ordering::Release);
+}
+
+fn decode_cached_autostart(raw: u8, fallback_user_disabled: bool) -> bool {
+    match raw {
+        AUTOSTART_CACHE_ENABLED => true,
+        AUTOSTART_CACHE_DISABLED => false,
+        _ => !fallback_user_disabled,
+    }
+}
+
+/// 零 I/O、零 WinRT 阻塞读取内存缓存的开机自启状态（专供主 UI STA 线程的 `tray::refresh_menu` 调用）。
+/// 启动首帧后台探测尚未返回前，按 `!config.autostart_user_disabled` 给出瞬时初值，探测完成后会自动刷新菜单。
+pub fn is_autostart_enabled_cached(app: &AppHandle) -> bool {
+    let raw = AUTOSTART_CACHE.load(Ordering::Acquire);
+    if raw != AUTOSTART_CACHE_UNINIT {
+        return raw == AUTOSTART_CACHE_ENABLED;
+    }
+    let user_disabled = app
+        .try_state::<crate::config::ConfigState>()
+        .map(|cfg| cfg.get().autostart_user_disabled)
+        .unwrap_or(false);
+    decode_cached_autostart(raw, user_disabled)
+}
+
+/// 在后台工作线程查询操作系统真实的开机自启状态，并同步刷新内存缓存。
+pub fn refresh_autostart_cache(app: &AppHandle) -> bool {
+    let enabled = query_autostart_enabled_uncached(app);
+    update_cached_autostart(enabled);
+    enabled
+}
+
+fn query_autostart_enabled_uncached(app: &AppHandle) -> bool {
     #[cfg(target_os = "windows")]
     if is_packaged() {
         return query_msix_startup_enabled().unwrap_or(false);
@@ -139,8 +186,20 @@ pub fn is_autostart_enabled(app: &AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
-/// 切换开机自启状态（MSIX 走 `StartupTask`，未打包走 `tauri-plugin-autostart`）。
+/// 切换开机自启状态（MSIX 走 `StartupTask`，未打包走 `tauri-plugin-autostart`），
+/// 并在返回前同步刷新内存缓存。应在后台工作线程（`spawn_blocking`）中调用。
 pub fn set_autostart_enabled(app: &AppHandle, enable: bool) -> Result<(), String> {
+    let res = set_autostart_enabled_uncached(app, enable);
+    match &res {
+        Ok(()) => update_cached_autostart(enable),
+        Err(_) => {
+            let _ = refresh_autostart_cache(app);
+        }
+    }
+    res
+}
+
+fn set_autostart_enabled_uncached(app: &AppHandle, enable: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     if is_packaged() {
         return set_msix_startup_enabled(enable);
@@ -288,6 +347,25 @@ mod tests {
         assert_eq!(
             resolve_explorer_visible_dir_with(&custom_drive_dir, Some(&local), Some(pfn)),
             custom_drive_dir
+        );
+    }
+
+    #[test]
+    fn autostart_cache_decodes_fallback_and_updates_atomically() {
+        assert!(decode_cached_autostart(AUTOSTART_CACHE_UNINIT, false));
+        assert!(!decode_cached_autostart(AUTOSTART_CACHE_UNINIT, true));
+        assert!(decode_cached_autostart(AUTOSTART_CACHE_ENABLED, true));
+        assert!(!decode_cached_autostart(AUTOSTART_CACHE_DISABLED, false));
+
+        update_cached_autostart(true);
+        assert_eq!(
+            AUTOSTART_CACHE.load(Ordering::Acquire),
+            AUTOSTART_CACHE_ENABLED
+        );
+        update_cached_autostart(false);
+        assert_eq!(
+            AUTOSTART_CACHE.load(Ordering::Acquire),
+            AUTOSTART_CACHE_DISABLED
         );
     }
 }

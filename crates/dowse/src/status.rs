@@ -115,7 +115,7 @@ mod tests {
 
         let status = index_status(index_dir.path())?;
         assert_eq!(status.num_docs, 1);
-        assert_eq!(status.roots, vec![target_dir.path().to_path_buf()]);
+        assert_eq!(status.roots, vec![target_dir.path().canonicalize()?]);
         assert!(status.disk_size_bytes > 0, "刚建的索引落盘体积不应为 0");
         assert!(status.last_updated.is_some());
         Ok(())

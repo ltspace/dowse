@@ -230,7 +230,8 @@
 		'recent_files',
 		'search',
 		'preview',
-		'read_file_chunk'
+		'read_file_chunk',
+		'index_status'
 	] as const;
 	const MCP_PROMPTS = [
 		'inspect-latest-screenshot',
@@ -444,6 +445,10 @@
 		if (rootsBusy || storageMigrating) return;
 		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
 		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) {
+			tick().then(() => cardEl?.focus());
+			return;
+		}
 		pendingAddDir = dir;
 	}
 

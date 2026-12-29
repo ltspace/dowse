@@ -95,6 +95,7 @@
 	let previewSegments = $state<TextSegment[] | null>(null);
 	let previewWindows = $state<PreviewWindow[]>([]);
 	let activePreviewWindowIdx = $state(0);
+	let lastPreviewPath = $state('');
 	let lineEditor = $state<string | null>(null);
 	let previewLoading = $state(false);
 	let rebuildState = $state<'idle' | 'rebuilding' | 'error'>('idle');
@@ -216,8 +217,13 @@
 	const SPLIT_RATIO_KEY = 'dowse:results-preview-split';
 
 	let selectedHit = $derived(hits[selectedIndex] ?? null);
+	let isPreviewForSelected = $derived(
+		selectedHit !== null && selectedHit.path === lastPreviewPath
+	);
 	let currentPreviewWindow = $derived(
-		previewWindows[activePreviewWindowIdx] ?? previewWindows[0] ?? null
+		isPreviewForSelected
+			? (previewWindows[activePreviewWindowIdx] ?? previewWindows[0] ?? null)
+			: null
 	);
 	let totalPages = $derived(pageCount(totalHits));
 
@@ -403,7 +409,6 @@
 
 	// 选中行变了就换一份更长的预览上下文；轻微防抖避免按住方向键连续刷。
 	let previewToken = 0;
-	let lastPreviewPath = '';
 	$effect(() => {
 		const hit = selectedHit;
 		const q = query;
@@ -417,6 +422,8 @@
 		}
 		if (hit.path !== lastPreviewPath) {
 			lastPreviewPath = hit.path;
+			previewSegments = null;
+			previewWindows = [];
 			activePreviewWindowIdx = 0;
 		}
 		previewLoading = true;
@@ -531,6 +538,7 @@
 	async function pickDirectoryAndRebuild() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogPickIndexFolder });
 		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
 		inspectModal = { dir, mode: 'rebuild' };
 	}
 
@@ -653,7 +661,7 @@
 			if (e.ctrlKey && e.shiftKey && e.key === 'Enter' && selectedHit) {
 				e.preventDefault();
 				flashShortcutKey('open');
-				openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+				void openSelectedAtLine();
 				return;
 			}
 		}
@@ -670,6 +678,7 @@
 	async function pickDirectoryAndAddRoot() {
 		const dir = await open({ directory: true, multiple: false, title: t.dialogAddFolder });
 		if (!dir || Array.isArray(dir)) return;
+		if (!(await api.confirmDriveRootIfNeeded(dir))) return;
 		inspectModal = { dir, mode: 'add' };
 	}
 
@@ -747,6 +756,27 @@
 			.catch((err) => showToast(t.toastOpenFailed(String(err))));
 	}
 
+	async function openSelectedAtLine() {
+		const hit = selectedHit;
+		if (!hit) return;
+		const targetPath = hit.path;
+		const currentQuery = query;
+		let line: number | null = currentPreviewWindow?.line ?? hit.first_line ?? null;
+		if (
+			line === null &&
+			(previewLoading || hit.path !== lastPreviewPath) &&
+			currentQuery.trim().length > 0
+		) {
+			try {
+				const fresh = await api.preview(targetPath, currentQuery);
+				line = fresh?.windows?.[0]?.line ?? null;
+			} catch {
+				// Fall back to line = null so open_file_at_line still opens the file.
+			}
+		}
+		openAtLine(targetPath, line);
+	}
+
 	function stepPreviewWindow(delta: 1 | -1) {
 		if (previewWindows.length <= 1) return;
 		activePreviewWindowIdx =
@@ -762,7 +792,7 @@
 	function copySelectedPath() {
 		if (!selectedHit) return;
 		api
-			.copyText(selectedHit.path)
+			.copyText(selectedHit.display_path || selectedHit.path)
 			.then(() => showToast(t.toastPathCopied))
 			.catch(() => showToast(t.toastCopyFailed));
 	}
@@ -974,7 +1004,7 @@
 			if (e.ctrlKey && e.shiftKey) {
 				flashShortcutKey('open');
 				if (selectedHit) {
-					openAtLine(selectedHit.path, currentPreviewWindow?.line ?? null);
+					void openSelectedAtLine();
 				}
 			} else if (e.ctrlKey) {
 				flashShortcutKey('reveal');
@@ -1497,11 +1527,11 @@
 			<div class="preview-col">
 				<PreviewPane
 					hit={selectedHit}
-					segments={previewSegments}
-					windows={previewWindows}
-					activeWindowIdx={activePreviewWindowIdx}
+					segments={isPreviewForSelected ? previewSegments : null}
+					windows={isPreviewForSelected ? previewWindows : []}
+					activeWindowIdx={isPreviewForSelected ? activePreviewWindowIdx : 0}
 					{lineEditor}
-					loading={previewLoading}
+					loading={previewLoading || (selectedHit !== null && !isPreviewForSelected)}
 					ocrRunning={indexingPhase === 'ocr'}
 					onselectwindow={(idx) => (activePreviewWindowIdx = idx)}
 					onopenatline={(path, line) => openAtLine(path, line)}

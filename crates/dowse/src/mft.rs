@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{FSCTL_ENUM_USN_DATA, MFT_ENUM_DATA_V0};
@@ -91,6 +91,11 @@ pub(crate) fn enumerate_with_skip_cloud(
     // FrnTable 仍保留它们（用户日后把云盘文件下载到本地时 USN 事件要靠它拼路径），
     // 但返回给全量建索引的文件清单会在开启 `skip_cloud_placeholders` 时跳过它们及其子树。
     let mut cloud_frns: HashSet<u64> = HashSet::new();
+    // 记录携带 FILE_ATTRIBUTE_REPARSE_POINT (0x400) 的 FRN：普通本地文件无此位，MFT 扫描全程零额外系统调用；
+    // 待 retain_in_scope 缩减到监听根内部后，仅对范围内的重解析点调用 cloud::is_symlink_path 过滤符号链接与联接点，
+    // 同时完整放行 OneDrive / iCloud 已水合的正常 CFAPI 云盘文件。
+    const FILE_ATTRIBUTE_REPARSE_POINT_BIT: u32 = 0x0000_0400;
+    let mut reparse_frns: HashSet<u64> = HashSet::new();
 
     loop {
         let input = MFT_ENUM_DATA_V0 {
@@ -135,10 +140,13 @@ pub(crate) fn enumerate_with_skip_cloud(
             }
             let slice = &buf[offset..offset + record_length];
             if let Some(record) = parse_usn_record_v2_bytes(slice) {
-                if parse_usn_record_v2_file_attributes(slice)
-                    .is_some_and(crate::cloud::is_cloud_placeholder_attrs)
-                {
-                    cloud_frns.insert(record.frn);
+                if let Some(attrs) = parse_usn_record_v2_file_attributes(slice) {
+                    if crate::cloud::is_cloud_placeholder_attrs(attrs) {
+                        cloud_frns.insert(record.frn);
+                    }
+                    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT_BIT) != 0 {
+                        reparse_frns.insert(record.frn);
+                    }
                 }
                 table.upsert(
                     record.frn,
@@ -155,6 +163,32 @@ pub(crate) fn enumerate_with_skip_cloud(
     }
 
     table.retain_in_scope();
+
+    if !reparse_frns.is_empty() {
+        let mut candidates: Vec<(u64, PathBuf)> = reparse_frns
+            .into_iter()
+            .filter_map(|frn| table.reconstruct_path(frn).map(|p| (frn, p)))
+            .collect();
+        // 由浅到深判定：若祖先目录已确认为目录联接点（Junction）或符号链接，直接连同其子树一并剔除，
+        // 既不在 FrnTable 挂载联接点子树，也避免通过联接点打开其内部目标路径。
+        candidates.sort_by_key(|(_, p)| p.as_os_str().len());
+        let mut blocked_symlinks: HashSet<u64> = HashSet::new();
+        for (frn, full_path) in candidates {
+            if (!blocked_symlinks.is_empty()
+                && table.any_in_chain_matches(frn, |id| blocked_symlinks.contains(&id)))
+                || crate::cloud::is_symlink_path(&full_path)
+            {
+                blocked_symlinks.insert(frn);
+            }
+        }
+        if !blocked_symlinks.is_empty() {
+            for frn in blocked_symlinks {
+                table.remove(frn);
+            }
+            table.retain_in_scope();
+        }
+    }
+
     let matched = table.entry_count();
 
     let mut files = Vec::with_capacity(matched);
@@ -176,9 +210,9 @@ pub(crate) fn enumerate_with_skip_cloud(
     Ok((table, files, MftEnumerationStats { scanned, matched }))
 }
 
-/// 打开一个目录/文件句柄，查出它的 64 位 FRN——用来给注册根本身在 FrnTable
-/// 里登记锚点。`FILE_FLAG_BACKUP_SEMANTICS` 是打开目录句柄的必要条件。
-fn resolve_frn(path: &Path) -> Result<u64> {
+/// 打开一个目录/文件句柄，查出它的 64 位 FRN——用来给注册根本身及运行期移入的子目录在 FrnTable
+/// 里登记锚点/节点。`FILE_FLAG_BACKUP_SEMANTICS` 是打开目录句柄的必要条件。
+pub(crate) fn resolve_frn(path: &Path) -> Result<u64> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path
         .as_os_str()
@@ -186,17 +220,29 @@ fn resolve_frn(path: &Path) -> Result<u64> {
         .chain(std::iter::once(0))
         .collect();
 
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     let handle = unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_GENERIC_READ.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            0,
+            share,
             None,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS,
             None,
         )
     }
+    .or_else(|_| unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_GENERIC_READ.0,
+            share,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    })
     .map_err(|e| anyhow::anyhow!("打开句柄失败: {e}"))?;
     let _guard = VolumeHandleGuard(handle);
 

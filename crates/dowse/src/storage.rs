@@ -14,12 +14,17 @@
 //! 整体迁走，避免把数百 MB～数 GB 的索引和 OCR 缓存压在系统盘。
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
 use crate::indexer::remove_dir_all_retrying;
-use crate::meta::{IndexMetaState, best_effort_normalize, inspect_index_meta, same_root_path};
+use crate::meta::{
+    IndexMetaState, acquire_writer_lock, best_effort_normalize, inspect_index_meta,
+    is_safe_generation_id, lexical_same_path, meta_lock_sibling_path, path_is_same_or_inside,
+    same_root_path, writer_lock_sibling_path,
+};
 
 /// 迁移前要求目标卷额外预留的安全余量（16 MiB），避免目标盘被塞到 0 字节导致
 /// tantivy 打开索引或后续写入立即失败。
@@ -78,6 +83,65 @@ pub fn rules_sibling_path(index_dir: &Path) -> PathBuf {
 /// 返回 `index_dir` 对应的 OCR 队列兄弟文件路径（`<index_dir>-ocr-queue.json`）。
 pub fn ocr_queue_sibling_path(index_dir: &Path) -> PathBuf {
     index_dir.with_file_name(format!("{}-ocr-queue.json", index_stem(index_dir)))
+}
+
+/// 返回 `index_dir` 对应的 OCR WinRT 在途崩溃账本兄弟文件路径（`<index_dir>-ocr-inflight.json`）。
+pub(crate) fn ocr_inflight_sibling_path(index_dir: &Path) -> PathBuf {
+    index_dir.with_file_name(format!("{}-ocr-inflight.json", index_stem(index_dir)))
+}
+
+/// 返回 `index_dir` 对应的半清理残留标记文件路径（`<index_dir>-abandoned.marker`）。
+pub(crate) fn abandoned_marker_sibling_path(index_dir: &Path) -> PathBuf {
+    index_dir.with_file_name(format!("{}-abandoned.marker", index_stem(index_dir)))
+}
+
+fn is_atomic_sibling_tmp_filename(name: &str, stem: &str) -> bool {
+    let Some(after_dot) = name.strip_prefix('.') else {
+        return false;
+    };
+    if !after_dot.contains(".tmp.") {
+        return false;
+    }
+    if after_dot.len() <= stem.len() {
+        return false;
+    }
+    if !after_dot.is_char_boundary(stem.len()) {
+        return false;
+    }
+    let prefix_ok = if cfg!(windows) {
+        after_dot[..stem.len()].eq_ignore_ascii_case(stem)
+    } else {
+        &after_dot[..stem.len()] == stem
+    };
+    prefix_ok && after_dot.as_bytes().get(stem.len()) == Some(&b'-')
+}
+
+fn is_sibling_artifact_filename(name: &str, stem: &str) -> bool {
+    if name.starts_with(MIGRATE_STAGING_PREFIX) || is_atomic_sibling_tmp_filename(name, stem) {
+        return true;
+    }
+    for suffix in [
+        "-meta.json",
+        "-rules.json",
+        "-ocr-queue.json",
+        "-ocr-inflight.json",
+        "-writer.lock",
+        "-meta.lock",
+        "-abandoned.marker",
+    ] {
+        if name.len() == stem.len() + suffix.len() && name.is_char_boundary(stem.len()) {
+            let (lhs, rhs) = name.split_at(stem.len());
+            let matched = if cfg!(windows) {
+                lhs.eq_ignore_ascii_case(stem) && rhs.eq_ignore_ascii_case(suffix)
+            } else {
+                lhs == stem && rhs == suffix
+            };
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 统计指定 `index_dir` 及其 3 个兄弟元数据/规则/OCR 缓存文件的落盘占用。
@@ -174,16 +238,83 @@ pub fn available_disk_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
-/// 从 `config.json`（固定位于默认数据目录）中读取可选的自定义 `storage_dir`。
-/// 配置文件不存在、解析失败或字段为空白时返回 `None`（使用默认存储目录）。
-pub fn read_configured_storage_dir(config_path: &Path) -> Option<PathBuf> {
-    let bytes = std::fs::read(config_path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let raw = value.get("storage_dir")?.as_str()?.trim();
-    if raw.is_empty() {
-        return None;
+/// 从 `config.json`（固定位于默认数据目录）中严格读取可选的自定义 `storage_dir`。
+///
+/// - 配置文件不存在（`NotFound`）→ `Ok(None)`；
+/// - 遇到并发写入瞬时文件锁冲突或半写 JSON 解析失败时，短退避重试 4 次 × 15ms；
+/// - 重试后仍 I/O 失败或 JSON 损坏 → 返回 `Err`，供需要严格防回退的调用方识别。
+pub fn try_read_configured_storage_dir(config_path: &Path) -> Result<Option<PathBuf>> {
+    const RETRIES: usize = 4;
+    const RETRY_DELAY: Duration = Duration::from_millis(15);
+
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..=RETRIES {
+        match std::fs::read(config_path) {
+            Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(value) => {
+                    let Some(field) = value.get("storage_dir") else {
+                        return Ok(None);
+                    };
+                    if field.is_null() {
+                        return Ok(None);
+                    }
+                    let Some(raw) = field.as_str() else {
+                        bail!(
+                            "配置文件 {} 中的 storage_dir 不是字符串",
+                            config_path.display()
+                        );
+                    };
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(Some(PathBuf::from(trimmed)));
+                }
+                Err(err) => {
+                    last_err = Some(
+                        anyhow::Error::new(err)
+                            .context(format!("解析配置文件 JSON 失败: {}", config_path.display())),
+                    );
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                last_err = Some(
+                    anyhow::Error::new(err)
+                        .context(format!("读取配置文件失败: {}", config_path.display())),
+                );
+            }
+        }
+        if attempt < RETRIES {
+            std::thread::sleep(RETRY_DELAY);
+        }
     }
-    Some(PathBuf::from(raw))
+    Err(last_err.expect("重试循环至少记录一次错误"))
+}
+
+/// 从 `config.json`（固定位于默认数据目录）中读取可选的自定义 `storage_dir`。
+/// 配置文件不存在、解析失败或字段为空白时返回 `None`（若文件存在但重试后仍读取/解析失败，记录告警日志）。
+pub fn read_configured_storage_dir(config_path: &Path) -> Option<PathBuf> {
+    match try_read_configured_storage_dir(config_path) {
+        Ok(dir) => dir,
+        Err(err) => {
+            crate::diag::log_warn(
+                "storage",
+                format!("读取存储目录配置失败（已短退避重试，回退默认路径）: {err:#}"),
+            );
+            None
+        }
+    }
+}
+
+/// 严格版索引目录解析：当 `config.json` 存在但因权限/损坏无法读取时返回 `Err`，
+/// 防止调用方在配置读取异常时静默回退到系统盘新建第二份索引。
+pub fn try_resolve_index_dir(default_data_dir: &Path) -> Result<PathBuf> {
+    let config_path = default_data_dir.join("config.json");
+    match try_read_configured_storage_dir(&config_path)? {
+        Some(custom_storage) => Ok(custom_storage.join("index")),
+        None => Ok(default_data_dir.join("index")),
+    }
 }
 
 /// 桌面端、CLI、MCP 共用的索引目录解析规则：
@@ -198,25 +329,6 @@ pub fn resolve_index_dir(default_data_dir: &Path) -> PathBuf {
     }
 }
 
-/// 路径归一化后判断是否 `candidate` 等于 `base` 或位于 `base` 内部（Windows 忽略大小写）。
-fn path_is_same_or_inside(candidate: &Path, base: &Path) -> bool {
-    let cand = normalize_for_compare(candidate);
-    let base = normalize_for_compare(base);
-    cand == base || cand.starts_with(&base)
-}
-
-fn normalize_for_compare(path: &Path) -> PathBuf {
-    let normalized = best_effort_normalize(path);
-    #[cfg(windows)]
-    {
-        PathBuf::from(normalized.to_string_lossy().to_lowercase())
-    }
-    #[cfg(not(windows))]
-    {
-        normalized
-    }
-}
-
 /// 预计算并缓存索引产物路径的快速过滤器。
 ///
 /// 避免遍历/补扫数万文件时反复对 `index_dir` 与不存在的兄弟文件（如 `-rules.json` /
@@ -225,146 +337,74 @@ fn normalize_for_compare(path: &Path) -> PathBuf {
 #[derive(Debug, Clone)]
 pub(crate) struct StorageFilter {
     index_dir_norm: PathBuf,
-    meta_norm: PathBuf,
-    rules_norm: PathBuf,
-    ocr_norm: PathBuf,
-    meta_name_lower: String,
-    rules_name_lower: String,
-    ocr_name_lower: String,
+    stem: String,
     storage_parent_norm: Option<PathBuf>,
 }
 
 impl StorageFilter {
     pub(crate) fn new(index_dir: &Path) -> Self {
-        let meta = meta_sibling_path(index_dir);
-        let rules = rules_sibling_path(index_dir);
-        let ocr = ocr_queue_sibling_path(index_dir);
-        let name_lower = |p: &Path| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|s| {
-                    if cfg!(windows) {
-                        s.to_ascii_lowercase()
-                    } else {
-                        s.to_string()
-                    }
-                })
-                .unwrap_or_default()
-        };
+        let index_dir_norm = best_effort_normalize(index_dir);
+        let stem = index_stem(index_dir).to_string();
+        let storage_parent_norm = index_dir_norm.parent().map(Path::to_path_buf);
         Self {
-            index_dir_norm: normalize_for_compare(index_dir),
-            meta_name_lower: name_lower(&meta),
-            rules_name_lower: name_lower(&rules),
-            ocr_name_lower: name_lower(&ocr),
-            meta_norm: normalize_for_compare(&meta),
-            rules_norm: normalize_for_compare(&rules),
-            ocr_norm: normalize_for_compare(&ocr),
-            storage_parent_norm: index_dir.parent().map(normalize_for_compare),
+            index_dir_norm,
+            stem,
+            storage_parent_norm,
         }
     }
 
     /// 一次性判断 `root` 是否与当前索引存储目录（或其兄弟元数据文件）存在包含/重叠关系。
-    /// 若返回 `false`，遍历 `root` 下的任何子文件都绝不可能命中索引产物，可跳过逐文件检查。
     pub(crate) fn overlaps_root(&self, root: &Path) -> bool {
-        let root_norm = normalize_for_compare(root);
-        if self.index_dir_norm.starts_with(&root_norm)
-            || root_norm.starts_with(&self.index_dir_norm)
+        let root_norm = best_effort_normalize(root);
+        if path_is_same_or_inside(&self.index_dir_norm, &root_norm)
+            || path_is_same_or_inside(&root_norm, &self.index_dir_norm)
         {
             return true;
         }
         if let Some(sp) = &self.storage_parent_norm
-            && (sp.starts_with(&root_norm) || root_norm.starts_with(sp))
+            && (path_is_same_or_inside(sp, &root_norm) || path_is_same_or_inside(&root_norm, sp))
         {
             return true;
         }
         false
     }
 
-    /// 判断路径是否为当前索引存储产物；先按文件名/纯路径快速短路，尽量避免系统调用。
-    pub(crate) fn is_artifact(&self, path: &Path) -> bool {
-        let cand_raw_lower = if cfg!(windows) {
-            PathBuf::from(crate::display_path(&path.to_string_lossy()).to_ascii_lowercase())
-        } else {
-            PathBuf::from(crate::display_path(&path.to_string_lossy()))
-        };
-        if cand_raw_lower == self.index_dir_norm || cand_raw_lower.starts_with(&self.index_dir_norm)
+    fn matches_normalized_target(&self, candidate: &Path) -> bool {
+        if path_is_same_or_inside(candidate, &self.index_dir_norm) {
+            return true;
+        }
+        if let Some(name) = candidate.file_name().and_then(|n| n.to_str())
+            && is_sibling_artifact_filename(name, &self.stem)
+            && let (Some(sp), Some(parent)) = (&self.storage_parent_norm, candidate.parent())
+            && (lexical_same_path(parent, sp) || same_root_path(parent, sp))
         {
             return true;
         }
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            let check_name = if cfg!(windows) {
-                name.to_ascii_lowercase()
-            } else {
-                name.to_string()
-            };
-            let matches_sibling = check_name == self.meta_name_lower
-                || check_name == self.rules_name_lower
-                || check_name == self.ocr_name_lower
-                || name.starts_with(MIGRATE_STAGING_PREFIX);
-            if matches_sibling {
-                let norm = normalize_for_compare(path);
-                if norm == self.meta_norm || norm == self.rules_norm || norm == self.ocr_norm {
-                    return true;
-                }
-                if let (Some(sp), Some(parent)) = (&self.storage_parent_norm, norm.parent())
-                    && parent == sp.as_path()
-                    && name.starts_with(MIGRATE_STAGING_PREFIX)
-                {
-                    return true;
-                }
-            }
+        false
+    }
+
+    /// 判断路径是否为当前索引存储产物；若路径是符号链接，先 `canonicalize()` 展开后再比对，
+    /// 防止攻击者用任意文件名的软链指向 `index-ocr-queue.json` 等兄弟文件绕过文件名短路。
+    pub(crate) fn is_artifact(&self, path: &Path) -> bool {
+        if self.matches_normalized_target(path) {
+            return true;
         }
-        let norm = normalize_for_compare(path);
-        norm == self.index_dir_norm || norm.starts_with(&self.index_dir_norm)
+        if crate::cloud::is_symlink_path(path)
+            && let Ok(canon) = path.canonicalize()
+            && self.matches_normalized_target(&canon)
+        {
+            return true;
+        }
+        let norm = best_effort_normalize(path);
+        self.matches_normalized_target(&norm)
     }
 }
 
 /// 判断给定路径是否属于当前 `index_dir` 自身的存储产物（`index/` 目录及其内部文件、
-/// `<stem>-meta.json`、`<stem>-rules.json`、`<stem>-ocr-queue.json`，以及迁移期
-/// 暂存文件）。
-///
-/// 当用户把自定义存储目录放在某个已索引根目录内部（例如索引 `D:\Work` 又把索引存到
-/// `D:\Work\dowse-data`）时，遍历与实时监听都通过此判定自动跳过自身产物，避免无限
-/// 自我索引与实时监听死循环。
+/// `<stem>-meta.json`、`<stem>-rules.json`、`<stem>-ocr-queue.json`、锁文件、原子写
+/// `.{stem}-*.tmp.*` 临时文件、废弃标记以及指向上述产物的符号链接）。
 pub fn is_storage_artifact(path: &Path, index_dir: &Path) -> bool {
-    if path_is_same_or_inside(path, index_dir) {
-        return true;
-    }
-    let meta = meta_sibling_path(index_dir);
-    let rules = rules_sibling_path(index_dir);
-    let ocr = ocr_queue_sibling_path(index_dir);
-    let Some(cand_name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let eq_name = |target: &Path| {
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|t| {
-                if cfg!(windows) {
-                    t.eq_ignore_ascii_case(cand_name)
-                } else {
-                    t == cand_name
-                }
-            })
-    };
-    let is_staging = cand_name.starts_with(MIGRATE_STAGING_PREFIX);
-    if !eq_name(&meta) && !eq_name(&rules) && !eq_name(&ocr) && !is_staging {
-        return false;
-    }
-    if (eq_name(&meta) && same_root_path(path, &meta))
-        || (eq_name(&rules) && same_root_path(path, &rules))
-        || (eq_name(&ocr) && same_root_path(path, &ocr))
-    {
-        return true;
-    }
-    if is_staging
-        && let (Some(storage_parent), Some(path_parent)) = (index_dir.parent(), path.parent())
-        && same_root_path(path_parent, storage_parent)
-    {
-        return true;
-    }
-    false
+    StorageFilter::new(index_dir).is_artifact(path)
 }
 
 fn is_tantivy_lock_file(name: &str) -> bool {
@@ -372,24 +412,40 @@ fn is_tantivy_lock_file(name: &str) -> bool {
 }
 
 /// 递归复制索引目录，跳过 tantivy 的瞬态 `.tantivy-*.lock` 锁文件，返回累计复制字节数。
-/// 若提供了 `active_generation`，仅复制 `generations/<active_generation>`，自动跳过
-/// 未清理的旧代际或异常中断的暂存代际（Issue #52 + #71）。
+/// - 若提供了 `active_generation`，先校验代际标识合法性，仅复制 `generations/<active_generation>`；
+/// - 若 `active_generation == None`（旧版平铺索引），自动跳过 `generations` 子目录，防止把残留失败暂存代际一并迁走。
 fn copy_index_dir_recursive(
     src: &Path,
     dst: &Path,
     active_generation: Option<&str>,
 ) -> Result<u64> {
     if let Some(gen_id) = active_generation {
-        let src_gen = crate::meta::generation_dir(src, gen_id);
-        if src_gen.is_dir() {
-            let dst_gen = crate::meta::generation_dir(dst, gen_id);
-            return copy_index_dir_recursive(&src_gen, &dst_gen, None);
+        if !is_safe_generation_id(gen_id) {
+            bail!("源索引元数据中的代际标识非法: {gen_id:?}");
         }
+        let src_gen = crate::meta::generation_dir(src, gen_id);
+        if !src_gen.is_dir() {
+            bail!("源索引激活代际目录不存在，校验失败: {}", src_gen.display());
+        }
+        let dst_gen = crate::meta::generation_dir(dst, gen_id);
+        return copy_single_tantivy_tree(&src_gen, &dst_gen, false);
     }
+    copy_single_tantivy_tree(src, dst, true)
+}
+
+fn copy_single_tantivy_tree(src: &Path, dst: &Path, skip_generations_subdir: bool) -> Result<u64> {
     std::fs::create_dir_all(dst)
         .with_context(|| format!("创建目标索引暂存目录失败: {}", dst.display()))?;
     let mut copied = 0u64;
-    for entry in WalkDir::new(src).min_depth(1) {
+    let walker = WalkDir::new(src)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| {
+            !(skip_generations_subdir
+                && e.depth() == 1
+                && e.file_name().to_string_lossy() == crate::meta::GENERATIONS_SUBDIR)
+        });
+    for entry in walker {
         let entry = entry.with_context(|| format!("读取源索引目录失败: {}", src.display()))?;
         let rel = entry
             .path()
@@ -419,6 +475,24 @@ fn copy_index_dir_recursive(
         }
     }
     Ok(copied)
+}
+
+fn cleanup_sibling_atomic_tmps(index_dir: &Path, warnings: &mut Vec<String>) {
+    let stem = index_stem(index_dir);
+    let Some(parent) = index_dir.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        if let Some(name) = entry.file_name().to_str()
+            && is_atomic_sibling_tmp_filename(name, stem)
+            && let Err(err) = std::fs::remove_file(entry.path())
+        {
+            warnings.push(format!("{}: {err}", entry.path().display()));
+        }
+    }
 }
 
 fn dir_has_entries(dir: &Path) -> Result<bool> {
@@ -495,7 +569,14 @@ pub fn migrate_storage_files(
         bail!("不能将索引迁移到当前索引目录内部或重叠嵌套路径");
     }
 
-    // 1. 确保目标存储目录存在且可写。
+    // 0. 获取源索引排他写入锁（若源父目录已存在），防止迁移复制期间后台监听或重建并发写入。
+    let _old_writer_lock = if old_index_dir.parent().is_some_and(Path::exists) {
+        Some(acquire_writer_lock(old_index_dir)?)
+    } else {
+        None
+    };
+
+    // 1. 确保目标存储目录存在且可写，并获取目标侧排他写入锁。
     std::fs::create_dir_all(new_storage_dir)
         .with_context(|| format!("无法创建目标存储目录: {}", new_storage_dir.display()))?;
     let probe_path = new_storage_dir.join(format!("{MIGRATE_STAGING_PREFIX}probe"));
@@ -503,8 +584,30 @@ pub fn migrate_storage_files(
         .with_context(|| format!("目标目录不可写: {}", new_storage_dir.display()))?;
     let _ = std::fs::remove_file(&probe_path);
 
-    // 2. 拒绝覆盖目标位置已有索引，避免静默抹掉另一份现存数据。
+    let _new_writer_lock = acquire_writer_lock(new_index_dir)?;
+
+    // 2. 自愈检测：若目标位置存在上次迁出时因外部只读句柄占用留下的 `<stem>-abandoned.marker`
+    //    且当前并无活跃 `<stem>-meta.json`，先自动重试清扫残留旧目录并移除 marker（RED-IDX-06）。
     let new_meta = meta_sibling_path(new_index_dir);
+    let new_abandoned_marker = abandoned_marker_sibling_path(new_index_dir);
+    if new_abandoned_marker.exists() && !new_meta.exists() {
+        if new_index_dir.exists() {
+            remove_dir_all_retrying(new_index_dir).with_context(|| {
+                format!(
+                    "目标目录残留上次迁出未释放的旧索引文件且仍被外部进程（如 MCP）占用，请关闭占用进程后重试: {}",
+                    new_index_dir.display()
+                )
+            })?;
+        }
+        let mut ignored = Vec::new();
+        cleanup_sibling_atomic_tmps(new_index_dir, &mut ignored);
+        let _ = std::fs::remove_file(rules_sibling_path(new_index_dir));
+        let _ = std::fs::remove_file(ocr_queue_sibling_path(new_index_dir));
+        let _ = std::fs::remove_file(ocr_inflight_sibling_path(new_index_dir));
+        let _ = std::fs::remove_file(&new_abandoned_marker);
+    }
+
+    // 拒绝覆盖目标位置已有活跃索引，避免静默抹掉另一份现存数据。
     if dir_has_entries(new_index_dir)? || new_meta.exists() {
         bail!(
             "目标目录已存在索引数据（{}），请选择空白目录或先手动清理后再迁移",
@@ -527,18 +630,44 @@ pub fn migrate_storage_files(
         );
     }
 
-    // 4. 采集源侧校验基线（在复制前先记录源索引是否有效、根列表、激活代际与文档数）。
-    let old_valid_roots = match inspect_index_meta(old_index_dir) {
-        Ok(IndexMetaState::Valid(roots)) => Some(roots),
-        _ => None,
+    // 4. 采集源侧校验基线（用 `?` 传播元数据 I/O 错误，校验代际标识，不静默吞错）。
+    let old_meta_state = inspect_index_meta(old_index_dir)?;
+    let old_loaded_meta = match &old_meta_state {
+        IndexMetaState::Missing => None,
+        IndexMetaState::Valid(_) | IndexMetaState::NeedsRebuild => {
+            Some(crate::meta::load_meta(old_index_dir).context("源索引元数据校验失败")?)
+        }
     };
-    let old_active_generation = crate::meta::load_meta(old_index_dir)
-        .ok()
-        .and_then(|m| m.active_generation);
+    if let Some(ref m) = old_loaded_meta
+        && let Some(ref gen_id) = m.active_generation
+        && !is_safe_generation_id(gen_id)
+    {
+        bail!("源索引元数据中的代际标识非法，迁移校验失败: {gen_id:?}");
+    }
+    let old_active_generation = old_loaded_meta
+        .as_ref()
+        .and_then(|m| m.active_generation.clone());
+    let old_valid_roots = match old_meta_state {
+        IndexMetaState::Valid(roots) => Some(roots),
+        IndexMetaState::NeedsRebuild => {
+            if let Some(ref m) = old_loaded_meta
+                && m.schema_version == crate::meta::SCHEMA_VERSION
+            {
+                bail!(
+                    "源索引目录损坏（缺少有效的 Tantivy 元数据文件），迁移校验失败: {}",
+                    old_index_dir.display()
+                );
+            }
+            None
+        }
+        IndexMetaState::Missing => None,
+    };
     let old_doc_count = if old_valid_roots.is_some() {
-        crate::Searcher::open(old_index_dir)
-            .ok()
-            .map(|s| s.num_docs())
+        Some(
+            crate::Searcher::open(old_index_dir)
+                .context("源索引打开校验失败")?
+                .num_docs(),
+        )
     } else {
         None
     };
@@ -669,21 +798,18 @@ pub fn migrate_storage_files(
     }
 }
 
-/// 切换配置并释放旧句柄后，尽力清理旧位置的索引目录和 3 个兄弟状态文件。
+/// 切换配置并释放旧句柄后，尽力清理旧位置的索引目录和兄弟状态/临时文件。
 ///
-/// 清理失败（例如外部 CLI/MCP 进程仍持有旧索引 mmap 句柄）不会破坏已生效的迁移，
-/// 而是返回一段清晰的可读警告供界面提示用户稍后手动删除。
+/// 先删除兄弟 JSON 与 `.{stem}-*.tmp.*`，再删除 `old_index_dir`；若 `old_index_dir`
+/// 因外部 CLI/MCP 进程仍持有 mmap 句柄而暂时无法删除，在旁写入 `<old_stem>-abandoned.marker`
+/// 以便日后句柄释放回迁该位置时自动清理自愈（RED-IDX-06）。
 pub fn cleanup_old_storage(old_index_dir: &Path) -> Option<String> {
     let mut warnings = Vec::new();
-    if old_index_dir.exists()
-        && let Err(err) = remove_dir_all_retrying(old_index_dir)
-    {
-        warnings.push(format!("{}: {err}", old_index_dir.display()));
-    }
     for sibling in [
         meta_sibling_path(old_index_dir),
         rules_sibling_path(old_index_dir),
         ocr_queue_sibling_path(old_index_dir),
+        ocr_inflight_sibling_path(old_index_dir),
     ] {
         if sibling.exists()
             && let Err(err) = std::fs::remove_file(&sibling)
@@ -691,6 +817,31 @@ pub fn cleanup_old_storage(old_index_dir: &Path) -> Option<String> {
             warnings.push(format!("{}: {err}", sibling.display()));
         }
     }
+    cleanup_sibling_atomic_tmps(old_index_dir, &mut warnings);
+    for lock_sibling in [
+        writer_lock_sibling_path(old_index_dir),
+        meta_lock_sibling_path(old_index_dir),
+    ] {
+        if lock_sibling.exists() {
+            let _ = std::fs::remove_file(&lock_sibling);
+        }
+    }
+
+    let marker = abandoned_marker_sibling_path(old_index_dir);
+    if old_index_dir.exists() {
+        match remove_dir_all_retrying(old_index_dir) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&marker);
+            }
+            Err(err) => {
+                let _ = std::fs::write(&marker, b"");
+                warnings.push(format!("{}: {err}", old_index_dir.display()));
+            }
+        }
+    } else {
+        let _ = std::fs::remove_file(&marker);
+    }
+
     if warnings.is_empty() {
         None
     } else {
@@ -767,6 +918,10 @@ mod tests {
         ));
         assert!(is_storage_artifact(
             &storage.path().join("index-ocr-queue.json"),
+            &index_dir
+        ));
+        assert!(is_storage_artifact(
+            &storage.path().join("index-ocr-inflight.json"),
             &index_dir
         ));
         assert!(is_storage_artifact(
@@ -938,6 +1093,101 @@ mod tests {
         assert_eq!(searcher.num_docs(), 1);
         assert_eq!(searcher.search("unique_real_user_doc", 10)?.len(), 1);
         assert_eq!(searcher.search("schema_version", 10)?.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_storage_marker_self_heals_on_return_migration_without_overwriting_active_index()
+    -> Result<()> {
+        let storage_c = tempfile::tempdir()?;
+        let storage_d = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-heal-").tempdir()?;
+        std::fs::write(docs.path().join("doc.md"), "self_healing_migration_token")?;
+
+        let index_c = storage_c.path().join("index");
+        let index_d = storage_d.path().join("index");
+
+        // 1) 在 C 建立初始索引并迁往 D。
+        crate::rebuild_index(&index_c, docs.path())?;
+        migrate_storage_files(&index_c, &index_d)?;
+        crate::OcrQueue::evict(&index_c);
+
+        // 2) 模拟第一次迁出清理时，C 的兄弟 JSON 已被删掉，但 index/ 目录因外部只读句柄暂未删净，留下 abandoned.marker。
+        std::fs::remove_file(meta_sibling_path(&index_c))?;
+        let _ = std::fs::remove_file(rules_sibling_path(&index_c));
+        let _ = std::fs::remove_file(ocr_queue_sibling_path(&index_c));
+        std::fs::write(abandoned_marker_sibling_path(&index_c), b"")?;
+        assert!(dir_has_entries(&index_c)?);
+
+        // 3) 外部句柄已释放后用户点击"恢复默认位置"（从 D 回迁到 C）：自动清扫残留目录与 marker 并成功回迁！
+        let back = migrate_storage_files(&index_d, &index_c)?;
+        assert!(back.had_existing_index);
+        assert!(!abandoned_marker_sibling_path(&index_c).exists());
+        let searcher = crate::Searcher::open(&index_c)?;
+        assert_eq!(
+            searcher.search("self_healing_migration_token", 10)?.len(),
+            1
+        );
+        drop(searcher);
+
+        // 4) 若目标位置同时有活跃 meta.json，即便残留了 marker 也绝不误删现存活跃索引。
+        std::fs::write(abandoned_marker_sibling_path(&index_c), b"")?;
+        assert!(migrate_storage_files(&index_d, &index_c).is_err());
+        assert!(meta_sibling_path(&index_c).is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn storage_artifact_catches_atomic_tmp_lock_marker_and_junction_and_config_retry() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let storage = root.path().join("dowse-data");
+        std::fs::create_dir_all(&storage)?;
+        let index_dir = storage.join("index");
+        std::fs::create_dir_all(&index_dir)?;
+
+        for artifact_name in [
+            ".index-meta.json.tmp.1234.0",
+            ".index-ocr-queue.json.tmp.1234.1",
+            ".index-rules.json.tmp.1234.2",
+            "index-writer.lock",
+            "index-meta.lock",
+            "index-abandoned.marker",
+        ] {
+            let p = storage.join(artifact_name);
+            assert!(
+                is_storage_artifact(&p, &index_dir),
+                "artifact {artifact_name} must be excluded"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let junction_to_index = root.path().join("linked_storage_dir");
+            let out = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction_to_index)
+                .arg(&index_dir)
+                .output()?;
+            assert!(out.status.success());
+            assert!(
+                is_storage_artifact(&junction_to_index, &index_dir),
+                "指向 index_dir 的联接点必须被识别为存储产物"
+            );
+        }
+
+        // try_resolve_index_dir 在 config.json 缺失时返回默认路径，在 JSON 损坏时显式返回 Err。
+        let data_dir = tempfile::tempdir()?;
+        assert_eq!(
+            try_resolve_index_dir(data_dir.path())?,
+            data_dir.path().join("index")
+        );
+        std::fs::write(data_dir.path().join("config.json"), b"{corrupt")?;
+        assert!(try_resolve_index_dir(data_dir.path()).is_err());
+        assert_eq!(
+            resolve_index_dir(data_dir.path()),
+            data_dir.path().join("index")
+        );
         Ok(())
     }
 }

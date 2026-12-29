@@ -15,9 +15,42 @@ function setupControlsMock() {
 	let mockWindowPos = [-1400, 180];
 	let mockUiScale = 1.0;
 	let mockHotkey = 'Alt+Backquote';
+	window.__lastCopiedText = null;
+	window.__mockNextOpenPath = null;
+	window.__mockConfirmResult = false;
+	if (navigator.clipboard) {
+		navigator.clipboard.writeText = async (text) => {
+			window.__lastCopiedText = String(text);
+		};
+	}
 
 	const baseInvoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
 	window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
+		if (cmd === 'plugin:clipboard-manager|write_text') {
+			window.__lastCopiedText = String(args.text ?? '');
+			window.__screenshotCommands.push({ command: cmd, args });
+			return null;
+		}
+		if (cmd === 'plugin:dialog|open') {
+			window.__screenshotCommands.push({ command: cmd, args });
+			return window.__mockNextOpenPath;
+		}
+		if (cmd === 'plugin:dialog|message') {
+			window.__screenshotCommands.push({ command: cmd, args });
+			const okText = args?.buttons?.OkCancelCustom?.[0] ?? 'Ok';
+			const cancelText = args?.buttons?.OkCancelCustom?.[1] ?? 'Cancel';
+			return window.__mockConfirmResult ? okText : cancelText;
+		}
+		if (cmd === 'search') {
+			const page = await baseInvoke(cmd, args);
+			return {
+				...page,
+				hits: (page?.hits ?? []).map((h) => ({
+					...h,
+					path: h.path.startsWith('\\\\?\\') ? h.path : `\\\\?\\${h.path}`
+				}))
+			};
+		}
 		if (cmd === 'index_status') {
 			window.__screenshotCommands.push({ command: cmd, args });
 			return {
@@ -439,8 +472,54 @@ await withBrowser(async (client, baseUrl) => {
 	);
 	await waitFor(
 		client,
-		`document.querySelector('.toast')?.textContent?.includes('Path copied.')`,
-		'Ctrl+C copies result path and displays toast'
+		`document.querySelector('.toast')?.textContent?.includes('Path copied.') && typeof window.__lastCopiedText === 'string' && window.__lastCopiedText.length > 0 && !window.__lastCopiedText.startsWith('\\\\\\\\?\\\\')`,
+		'Ctrl+C copies clean display_path without \\\\?\\ prefix and displays toast'
+	);
+
+	// Cross-file preview race guard (P1-30): select row 1 (compaction.ts, 2 windows), step to window 2 (line 86),
+	// then immediately press ArrowUp (back to row 0 overflow.ts, line 14) + Ctrl+Shift+Enter before the 40ms debounce.
+	await evaluate(
+		client,
+		`(() => {
+			const input = document.querySelector('.search-input');
+			input.focus();
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true }));
+		})()`
+	);
+	await waitFor(
+		client,
+		`document.querySelector('.step-count')?.textContent?.trim() === '1 / 2'`,
+		'row 1 (compaction.ts) preview loaded with 1 / 2 match windows'
+	);
+	await evaluate(
+		client,
+		`(() => {
+			const input = document.querySelector('.search-input');
+			input.focus();
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+		})()`
+	);
+	await waitFor(
+		client,
+		`document.querySelector('.step-count')?.textContent?.trim() === '2 / 2'`,
+		'row 1 stepped to window 2 (line 86)'
+	);
+	await evaluate(
+		client,
+		`(() => {
+			const input = document.querySelector('.search-input');
+			input.focus();
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', bubbles: true, cancelable: true }));
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+		})()`
+	);
+	await waitFor(
+		client,
+		`(() => {
+			const call = window.__screenshotCommands.filter(c => c.command === 'open_file_at_line').at(-1);
+			return call && String(call.args?.path ?? '').endsWith('overflow.ts') && call.args?.line === 14;
+		})()`,
+		'rapid ArrowUp + Ctrl+Shift+Enter opens newly selected file at its own line (14), never previous file line (86) or null'
 	);
 
 	// Shortcut overlay (Ctrl+/)
@@ -622,6 +701,42 @@ await withBrowser(async (client, baseUrl) => {
 		client,
 		`document.querySelectorAll('.root-row').length === 8`,
 		'clearing roots filter restores all 8 roots'
+	);
+
+	// Bare drive-root guard (P2-11): choosing C:\ prompts confirm and cancels when declined; normal subfolder skips confirm.
+	await evaluate(
+		client,
+		`(() => {
+			window.__mockNextOpenPath = 'C:\\\\';
+			window.__mockConfirmResult = false;
+			document.querySelector('.folders-field button.mini-btn.primary').click();
+		})()`
+	);
+	await waitFor(
+		client,
+		`window.__screenshotCommands.filter(c => c.command === 'plugin:dialog|message').length === 1 && !document.querySelector('[data-testid="folder-inspect-modal"]')`,
+		'selecting bare drive root C:\\ triggers confirmDriveRootIfNeeded and aborts on cancel'
+	);
+	await evaluate(
+		client,
+		`(() => {
+			window.__mockNextOpenPath = 'D:\\\\docs\\\\architecture';
+			document.querySelector('.folders-field button.mini-btn.primary').click();
+		})()`
+	);
+	await waitFor(
+		client,
+		`window.__screenshotCommands.filter(c => c.command === 'plugin:dialog|message').length === 1 && !!document.querySelector('[data-testid="folder-inspect-modal"]')`,
+		'selecting normal subfolder D:\\docs\\architecture skips bare-root prompt and opens inspect modal'
+	);
+	await evaluate(
+		client,
+		`document.querySelector('[data-testid="folder-inspect-modal"] button.cancel-btn').click()`
+	);
+	await waitFor(
+		client,
+		`!document.querySelector('[data-testid="folder-inspect-modal"]')`,
+		'cancelling inspect modal returns cleanly to Index & Rules'
 	);
 
 	// Per-root OCR toggle pill

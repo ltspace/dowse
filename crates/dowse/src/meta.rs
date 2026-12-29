@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use crate::cursor::{UsnCursor, VolumeKey};
 /// 代际全量重建存放各代 tantivy 索引的子目录名（`<index_dir>/generations/<gen_id>`）。
 pub(crate) const GENERATIONS_SUBDIR: &str = "generations";
 
-static META_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// schema 版本号：字段定义每次不兼容变更就 +1。里程碑 3 给 schema 加了
 /// mtime/size 两个字段，从里程碑 1 的隐式 v1 升到 v2。v0.5.0 给 mtime/size
@@ -43,8 +44,8 @@ pub(crate) const SCHEMA_VERSION: u32 = 6;
 /// mtime 全扫对账，行为上等价于这个卷从来没走过快速路径。
 ///
 /// `roots` 的写入语义在多根索引（里程碑 7）之后从"单根整体替换"升级为
-/// "逐根增删"：全量重建（`finish_rebuild`）仍然整份覆盖，但 [`append_root`]/
-/// [`remove_root`] 只增删列表里的一项，其余字段原样保留。字段本身的类型/
+/// "逐根增删"：全量重建（`finish_rebuild`）仍然整份覆盖，但 `append_root`/
+/// `remove_root` 只增删列表里的一项，其余字段原样保留。字段本身的类型/
 /// 序列化格式完全没变（一直就是 `Vec<PathBuf>`），旧版本写的单根 meta.json
 /// 不需要任何迁移，读出来就是一个长度为 1 的列表，向后兼容是自动的。
 /// 单个根目录的独立索引策略（覆盖全局默认行为）。
@@ -138,43 +139,294 @@ pub(crate) fn load_meta(index_dir: &Path) -> Result<IndexMeta> {
     serde_json::from_slice(&bytes).context("索引元数据解析失败，请重建索引")
 }
 
-pub(crate) fn save_meta(index_dir: &Path, meta: &IndexMeta) -> Result<()> {
-    let path = meta_path(index_dir);
-    if let Some(parent) = path.parent() {
+pub(crate) fn meta_lock_sibling_path(index_dir: &Path) -> PathBuf {
+    let stem = index_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dowse-index");
+    index_dir.with_file_name(format!("{stem}-meta.lock"))
+}
+
+pub(crate) fn writer_lock_sibling_path(index_dir: &Path) -> PathBuf {
+    let stem = index_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dowse-index");
+    index_dir.with_file_name(format!("{stem}-writer.lock"))
+}
+
+/// 索引排他写入锁被其它进程/线程占用的结构化错误。
+#[derive(Debug)]
+pub(crate) struct WriterLockBusyError {
+    index_dir: PathBuf,
+}
+
+impl std::fmt::Display for WriterLockBusyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "索引写入锁正被后台监听或桌面端进程占用 (LockBusy): {}",
+            crate::display_path(&self.index_dir.to_string_lossy())
+        )
+    }
+}
+
+impl std::error::Error for WriterLockBusyError {}
+
+/// 判断一个错误是否由跨进程索引排他写入锁冲突（`LockBusy`）引起。
+///
+/// 供 CLI（如 `dowse index` 提示先退出托盘监听）与桌面端并发防护识别使用。
+pub fn is_writer_lock_busy(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.downcast_ref::<WriterLockBusyError>().is_some())
+        || format!("{err:#}").contains("LockBusy")
+}
+
+#[cfg(windows)]
+mod file_lock {
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct RawOverlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut core::ffi::c_void,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LockFileEx(
+            h_file: *mut core::ffi::c_void,
+            dw_flags: u32,
+            dw_reserved: u32,
+            n_number_of_bytes_to_lock_low: u32,
+            n_number_of_bytes_to_lock_high: u32,
+            lp_overlapped: *mut RawOverlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            h_file: *mut core::ffi::c_void,
+            dw_reserved: u32,
+            n_number_of_bytes_to_unlock_low: u32,
+            n_number_of_bytes_to_unlock_high: u32,
+            lp_overlapped: *mut RawOverlapped,
+        ) -> i32;
+    }
+
+    pub(super) struct OsLockFile {
+        file: File,
+    }
+
+    impl OsLockFile {
+        pub(super) fn try_acquire_nonblocking(lock_path: &Path) -> std::io::Result<Option<Self>> {
+            if let Some(parent) = lock_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(FILE_SHARE_ALL)
+                .open(lock_path)?;
+            let mut overlapped = RawOverlapped::default();
+            let ok = unsafe {
+                LockFileEx(
+                    file.as_raw_handle(),
+                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                    0,
+                    1,
+                    0,
+                    &mut overlapped,
+                )
+            };
+            if ok != 0 {
+                return Ok(Some(Self { file }));
+            }
+            let err = std::io::Error::last_os_error();
+            if matches!(
+                err.raw_os_error(),
+                Some(ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
+            ) {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
+
+    impl Drop for OsLockFile {
+        fn drop(&mut self) {
+            let mut overlapped = RawOverlapped::default();
+            unsafe {
+                let _ = UnlockFileEx(self.file.as_raw_handle(), 0, 1, 0, &mut overlapped);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod file_lock {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    static HELD_LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+    pub(super) struct OsLockFile {
+        key: PathBuf,
+    }
+
+    impl OsLockFile {
+        pub(super) fn try_acquire_nonblocking(lock_path: &Path) -> std::io::Result<Option<Self>> {
+            if let Some(parent) = lock_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock_path)?;
+            let key = super::best_effort_normalize(lock_path);
+            let set = HELD_LOCKS.get_or_init(|| Mutex::new(HashSet::new()));
+            let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.insert(key.clone()) {
+                Ok(Some(Self { key }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    impl Drop for OsLockFile {
+        fn drop(&mut self) {
+            if let Some(set) = HELD_LOCKS.get() {
+                set.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.key);
+            }
+        }
+    }
+}
+
+/// 跨进程索引级排他写入锁守卫（`<stem>-writer.lock`），Drop 时自动释放。
+pub(crate) struct WriterLockGuard {
+    _inner: file_lock::OsLockFile,
+}
+
+/// 跨进程元数据 RMW 互斥锁守卫（`<stem>-meta.lock`），Drop 时自动释放。
+pub(crate) struct MetaLockGuard {
+    _inner: file_lock::OsLockFile,
+}
+
+/// 获取指定 `index_dir` 的排他写入锁（短暂退避吸收几百毫秒瞬时尾抖动，若仍被占用则立即返回 `LockBusy`）。
+pub(crate) fn acquire_writer_lock(index_dir: &Path) -> Result<WriterLockGuard> {
+    let lock_path = writer_lock_sibling_path(index_dir);
+    let backoff_ms = [15u64, 30, 50, 80, 120];
+    for (idx, delay_ms) in backoff_ms.iter().enumerate() {
+        match file_lock::OsLockFile::try_acquire_nonblocking(&lock_path) {
+            Ok(Some(inner)) => return Ok(WriterLockGuard { _inner: inner }),
+            Ok(None) => {
+                if idx < backoff_ms.len() {
+                    std::thread::sleep(Duration::from_millis(*delay_ms));
+                }
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("打开索引写入锁文件失败: {}", lock_path.display()));
+            }
+        }
+    }
+    match file_lock::OsLockFile::try_acquire_nonblocking(&lock_path) {
+        Ok(Some(inner)) => Ok(WriterLockGuard { _inner: inner }),
+        Ok(None) => Err(anyhow::Error::new(WriterLockBusyError {
+            index_dir: index_dir.to_path_buf(),
+        })),
+        Err(err) => {
+            Err(err).with_context(|| format!("打开索引写入锁文件失败: {}", lock_path.display()))
+        }
+    }
+}
+
+/// 获取指定 `index_dir` 的元数据 RMW 排他锁（带超时阻塞等待，串行化 `load_meta -> 修改 -> save_meta`）。
+pub(crate) fn acquire_meta_lock(index_dir: &Path) -> Result<MetaLockGuard> {
+    let lock_path = meta_lock_sibling_path(index_dir);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut sleep_ms = 5u64;
+    loop {
+        match file_lock::OsLockFile::try_acquire_nonblocking(&lock_path) {
+            Ok(Some(inner)) => return Ok(MetaLockGuard { _inner: inner }),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    bail!(
+                        "等待索引元数据互斥锁超时: {}",
+                        crate::display_path(&lock_path.to_string_lossy())
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(40);
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("打开索引元数据互斥锁文件失败: {}", lock_path.display())
+                });
+            }
+        }
+    }
+}
+
+/// 同目录临时文件 + `write_all` + `sync_all()` + 指数退避原子 `rename`（失败自动清理 `.tmp`）。
+///
+/// 统一供 `meta.json`、`ocr-queue.json` 与 `rules.json` 复用：崩溃发生在任意一行，
+/// 磁盘上要么是旧版完整文件、要么是新版完整文件，绝不产生 0 字节或半截撕裂 JSON。
+pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(meta)?;
-    let seq = META_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(
-        ".{}.tmp.{}.{seq}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("index-meta.json"),
-        std::process::id()
-    ));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dowse.json");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
-    // 先写同目录临时文件并 fsync，再同卷原子 rename 替换目标 meta.json：
-    // 崩溃发生在任意一行，磁盘上要么是旧版完整 meta，要么是新版完整 meta，绝不会出现
-    // 半截 JSON 或 active_generation 与 roots 不一致的撕裂状态（Issue #52）。
     {
         let mut f = std::fs::File::create(&tmp)
-            .with_context(|| format!("创建索引元数据临时文件失败: {}", tmp.display()))?;
-        f.write_all(&bytes)
-            .with_context(|| format!("写入索引元数据临时文件失败: {}", tmp.display()))?;
+            .with_context(|| format!("创建原子写临时文件失败: {}", tmp.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("写入原子写临时文件失败: {}", tmp.display()))?;
         f.sync_all()
-            .with_context(|| format!("刷新索引元数据临时文件失败: {}", tmp.display()))?;
+            .with_context(|| format!("刷新原子写临时文件失败: {}", tmp.display()))?;
     }
 
-    let mut delay = std::time::Duration::from_millis(25);
+    let mut delay = Duration::from_millis(25);
     let mut last_err = None;
     for _ in 0..5 {
-        match std::fs::rename(&tmp, &path) {
+        match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
             Err(err)
                 if matches!(
                     err.kind(),
                     std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
-                ) || err.raw_os_error() == Some(32) =>
+                ) || matches!(err.raw_os_error(), Some(5 | 32)) =>
             {
                 last_err = Some(err);
                 std::thread::sleep(delay);
@@ -182,15 +434,22 @@ pub(crate) fn save_meta(index_dir: &Path, meta: &IndexMeta) -> Result<()> {
             }
             Err(err) => {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(err).context("原子替换索引元数据失败");
+                return Err(err).with_context(|| format!("原子替换文件失败: {}", path.display()));
             }
         }
     }
     let _ = std::fs::remove_file(&tmp);
-    Err(last_err.expect("重试循环至少记录一次错误")).context("原子替换索引元数据失败")
+    Err(last_err.expect("重试循环至少记录一次错误"))
+        .with_context(|| format!("原子替换文件失败: {}", path.display()))
 }
 
-fn is_safe_generation_id(gen_id: &str) -> bool {
+pub(crate) fn save_meta(index_dir: &Path, meta: &IndexMeta) -> Result<()> {
+    let path = meta_path(index_dir);
+    let bytes = serde_json::to_vec_pretty(meta)?;
+    atomic_write_file(&path, &bytes).context("原子替换索引元数据失败")
+}
+
+pub(crate) fn is_safe_generation_id(gen_id: &str) -> bool {
     !gen_id.is_empty()
         && gen_id
             .bytes()
@@ -218,30 +477,76 @@ pub fn active_tantivy_dir(index_dir: &Path) -> Result<PathBuf> {
     }
 }
 
+fn is_32_lower_hex(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// 判断 `<index_dir>` 根目录下的普通文件名是否属于旧版平铺布局遗留的已知 Tantivy 文件。
+///
+/// 严格采用白名单策略，绝不触碰任何子目录或用户误放入 `index_dir` 的非 Tantivy 文件（RED-IDX-08.3）。
+fn is_known_flat_tantivy_file(name: &str) -> bool {
+    if matches!(
+        name,
+        "meta.json" | ".managed.json" | ".tantivy-meta.lock" | ".tantivy-writer.lock"
+    ) {
+        return true;
+    }
+    let mut parts = name.split('.');
+    let Some(stem) = parts.next() else {
+        return false;
+    };
+    if !is_32_lower_hex(stem) {
+        return false;
+    }
+    match (parts.next(), parts.next(), parts.next()) {
+        (
+            Some("idx" | "store" | "fast" | "fieldnorm" | "pos" | "term" | "del" | "hot"),
+            None,
+            _,
+        ) => true,
+        (Some(opstamp), Some("del"), None)
+            if !opstamp.is_empty() && opstamp.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 /// 清理已淘汰的旧索引代际和异常中断遗留的暂存目录（Issue #52）。
 ///
 /// 安全不变量：
-/// - 仅在成功读取有效 `index-meta.json` 时才执行清理；若元数据不可读或缺失，不做任何删除。
-/// - 永远跳过当前 `active_generation` 对应的目录。
-/// - 若某个旧代际目录仍被只读进程（如常驻 MCP / 旧 `Searcher`）占用而无法删除，
-///   记录日志并跳过，留待下次启动或重建再扫，绝不干扰当前可用索引。
-/// - 当索引已切换到代际布局（`active_generation.is_some()`）时，顺带清理旧版平铺
-///   遗留在 `<index_dir>` 根目录下的非 `generations` 文件/目录。
+/// - 若 `index-meta.json` 存在但遇到共享锁/权限 I/O 错误或 JSON 损坏，不做任何删除，避免误删现役代际；
+/// - 若 `index-meta.json` 尚未创建（`NotFound`，例如首次建索引中途中断）、处于旧版平铺态
+///   （`active_generation == None`）或处于旧 `schema_version` 升级重建崩溃态，均允许清理
+///   `<index_dir>/generations/gen-*` 中不等于 `active_generation` 的残留暂存代际；
+/// - 永远跳过当前 `active_generation` 对应的目录；
+/// - 仅当 `schema_version == SCHEMA_VERSION` 且已切换到代际布局（`active_generation.is_some()`）时，
+///   才按严格白名单清理 `<index_dir>` 根目录下已知的旧版平铺 Tantivy 普通文件，**绝不递归删除**任何未知子目录或非 Tantivy 文件。
 ///
 /// 返回本次成功移除的旧代际/旧平铺项数量。
 pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
-    let Ok(meta) = load_meta(index_dir) else {
-        return 0;
+    let path = meta_path(index_dir);
+    let (active_gen, schema_matches): (Option<String>, bool) = match std::fs::read(&path) {
+        Ok(bytes) => {
+            let Ok(meta) = serde_json::from_slice::<IndexMeta>(&bytes) else {
+                return 0;
+            };
+            if let Some(ref gen_id) = meta.active_generation
+                && !is_safe_generation_id(gen_id)
+            {
+                return 0;
+            }
+            (
+                meta.active_generation,
+                meta.schema_version == SCHEMA_VERSION,
+            )
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (None, false),
+        Err(_) => return 0,
     };
-    if meta.schema_version != SCHEMA_VERSION {
-        return 0;
-    }
-    let active_gen = meta.active_generation.as_deref();
-    if let Some(gen_id) = active_gen
-        && !is_safe_generation_id(gen_id)
-    {
-        return 0;
-    }
 
     let mut removed = 0usize;
     let gens_root = index_dir.join(GENERATIONS_SUBDIR);
@@ -249,14 +554,17 @@ pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
         for entry in entries.filter_map(|e| e.ok()) {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if active_gen.is_some_and(|active| active == name_str.as_ref()) {
+            if active_gen.as_deref() == Some(name_str.as_ref()) {
                 continue;
             }
-            let path = entry.path();
-            let res = if path.is_dir() {
-                crate::indexer::remove_dir_all_retrying(&path)
+            if !name_str.starts_with("gen-") || !is_safe_generation_id(&name_str) {
+                continue;
+            }
+            let entry_path = entry.path();
+            let res = if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                crate::indexer::remove_dir_all_retrying(&entry_path)
             } else {
-                std::fs::remove_file(&path)
+                std::fs::remove_file(&entry_path)
             };
             match res {
                 Ok(()) => removed += 1,
@@ -265,7 +573,7 @@ pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
                         "meta",
                         format!(
                             "清理旧索引代际 {} 暂未成功（可能仍有读取句柄），稍后重试: {err}",
-                            crate::display_path(&path.to_string_lossy())
+                            crate::display_path(&entry_path.to_string_lossy())
                         ),
                     );
                 }
@@ -273,28 +581,38 @@ pub fn cleanup_stale_generations(index_dir: &Path) -> usize {
         }
     }
 
-    // 已切换至代际布局时，顺手清理旧版平铺遗留在 index_dir 根目录下的 tantivy 段文件。
-    if active_gen.is_some()
+    // 已切换至当前 schema 的代际布局时，仅按严格白名单清理旧版平铺遗留在 index_dir 根目录下的已知 Tantivy 普通文件。
+    if schema_matches
+        && active_gen.is_some()
         && let Ok(entries) = std::fs::read_dir(index_dir)
     {
         for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name();
-            if name.to_string_lossy() == GENERATIONS_SUBDIR {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
                 continue;
             }
-            let path = entry.path();
-            let res = if path.is_dir() {
-                crate::indexer::remove_dir_all_retrying(&path)
-            } else {
-                std::fs::remove_file(&path)
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
             };
-            if res.is_ok() {
+            if !is_known_flat_tantivy_file(name_str) {
+                continue;
+            }
+            if std::fs::remove_file(entry.path()).is_ok() {
                 removed += 1;
             }
         }
     }
 
     removed
+}
+
+/// 读取当前磁盘元数据记录的 `active_generation`（供 USN 监听启动时记录代际基线）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn active_generation_id(index_dir: &Path) -> Option<String> {
+    load_meta(index_dir).ok().and_then(|m| m.active_generation)
 }
 
 /// 读出已注册的 USN 游标（里程碑 6，按卷）。纯粹是"能不能走快速追平"的
@@ -306,10 +624,19 @@ pub(crate) fn load_usn_cursors(index_dir: &Path) -> HashMap<VolumeKey, UsnCursor
         .unwrap_or_default()
 }
 
-/// 更新单个卷的 USN 游标，其余字段原样保留。读不到现有 meta（索引还没建过、
-/// 或者刚好在被并发重建）就放弃，只打日志——游标持久化失败最多导致下次
-/// 启动退回 mtime 全扫对账，不是数据安全问题，不值得把调用方搞挂。
+/// 更新单个卷的 USN 游标（持 `<stem>-meta.lock` RMW 互斥锁，其余字段原样保留）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn save_usn_cursor(index_dir: &Path, volume: &VolumeKey, cursor: UsnCursor) {
+    let _lock = match acquire_meta_lock(index_dir) {
+        Ok(guard) => guard,
+        Err(err) => {
+            crate::diag::log_warn(
+                "meta",
+                format!("持久化 USN 游标失败（获取元数据锁失败，{volume}）: {err:#}"),
+            );
+            return;
+        }
+    };
     let mut meta = match load_meta(index_dir) {
         Ok(meta) => meta,
         Err(err) => {
@@ -324,6 +651,53 @@ pub(crate) fn save_usn_cursor(index_dir: &Path, volume: &VolumeKey, cursor: UsnC
     if let Err(err) = save_meta(index_dir, &meta) {
         crate::diag::log_warn("meta", format!("持久化 USN 游标失败（{volume}）: {err:#}"));
     }
+}
+
+/// 带代际校验的 USN 游标持久化：若当前磁盘 `meta.active_generation` 已不再等于监听启动时的
+/// `expected_gen`（例如外部刚完成了全量切代），立即拒绝旧监听推进新代游标。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn save_usn_cursor_if_generation(
+    index_dir: &Path,
+    volume: &VolumeKey,
+    cursor: UsnCursor,
+    expected_gen: Option<&str>,
+) -> bool {
+    let _lock = match acquire_meta_lock(index_dir) {
+        Ok(guard) => guard,
+        Err(err) => {
+            crate::diag::log_warn(
+                "meta",
+                format!("持久化 USN 游标失败（获取元数据锁失败，{volume}）: {err:#}"),
+            );
+            return false;
+        }
+    };
+    let mut meta = match load_meta(index_dir) {
+        Ok(meta) => meta,
+        Err(err) => {
+            crate::diag::log_warn(
+                "meta",
+                format!("持久化 USN 游标失败（读不到索引元数据，{volume}）: {err:#}"),
+            );
+            return false;
+        }
+    };
+    if meta.active_generation.as_deref() != expected_gen {
+        crate::diag::log_warn(
+            "meta",
+            format!(
+                "拒绝旧代际 USN 游标覆盖新代际（期望 {:?}，当前 {:?}，卷 {volume}）",
+                expected_gen, meta.active_generation
+            ),
+        );
+        return false;
+    }
+    meta.usn_cursors.insert(volume.clone(), cursor);
+    if let Err(err) = save_meta(index_dir, &meta) {
+        crate::diag::log_warn("meta", format!("持久化 USN 游标失败（{volume}）: {err:#}"));
+        return false;
+    }
+    true
 }
 
 /// 打开索引前校验 schema 版本。不匹配就报明确错误、提示重建，不静默兼容。
@@ -358,6 +732,8 @@ pub enum IndexMetaState {
 ///
 /// 仅在文件确实不存在时返回 [`IndexMetaState::Missing`]；遇到权限拒绝、共享冲突等
 /// 其它 I/O 错误时返回 `Err`，让调用方中止并报错，绝不误走全量重建路径。
+/// 同时校验 `active_generation` 合法性与对应的 Tantivy `meta.json` 实体存在，避免把
+/// 代际目录被删空的半残索引误判为 `Valid`（RED-IDX-04）。
 pub fn inspect_index_meta(index_dir: &Path) -> Result<IndexMetaState> {
     let path = meta_path(index_dir);
     let bytes = match std::fs::read(&path) {
@@ -380,27 +756,210 @@ pub fn inspect_index_meta(index_dir: &Path) -> Result<IndexMetaState> {
     if meta.schema_version != SCHEMA_VERSION {
         return Ok(IndexMetaState::NeedsRebuild);
     }
+    let tantivy_dir = match meta.active_generation.as_deref() {
+        Some(gen_id) => {
+            if !is_safe_generation_id(gen_id) {
+                return Ok(IndexMetaState::NeedsRebuild);
+            }
+            generation_dir(index_dir, gen_id)
+        }
+        None => index_dir.to_path_buf(),
+    };
+    if !tantivy_dir.join("meta.json").is_file() {
+        return Ok(IndexMetaState::NeedsRebuild);
+    }
     Ok(IndexMetaState::Valid(meta.roots))
+}
+
+/// 从 `<stem>-meta.json` 只读提取历史已注册的 `roots` 列表（无视 `schema_version` 升级或代际目录缺失）。
+///
+/// 返回语义：
+/// - 元数据文件不存在（`NotFound`）→ `Ok(None)`（全新索引）；
+/// - 元数据文件可读且包含合法 `roots` 数组 → `Ok(Some(roots))`；
+/// - 遇到文件共享锁冲突/权限错误或 JSON 损坏 → `Err(...)`（阻止调用方盲目按单根覆盖多根历史配置）。
+pub fn recoverable_roots_from_meta(index_dir: &Path) -> Result<Option<Vec<PathBuf>>> {
+    #[derive(Deserialize)]
+    struct MinimalRootsMeta {
+        roots: Vec<PathBuf>,
+    }
+
+    let path = meta_path(index_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "读取索引元数据失败 {}（为避免覆盖已有根目录配置，操作已中止）",
+                    path.display()
+                )
+            });
+        }
+    };
+    let parsed: MinimalRootsMeta = serde_json::from_slice(&bytes)
+        .with_context(|| format!("索引元数据 JSON 损坏或缺少 roots 字段: {}", path.display()))?;
+    Ok(Some(parsed.roots))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalizedRootKind {
+    Drive(char),
+    Unc,
+    PosixRoot,
+    Relative,
+}
+
+fn parse_normalized_path(raw: &str) -> (NormalizedRootKind, Vec<String>, Vec<String>) {
+    let (root_kind, rest) = if let Some(after_verbatim) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        if after_verbatim.len() >= 4
+            && after_verbatim.is_char_boundary(4)
+            && (after_verbatim[..4].eq_ignore_ascii_case("UNC\\")
+                || after_verbatim[..4].eq_ignore_ascii_case("UNC/"))
+        {
+            (NormalizedRootKind::Unc, &after_verbatim[4..])
+        } else if after_verbatim.len() >= 2
+            && after_verbatim.as_bytes()[0].is_ascii_alphabetic()
+            && after_verbatim.as_bytes()[1] == b':'
+        {
+            (
+                NormalizedRootKind::Drive(
+                    (after_verbatim.as_bytes()[0] as char).to_ascii_lowercase(),
+                ),
+                &after_verbatim[2..],
+            )
+        } else {
+            (NormalizedRootKind::Relative, after_verbatim)
+        }
+    } else if raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':'
+    {
+        (
+            NormalizedRootKind::Drive((raw.as_bytes()[0] as char).to_ascii_lowercase()),
+            &raw[2..],
+        )
+    } else if let Some(after_unc) = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//")) {
+        (NormalizedRootKind::Unc, after_unc)
+    } else if let Some(after_root) = raw.strip_prefix('/').or_else(|| raw.strip_prefix('\\')) {
+        (NormalizedRootKind::PosixRoot, after_root)
+    } else {
+        (NormalizedRootKind::Relative, raw)
+    };
+
+    let mut folded = Vec::new();
+    let mut raw_comps = Vec::new();
+    for seg in rest.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            let min_keep = if root_kind == NormalizedRootKind::Unc {
+                2
+            } else {
+                0
+            };
+            if folded.len() > min_keep {
+                folded.pop();
+                raw_comps.pop();
+            }
+            continue;
+        }
+        #[cfg(windows)]
+        let comp = seg.to_lowercase();
+        #[cfg(not(windows))]
+        let comp = seg.to_string();
+        folded.push(comp);
+        raw_comps.push(seg.to_string());
+    }
+    (root_kind, folded, raw_comps)
+}
+
+fn lexical_is_same_or_inside(child: &Path, root: &Path) -> bool {
+    let (c_kind, c_comps, _) = parse_normalized_path(&child.to_string_lossy());
+    let (r_kind, r_comps, _) = parse_normalized_path(&root.to_string_lossy());
+    c_kind == r_kind && c_comps.len() >= r_comps.len() && c_comps[..r_comps.len()] == r_comps[..]
+}
+
+pub(crate) fn lexical_same_path(a: &Path, b: &Path) -> bool {
+    let (a_kind, a_comps, _) = parse_normalized_path(&a.to_string_lossy());
+    let (b_kind, b_comps, _) = parse_normalized_path(&b.to_string_lossy());
+    a_kind == b_kind && a_comps == b_comps
+}
+
+/// 生成用于内存映射表去重比对的统一规范化路径键（剥离 `\\?\` / `\\?\UNC\`，统一反斜杠，Windows 下转小写）。
+pub(crate) fn normalize_path_key(path: &Path) -> String {
+    let (kind, comps, _) = parse_normalized_path(&path.to_string_lossy());
+    match kind {
+        NormalizedRootKind::Drive(d) => {
+            if comps.is_empty() {
+                format!(r"{d}:\")
+            } else {
+                format!(r"{d}:\{}", comps.join(r"\"))
+            }
+        }
+        NormalizedRootKind::Unc => format!(r"\\{}", comps.join(r"\")),
+        NormalizedRootKind::PosixRoot => format!("/{}", comps.join("/")),
+        NormalizedRootKind::Relative => comps.join(r"\"),
+    }
+}
+
+/// 判断 `child` 是否等于 `root` 或严格位于 `root` 目录组件边界内部。
+///
+/// 统一剥离 `\\?\` / `\\?\UNC\`，将 `/` 与 `\` 对齐，Windows 下按 `to_lowercase()`
+/// 逐路径组件比较（`D:\foo` 绝不误匹配 `D:\foobar`，且 `\\?\D:\Work\myapp\a.rs` 匹配 `D:\work\MyApp`）；
+/// 仅在路径含 `~`（疑似 Windows 8.3 短名）且字面未命中时才回退磁盘展开，离线盘零 I/O 阻塞。
+pub fn path_is_same_or_inside(child: &Path, root: &Path) -> bool {
+    if lexical_is_same_or_inside(child, root) {
+        return true;
+    }
+    if cfg!(windows)
+        && (child.to_string_lossy().contains('~') || root.to_string_lossy().contains('~'))
+    {
+        let child_norm = best_effort_normalize(child);
+        let root_norm = best_effort_normalize(root);
+        return lexical_is_same_or_inside(&child_norm, &root_norm);
+    }
+    false
+}
+
+/// 若 `path` 等于或位于 `root` 内部，返回从 `root` 往下的相对路径组件序列（保留原始大小写）。
+pub(crate) fn relative_components_inside(path: &Path, root: &Path) -> Option<Vec<String>> {
+    let (p_kind, p_comps, p_raw) = parse_normalized_path(&path.to_string_lossy());
+    let (r_kind, r_comps, _) = parse_normalized_path(&root.to_string_lossy());
+    if p_kind == r_kind && p_comps.len() >= r_comps.len() && p_comps[..r_comps.len()] == r_comps[..]
+    {
+        return Some(p_raw[r_comps.len()..].to_vec());
+    }
+    if cfg!(windows)
+        && (path.to_string_lossy().contains('~') || root.to_string_lossy().contains('~'))
+    {
+        let p_norm = best_effort_normalize(path);
+        let r_norm = best_effort_normalize(root);
+        let (pn_kind, pn_comps, pn_raw) = parse_normalized_path(&p_norm.to_string_lossy());
+        let (rn_kind, rn_comps, _) = parse_normalized_path(&r_norm.to_string_lossy());
+        if pn_kind == rn_kind
+            && pn_comps.len() >= rn_comps.len()
+            && pn_comps[..rn_comps.len()] == rn_comps[..]
+        {
+            return Some(pn_raw[rn_comps.len()..].to_vec());
+        }
+    }
+    None
 }
 
 /// 判断两个根目录路径在归一后是否指向同一个目录。
 ///
 /// 两端统一先走 `best_effort_normalize`（展开 Windows 8.3 短名、剥除 `\\?\`
-/// 扩展前缀），Windows 下再按 ASCII 大小写不敏感比对，避免 `D:\Docs` 与 `\\?\d:\docs`
+/// 扩展前缀），Windows 下再按 `to_lowercase()` 组件级比对，避免 `D:\Docs` 与 `\\?\d:\docs`
 /// 被误判成两个不同根目录。
 pub fn same_root_path(a: &Path, b: &Path) -> bool {
+    if lexical_same_path(a, b) {
+        return true;
+    }
     let norm_a = best_effort_normalize(a);
     let norm_b = best_effort_normalize(b);
-    #[cfg(windows)]
-    {
-        norm_a
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&norm_b.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        norm_a == norm_b
-    }
+    lexical_same_path(&norm_a, &norm_b)
 }
 
 /// 已注册的索引根目录列表，供启动对账和文件监听使用。
@@ -447,24 +1006,24 @@ pub(crate) fn best_effort_normalize(path: &Path) -> PathBuf {
 /// 过的路径；候选还可能指向一个磁盘上尚不存在的子目录。直接按原始字符串比较，
 /// 会因为扩展长度前缀（`\\?\`/`\\?\UNC\`）带不带、Windows 短文件名（8.3）
 /// 展没展开（如 `RUNNERA~1` 对 `runneradmin`）这类拼法差异，漏判真实存在的
-/// 嵌套。这里对 `candidate` 和每一个 `existing` 都跑同一套 [`best_effort_normalize`]，
+/// 嵌套。这里对 `candidate` 和每一个 `existing` 都跑同一套 `best_effort_normalize`，
 /// 把两侧拉到同一种拼法再比较；报错文案仍然用 `root`/`candidate` 的原始值，
 /// 不把内部的归一形态暴露给用户。
 pub fn assert_no_root_nesting(existing: &[PathBuf], candidate: &Path) -> Result<()> {
     let candidate_norm = best_effort_normalize(candidate);
     for root in existing {
         let root_norm = best_effort_normalize(root);
-        if root_norm == candidate_norm {
+        if lexical_same_path(&root_norm, &candidate_norm) {
             bail!("目录 {} 已经是索引根，不用重复添加", candidate.display());
         }
-        if candidate_norm.starts_with(&root_norm) {
+        if lexical_is_same_or_inside(&candidate_norm, &root_norm) {
             bail!(
                 "目录 {} 是已有根 {} 的子目录，不允许嵌套添加",
                 candidate.display(),
                 root.display()
             );
         }
-        if root_norm.starts_with(&candidate_norm) {
+        if lexical_is_same_or_inside(&root_norm, &candidate_norm) {
             bail!(
                 "目录 {} 是已有根 {} 的父目录，不允许嵌套添加",
                 candidate.display(),
@@ -475,36 +1034,29 @@ pub fn assert_no_root_nesting(existing: &[PathBuf], candidate: &Path) -> Result<
     Ok(())
 }
 
-/// 把一个新根追加进 meta.json 的 roots 列表，其余字段（schema_version/
-/// usn_cursors）原样保留。调用方（`roots::add_root_with_progress`）必须先
-/// 完成目录树 upsert、再调这个函数——顺序不能反：设计文档"边界与失败"一节
-/// 要求半路崩溃不留幽灵根，只有 upsert 完成后才写 meta 才能保证这一点
-/// （半程崩溃时根本还没走到这一步，索引里那些孤儿文档由对账新增的孤儿
-/// 清理规则兜底清掉）。
+/// 把一个新根追加进 meta.json 的 roots 列表（若 `same_root_path` 命中已有根如目录改了大小写，
+/// 则原地刷新为最新规范化路径），其余字段（schema_version/usn_cursors）原样保留。
 pub(crate) fn append_root(index_dir: &Path, root: &Path) -> Result<()> {
+    let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = load_meta(index_dir)?;
-    assert_no_root_nesting(&meta.roots, root)?;
-    meta.roots.push(root.to_path_buf());
+    assert_no_root_nesting_allow_exact(&meta.roots, root)?;
+    if let Some(existing_slot) = meta.roots.iter_mut().find(|r| same_root_path(r, root)) {
+        *existing_slot = root.to_path_buf();
+        let prev_opts = meta.options_for_root(root);
+        meta.set_options_for_root(root, prev_opts);
+    } else {
+        meta.roots.push(root.to_path_buf());
+    }
     save_meta(index_dir, &meta)
 }
 
-/// 候选根是否已经**精确**注册过（按 [`best_effort_normalize`] 归一后跟某个已有根
-/// 相等）。增量补扫单个根（`roots::index_root_incremental`）的幂等语义要用它把
-/// "精确重复"从"父子嵌套"里单独拎出来：重复补扫一个已注册的根要放行（先删后加
-/// 天然幂等），但仍要挡住跟别的根形成的嵌套。用归一比较而不是裸字符串相等——
-/// 全量重建存的是未 canonicalize 的原始路径、`add_root`/本入口存的是 canonicalize
-/// 过的路径，两种拼法要先拉到一起才比得对（同 [`assert_no_root_nesting`]）。
+/// 候选根是否已经**精确**注册过（按 [`same_root_path`] 归一后跟某个已有根相等）。
 pub(crate) fn is_root_registered(existing: &[PathBuf], candidate: &Path) -> bool {
-    let candidate_norm = best_effort_normalize(candidate);
-    existing
-        .iter()
-        .any(|r| best_effort_normalize(r) == candidate_norm)
+    existing.iter().any(|r| same_root_path(r, candidate))
 }
 
 /// 同 [`assert_no_root_nesting`]，但**允许**候选跟某个已有根完全相同——增量补扫
-/// 单个根的幂等入口要求"重复补扫一个已注册的根"放行，只挡住真正的父子嵌套
-/// （那会让 `delete_tree` 的前缀圈选删除和对账的孤儿清理语义变成泥潭，见
-/// [`assert_no_root_nesting`] 的文档）。归一口径、报错文案都跟它一致。
+/// 单个根的幂等入口要求"重复补扫一个已注册的根"放行，只挡住真正的父子嵌套。
 pub(crate) fn assert_no_root_nesting_allow_exact(
     existing: &[PathBuf],
     candidate: &Path,
@@ -512,18 +1064,18 @@ pub(crate) fn assert_no_root_nesting_allow_exact(
     let candidate_norm = best_effort_normalize(candidate);
     for root in existing {
         let root_norm = best_effort_normalize(root);
-        if root_norm == candidate_norm {
-            // 精确重复：放行，交给上层做幂等重扫。
+        if lexical_same_path(&root_norm, &candidate_norm) {
+            // 精确重复（含大小写变更重扫）：放行，交给上层做幂等重扫与原地路径刷新。
             continue;
         }
-        if candidate_norm.starts_with(&root_norm) {
+        if lexical_is_same_or_inside(&candidate_norm, &root_norm) {
             bail!(
                 "目录 {} 是已有根 {} 的子目录，不允许嵌套添加",
                 candidate.display(),
                 root.display()
             );
         }
-        if root_norm.starts_with(&candidate_norm) {
+        if lexical_is_same_or_inside(&root_norm, &candidate_norm) {
             bail!(
                 "目录 {} 是已有根 {} 的父目录，不允许嵌套添加",
                 candidate.display(),
@@ -534,21 +1086,27 @@ pub(crate) fn assert_no_root_nesting_allow_exact(
     Ok(())
 }
 
-/// 增量补扫单个新根（`roots::index_root_incremental`）收尾时的一次性 meta 落盘：
-/// 确保新根在 roots 里（已经注册过就不重复追加——幂等重扫会走到这里），并为它
-/// 所在的卷补上 USN 游标基线，同时可选地更新该根的 [`RootOptions`]。
+/// 增量补扫单个新根（`roots::index_root_incremental` / `rebuild_root`）收尾时的一次性 meta 落盘：
+/// 确保新根在 roots 里（若已注册则原地刷新为最新规范化路径，消除目录改大小写残留旧名），
+/// 并为它所在的卷补上 USN 游标基线，同时可选地更新该根的 [`RootOptions`]。
 pub(crate) fn register_root_with_cursors_and_options(
     index_dir: &Path,
     root: &Path,
     usn_cursors: HashMap<VolumeKey, UsnCursor>,
     opts: Option<RootOptions>,
 ) -> Result<()> {
+    let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = load_meta(index_dir)?;
-    if !is_root_registered(&meta.roots, root) {
+    if let Some(existing_slot) = meta.roots.iter_mut().find(|r| same_root_path(r, root)) {
+        *existing_slot = root.to_path_buf();
+    } else {
         meta.roots.push(root.to_path_buf());
     }
     if let Some(opts) = opts {
         meta.set_options_for_root(root, opts);
+    } else {
+        let prev_opts = meta.options_for_root(root);
+        meta.set_options_for_root(root, prev_opts);
     }
     for (vol, cursor) in usn_cursors {
         meta.usn_cursors.entry(vol).or_insert(cursor);
@@ -573,8 +1131,9 @@ pub fn all_root_options(index_dir: &Path) -> Result<HashMap<PathBuf, RootOptions
     Ok(out)
 }
 
-/// 为已注册的根目录更新独立策略（`.gitignore` / OCR 开关）并原子落盘至 `meta.json`。
+/// 为已注册的根目录更新独立策略（`.gitignore` / OCR 开关）并持元数据互斥锁原子落盘至 `meta.json`。
 pub fn set_root_options(index_dir: &Path, root: &Path, opts: RootOptions) -> Result<()> {
+    let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = ensure_schema_version(index_dir)?;
     let Some(matched) = meta.roots.iter().find(|r| same_root_path(r, root)).cloned() else {
         bail!("目录 {} 不是已注册的索引根", root.display());
@@ -583,17 +1142,12 @@ pub fn set_root_options(index_dir: &Path, root: &Path, opts: RootOptions) -> Res
     save_meta(index_dir, &meta)
 }
 
-/// 把一个根从 meta.json 的 roots 列表里移除，其余字段原样保留。不存在的根
-/// 直接报错（调用方应该先用 `registered_roots` 确认这个根确实注册过，避免
-/// 手误传错路径时静默什么都不做）。
-///
-/// 调用方（`roots::remove_root`）必须先调这个函数、再删文档——顺序同样不能
-/// 反：设计文档要求半路崩溃时残留文档由"不属于任何注册根就删"的对账规则
-/// 兜底，这要求 meta 先于文档删除完成落盘。
+/// 把一个根从 meta.json 的 roots 列表里移除，其余字段原样保留。不存在的根直接报错。
 pub(crate) fn remove_root_from_meta(index_dir: &Path, root: &Path) -> Result<()> {
+    let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = load_meta(index_dir)?;
     let before = meta.roots.len();
-    meta.roots.retain(|r| r != root);
+    meta.roots.retain(|r| !same_root_path(r, root));
     if meta.roots.len() == before {
         bail!("目录 {} 不是已注册的索引根", root.display());
     }
@@ -616,7 +1170,7 @@ mod tests {
 
         let meta = load_meta(index_dir.path())?;
         assert_eq!(meta.schema_version, SCHEMA_VERSION);
-        assert_eq!(meta.roots, vec![target_dir.path().to_path_buf()]);
+        assert_eq!(meta.roots, vec![target_dir.path().canonicalize()?]);
 
         // registered_roots 是对外读根列表的入口，应给出同样的结果
         assert_eq!(registered_roots(index_dir.path())?, meta.roots);
@@ -734,7 +1288,7 @@ mod tests {
         // roots/schema_version 不应该被这次更新动到
         let meta = load_meta(index_dir.path())?;
         assert_eq!(meta.schema_version, SCHEMA_VERSION);
-        assert_eq!(meta.roots, vec![target_dir.path().to_path_buf()]);
+        assert_eq!(meta.roots, vec![target_dir.path().canonicalize()?]);
         Ok(())
     }
 
@@ -826,7 +1380,10 @@ mod tests {
         let meta = load_meta(index_dir.path())?;
         assert_eq!(
             meta.roots,
-            vec![target_dir.path().to_path_buf(), second.path().to_path_buf()],
+            vec![
+                target_dir.path().canonicalize()?,
+                second.path().to_path_buf()
+            ],
             "追加根不应该动到已有的根"
         );
 
@@ -855,7 +1412,7 @@ mod tests {
         let meta = load_meta(index_dir.path())?;
         assert_eq!(
             meta.roots,
-            vec![target_dir.path().to_path_buf()],
+            vec![target_dir.path().canonicalize()?],
             "校验失败时不应该污染已有的 roots"
         );
         Ok(())
@@ -887,7 +1444,7 @@ mod tests {
 
         assert_eq!(
             inspect_index_meta(index_dir.path())?,
-            IndexMetaState::Valid(vec![target_dir.path().to_path_buf()])
+            IndexMetaState::Valid(vec![target_dir.path().canonicalize()?])
         );
 
         save_meta(
@@ -921,6 +1478,283 @@ mod tests {
         assert!(same_root_path(&canonical, &displayed));
         let other = tempfile::Builder::new().prefix("dowse-other-").tempdir()?;
         assert!(!same_root_path(&canonical, other.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_meta_validates_generation_entity_and_recoverable_roots_extracts_across_versions()
+    -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        assert_eq!(recoverable_roots_from_meta(index_dir.path())?, None);
+
+        let target_dir = tempfile::Builder::new()
+            .prefix("dowse-rec-meta-")
+            .tempdir()?;
+        std::fs::write(target_dir.path().join("note.md"), "内容")?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let canonical_root = target_dir.path().canonicalize()?;
+
+        // 1) 删除激活代际目录的 tantivy meta.json：inspect_index_meta 必须报 NeedsRebuild，
+        //    但 recoverable_roots_from_meta 仍可取回历史根列表供多根自愈重建。
+        let active_dir = active_tantivy_dir(index_dir.path())?;
+        std::fs::remove_file(active_dir.join("meta.json"))?;
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::NeedsRebuild
+        );
+        assert_eq!(
+            recoverable_roots_from_meta(index_dir.path())?,
+            Some(vec![canonical_root.clone()])
+        );
+
+        // 2) 非法代际 ID（如含路径穿越）：inspect_index_meta 必须报 NeedsRebuild。
+        save_meta(
+            index_dir.path(),
+            &IndexMeta {
+                schema_version: SCHEMA_VERSION,
+                roots: vec![canonical_root.clone()],
+                usn_cursors: HashMap::new(),
+                active_generation: Some("../escape".to_string()),
+                root_options: HashMap::new(),
+            },
+        )?;
+        assert_eq!(
+            inspect_index_meta(index_dir.path())?,
+            IndexMetaState::NeedsRebuild
+        );
+
+        // 3) 旧 schema_version：recoverable_roots_from_meta 仍能提取多根列表。
+        let second_root = PathBuf::from(r"D:\ArchiveDocs");
+        save_meta(
+            index_dir.path(),
+            &IndexMeta {
+                schema_version: SCHEMA_VERSION - 1,
+                roots: vec![canonical_root.clone(), second_root.clone()],
+                usn_cursors: HashMap::new(),
+                active_generation: None,
+                root_options: HashMap::new(),
+            },
+        )?;
+        assert_eq!(
+            recoverable_roots_from_meta(index_dir.path())?,
+            Some(vec![canonical_root, second_root])
+        );
+
+        // 4) JSON 损坏时 recoverable_roots_from_meta 返回 Err（拒绝静默当单根覆盖）。
+        std::fs::write(meta_path(index_dir.path()), b"{broken-json")?;
+        assert!(recoverable_roots_from_meta(index_dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn meta_rmw_lock_serializes_concurrent_cursor_and_options_and_guards_generation() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-rmw-").tempdir()?;
+        std::fs::write(target_dir.path().join("note.md"), "内容")?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let canonical_root = target_dir.path().canonicalize()?;
+        let initial_gen = active_generation_id(index_dir.path());
+        assert!(initial_gen.is_some());
+
+        // 1) 代际校验：旧代际监听不得覆盖新代际的 USN 游标。
+        let stale_ok = save_usn_cursor_if_generation(
+            index_dir.path(),
+            &"C:".to_string(),
+            UsnCursor {
+                journal_id: 1,
+                next_usn: 100,
+            },
+            Some("gen-stale-old"),
+        );
+        assert!(!stale_ok);
+        assert!(load_usn_cursors(index_dir.path()).is_empty());
+
+        let match_ok = save_usn_cursor_if_generation(
+            index_dir.path(),
+            &"C:".to_string(),
+            UsnCursor {
+                journal_id: 2,
+                next_usn: 200,
+            },
+            initial_gen.as_deref(),
+        );
+        assert!(match_ok);
+        assert_eq!(
+            load_usn_cursors(index_dir.path())
+                .get("C:")
+                .map(|c| c.next_usn),
+            Some(200)
+        );
+
+        // 2) 多线程并发 RMW：一边高频更新 USN 游标，一边高频修改 RootOptions，双方修改均不得互相覆盖丢失。
+        let idx_a = index_dir.path().to_path_buf();
+        let idx_b = index_dir.path().to_path_buf();
+        let root_for_opts = canonical_root.clone();
+        let gen_for_cursor = initial_gen.clone();
+
+        let t_cursor = std::thread::spawn(move || {
+            for i in 1..=30i64 {
+                assert!(save_usn_cursor_if_generation(
+                    &idx_a,
+                    &"D:".to_string(),
+                    UsnCursor {
+                        journal_id: 99,
+                        next_usn: 1000 + i,
+                    },
+                    gen_for_cursor.as_deref(),
+                ));
+            }
+        });
+        let t_opts = std::thread::spawn(move || {
+            for i in 1..=30 {
+                set_root_options(
+                    &idx_b,
+                    &root_for_opts,
+                    RootOptions {
+                        respect_gitignore: Some(i % 2 == 0),
+                        ocr_enabled: Some(false),
+                    },
+                )
+                .unwrap();
+            }
+        });
+        t_cursor.join().unwrap();
+        t_opts.join().unwrap();
+
+        assert_eq!(
+            load_usn_cursors(index_dir.path())
+                .get("D:")
+                .map(|c| c.next_usn),
+            Some(1030)
+        );
+        assert_eq!(
+            root_options_for(index_dir.path(), &canonical_root)?,
+            RootOptions {
+                respect_gitignore: Some(true),
+                ocr_enabled: Some(false),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_stale_generations_whitelists_flat_tantivy_files_and_cleans_without_meta()
+    -> Result<()> {
+        // 1) meta.json 尚不存在（首次建索引崩溃残留）：仍应清理 generations/gen-*。
+        let fresh_dir = tempfile::tempdir()?;
+        let orphan_gen = generation_dir(fresh_dir.path(), "gen-first-crash-0");
+        std::fs::create_dir_all(&orphan_gen)?;
+        std::fs::write(orphan_gen.join("seg.idx"), b"partial")?;
+        assert_eq!(cleanup_stale_generations(fresh_dir.path()), 1);
+        assert!(!orphan_gen.exists());
+
+        // 2) 已激活代际索引下：只删白名单内的旧平铺 Tantivy 普通文件，绝不删未知子目录或用户普通文件！
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new()
+            .prefix("dowse-clean-wl-")
+            .tempdir()?;
+        std::fs::write(target_dir.path().join("a.md"), "hello")?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+
+        let user_subdir = index_dir.path().join("user_notes_subdir");
+        std::fs::create_dir_all(&user_subdir)?;
+        std::fs::write(user_subdir.join("precious.md"), "never delete me")?;
+        let user_file = index_dir.path().join("readme.txt");
+        std::fs::write(&user_file, "keep user file")?;
+
+        let flat_meta = index_dir.path().join("meta.json");
+        let flat_seg = index_dir
+            .path()
+            .join("bc282482409f4af3b2074b4fd8ce5829.idx");
+        let flat_del = index_dir
+            .path()
+            .join("bc282482409f4af3b2074b4fd8ce5829.10.del");
+        std::fs::write(&flat_meta, b"{}")?;
+        std::fs::write(&flat_seg, b"seg")?;
+        std::fs::write(&flat_del, b"del")?;
+
+        let removed = cleanup_stale_generations(index_dir.path());
+        assert_eq!(removed, 3);
+        assert!(!flat_meta.exists());
+        assert!(!flat_seg.exists());
+        assert!(!flat_del.exists());
+        assert!(
+            user_subdir.join("precious.md").is_file(),
+            "未知子目录绝不能被误删"
+        );
+        assert!(user_file.is_file(), "非 Tantivy 普通文件绝不能被误删");
+
+        // 3) 旧 schema_version 升级重建途中硬崩溃：meta.json 仍是旧版本号，必须能清理残留的未激活 gen-* 暂存目录，
+        //    同时保护当前旧代际与平铺文件不被误删（P2-01）。
+        let upgrade_sandbox = tempfile::tempdir()?;
+        let upgrade_idx = upgrade_sandbox.path().join("index");
+        std::fs::create_dir_all(&upgrade_idx)?;
+        let legacy_flat_meta = upgrade_idx.join("meta.json");
+        std::fs::write(&legacy_flat_meta, b"{}")?;
+        let keep_old_gen = generation_dir(&upgrade_idx, "gen-legacy-active-1");
+        let crashed_upgrade_gen = generation_dir(&upgrade_idx, "gen-upgrade-crashed-2");
+        std::fs::create_dir_all(&keep_old_gen)?;
+        std::fs::create_dir_all(&crashed_upgrade_gen)?;
+        std::fs::write(crashed_upgrade_gen.join("partial.idx"), b"orphan")?;
+        let old_schema_meta = serde_json::json!({
+            "schema_version": 1,
+            "roots": [target_dir.path()],
+            "active_generation": "gen-legacy-active-1"
+        });
+        std::fs::write(
+            meta_path(&upgrade_idx),
+            serde_json::to_vec(&old_schema_meta)?,
+        )?;
+        assert_eq!(cleanup_stale_generations(&upgrade_idx), 1);
+        assert!(
+            !crashed_upgrade_gen.exists(),
+            "升级崩溃残留的暂存代际必须被清理"
+        );
+        assert!(keep_old_gen.is_dir(), "旧版当前激活代际不得被误删");
+        assert!(
+            legacy_flat_meta.is_file(),
+            "schema 尚未完成升级切换前不得提前清理平铺 Tantivy 文件"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn path_is_same_or_inside_and_in_place_root_case_refresh() -> Result<()> {
+        if cfg!(windows) {
+            assert!(path_is_same_or_inside(
+                Path::new(r"\\?\D:\Work\myapp\src\a.rs"),
+                Path::new(r"D:\work\MyApp")
+            ));
+            assert!(!path_is_same_or_inside(
+                Path::new(r"D:\foobar\a.rs"),
+                Path::new(r"D:\foo")
+            ));
+            assert!(path_is_same_or_inside(
+                Path::new(r"\\?\UNC\Server\Share\Proj\a.md"),
+                Path::new(r"\\server\share\proj")
+            ));
+        }
+
+        // 目录大小写变更（MyApp -> myapp）重注册时应原地刷新 meta.roots。
+        let sandbox = tempfile::tempdir()?;
+        let index_dir = sandbox.path().join("index");
+        let upper_root = sandbox.path().join("MyApp");
+        std::fs::create_dir_all(&upper_root)?;
+        std::fs::write(upper_root.join("a.md"), "hello")?;
+        crate::rebuild_index(&index_dir, &upper_root)?;
+
+        if cfg!(windows) {
+            let tmp_root = sandbox.path().join("myapp_tmp_rename");
+            let lower_root = sandbox.path().join("myapp");
+            std::fs::rename(&upper_root, &tmp_root)?;
+            std::fs::rename(&tmp_root, &lower_root)?;
+            let lower_canon = lower_root.canonicalize()?;
+
+            register_root_with_cursors_and_options(&index_dir, &lower_canon, HashMap::new(), None)?;
+            let roots = registered_roots(&index_dir)?;
+            assert_eq!(roots, vec![lower_canon]);
+        }
         Ok(())
     }
 }

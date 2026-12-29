@@ -223,6 +223,9 @@ pub(crate) fn walk_index_files_under_root_with_ignore(
             if e.depth() == 0 {
                 return true;
             }
+            if e.path_is_symlink() || crate::cloud::is_symlink_path(e.path()) {
+                return false;
+            }
             if e.file_type().is_dir() {
                 let name = e.file_name().to_string_lossy();
                 return !(rules.is_dir_excluded(&name) || ignore.is_ignored(e.path(), true));
@@ -431,13 +434,19 @@ pub(crate) fn add_file_document_unchecked_storage(
     rules: &crate::rules::IndexRules,
     ocr_enabled: bool,
 ) -> Result<AddOutcome> {
-    if crate::secret_guard::is_sensitive_path(path) {
+    if crate::secret_guard::is_sensitive_path(path) || crate::cloud::is_symlink_path(path) {
         return Ok(AddOutcome::Skipped);
     }
     if crate::cloud::should_skip_path(path, rules) {
         return Ok(AddOutcome::Skipped);
     }
     if rules.is_path_ext_excluded(path) {
+        return Ok(AddOutcome::Skipped);
+    }
+    if let Ok(canon) = path.canonicalize()
+        && (crate::secret_guard::is_sensitive_path(&canon)
+            || crate::storage::is_storage_artifact(&canon, index_dir))
+    {
         return Ok(AddOutcome::Skipped);
     }
     if ocr::is_image(path) {
@@ -727,6 +736,32 @@ enum RebuildFault {
     BeforeCommit,
     AfterCommitBeforeValidate,
     AfterValidateBeforeActivate,
+    BeforeActivateMeta,
+}
+
+/// 暂存代际目录的 RAII 清理守卫：只要未在激活成功后显式 `disarm()`，无论是构建错误、
+/// 激活错误还是栈展开 unwind，都会自动删除半成品暂存代际目录。
+struct StagingDirGuard {
+    dir: PathBuf,
+    armed: bool,
+}
+
+impl StagingDirGuard {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if self.armed && self.dir.exists() {
+            let _ = remove_dir_all_retrying(&self.dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -800,6 +835,15 @@ fn rebuild_index_inner(
     mut on_progress: impl FnMut(IndexProgress),
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<IndexStats> {
+    // 入口统一尝试 canonicalize 目标根目录，使公开 API `rebuild_index` 与 `add_root`/`watch` 路径形态完全一致。
+    let canonical_target = target_dir
+        .canonicalize()
+        .unwrap_or_else(|_| target_dir.to_path_buf());
+    let target_dir = canonical_target.as_path();
+
+    // 获取跨进程索引排他写入锁：若常驻托盘监听或另一 CLI 正在写入该索引，立即拒绝并返回 LockBusy。
+    let _writer_lock = crate::meta::acquire_writer_lock(index_dir)?;
+
     // 开工前先清扫上次异常中断可能残留的无效暂存代际（不动当前激活代际）。
     let _ = cleanup_stale_generations(index_dir);
 
@@ -815,6 +859,7 @@ fn rebuild_index_inner(
         let writer_threads = writer_threads_for_attempt(attempt);
         let gen_id = next_generation_id();
         let staging_dir = generation_dir(index_dir, &gen_id);
+        let mut staging_guard = StagingDirGuard::new(staging_dir.clone());
         match rebuild_index_attempt(
             index_dir,
             &staging_dir,
@@ -841,14 +886,20 @@ fn rebuild_index_inner(
                     #[cfg(test)]
                     fault,
                 );
-                if activation.is_err() {
-                    let _ = remove_dir_all_retrying(&staging_dir);
-                    OcrQueue::evict(index_dir);
+                match activation {
+                    Ok(stats) => {
+                        staging_guard.disarm();
+                        return Ok(stats);
+                    }
+                    Err(err) => {
+                        drop(staging_guard);
+                        OcrQueue::evict(index_dir);
+                        return Err(err);
+                    }
                 }
-                return activation;
             }
             Err(err) if attempt < REBUILD_RETRIES && is_transient_writer_killed(&err) => {
-                let _ = remove_dir_all_retrying(&staging_dir);
+                drop(staging_guard);
                 OcrQueue::evict(index_dir);
                 crate::diag::log_warn(
                     "indexer",
@@ -862,7 +913,7 @@ fn rebuild_index_inner(
                 continue;
             }
             Err(err) => {
-                let _ = remove_dir_all_retrying(&staging_dir);
+                drop(staging_guard);
                 OcrQueue::evict(index_dir);
                 return Err(err);
             }
@@ -1021,18 +1072,23 @@ fn finish_rebuild(
     };
     meta.set_options_for_root(&target_buf, root_opts);
 
-    // 耐久性顺序不变量：先将新根对应的 OCR 队列落盘，再原子切换 meta.json 激活新代际。
-    // 若在两步之间崩溃，meta.json 仍指向旧代际，staging_dir 会在下次启动被清扫。
+    // 耐久性顺序不变量（RED-IDX-05）：
+    // 1. 激活新代际前先将新旧根并存的 OCR 队列原子落盘（**绝不**提前 compact 删掉旧代仍依赖的旧根缓存）；
+    // 2. 持元数据互斥锁原子切换 `meta.json` 激活新代际；
+    // 3. 仅在切代成功后，再执行 `compact` 裁剪旧根缓存并落盘。
     commit_index_tail(
+        || ocr_queue.save().context("保存 OCR 队列状态失败"),
         || {
-            ocr_queue.compact(std::slice::from_ref(&target_buf));
-            ocr_queue.save().context("保存 OCR 队列状态失败")
-        },
-        || {
+            #[cfg(test)]
+            check_fault(fault, RebuildFault::BeforeActivateMeta)?;
+            let _meta_lock = crate::meta::acquire_meta_lock(index_dir)?;
             save_meta(index_dir, &meta)
                 .with_context(|| format!("激活新索引代际失败: {}", staging_dir.display()))
         },
     )?;
+
+    ocr_queue.compact(std::slice::from_ref(&target_buf));
+    let _ = ocr_queue.save();
 
     // 尽力清扫已淘汰的旧代际；失败不影响本次成功结果。
     let _ = cleanup_stale_generations(index_dir);
@@ -1402,7 +1458,7 @@ mod tests {
             assert_eq!(searcher.search("uncommitted_token_v2", 10)?.len(), 0);
             assert_eq!(
                 crate::registered_roots(index_dir.path())?,
-                vec![v1_docs.path().to_path_buf()]
+                vec![v1_docs.path().canonicalize()?]
             );
 
             // 失败的暂存目录已被及时清理，只保留唯一激活代际。
@@ -1684,6 +1740,77 @@ mod tests {
             crate::meta::root_options_for(index_dir.path(), root.path())?,
             opts
         );
+        Ok(())
+    }
+
+    #[test]
+    fn finish_rebuild_activation_failure_preserves_old_root_ocr_cache() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let v1_docs = tempfile::Builder::new().prefix("dowse-ocr-v1-").tempdir()?;
+        let v2_docs = tempfile::Builder::new().prefix("dowse-ocr-v2-").tempdir()?;
+        let v1_img = v1_docs.path().join("v1.png");
+        std::fs::write(&v1_img, b"fake-v1-png")?;
+        std::fs::write(v2_docs.path().join("v2.md"), "v2_text")?;
+
+        rebuild_index(index_dir.path(), v1_docs.path())?;
+        let v1_img_canon = v1_img.canonicalize()?;
+        let (mtime, size) = file_stat(&v1_img_canon).unwrap();
+        let queue = OcrQueue::for_index_dir(index_dir.path());
+        while queue.pop_pending().is_some() {}
+        queue.mark_processed(
+            v1_img_canon.clone(),
+            mtime,
+            size,
+            "v1_preserved_ocr_cache".to_string(),
+        );
+        queue.save()?;
+
+        // 在 save_meta 激活新代际前一刻（ocr_queue.save() 已经跑完之后）注入故障：
+        // 旧代际仍处于现役状态，其旧根 v1_docs 的 OCR 缓存绝不能被提前 compact 删掉！
+        let err = rebuild_index_inner(
+            index_dir.path(),
+            v2_docs.path(),
+            crate::meta::RootOptions::default(),
+            |_| {},
+            Some(RebuildFault::BeforeActivateMeta),
+        )
+        .expect_err("BeforeActivateMeta 应中止切代");
+        assert!(err.to_string().contains("BeforeActivateMeta"));
+
+        let reloaded_queue = OcrQueue::for_index_dir(index_dir.path());
+        assert_eq!(
+            reloaded_queue
+                .cached_content(&v1_img_canon, mtime, size)
+                .as_deref(),
+            Some("v1_preserved_ocr_cache"),
+            "切代失败时旧根的 OCR 缓存必须在磁盘上完整保留"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn writer_lock_blocks_concurrent_rebuild_while_updater_is_open() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-wlock-").tempdir()?;
+        std::fs::write(docs.path().join("a.md"), "hello")?;
+        rebuild_index(index_dir.path(), docs.path())?;
+
+        let updater = crate::IndexUpdater::open(index_dir.path())?;
+        let err = rebuild_index(index_dir.path(), docs.path())
+            .expect_err("IndexUpdater 持有写锁期间 rebuild_index 必须立即拒绝");
+        assert!(
+            crate::is_writer_lock_busy(&err),
+            "应可被 is_writer_lock_busy 识别，实际: {err:#}"
+        );
+        assert!(
+            crate::IndexUpdater::open(index_dir.path()).is_err(),
+            "同一索引不能同时打开第二个 IndexUpdater"
+        );
+
+        drop(updater);
+        // 释放 updater 后写锁即刻归还，rebuild_index 正常通过。
+        let stats = rebuild_index(index_dir.path(), docs.path())?;
+        assert_eq!(stats.indexed, 1);
         Ok(())
     }
 }

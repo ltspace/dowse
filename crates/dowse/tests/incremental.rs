@@ -4,7 +4,10 @@
 use std::path::Path;
 
 use anyhow::Result;
-use dowse::{IndexUpdater, PendingChange, PendingOp, Searcher, rebuild_index};
+use dowse::{
+    Debouncer, IndexUpdater, OcrQueue, PendingChange, PendingOp, Searcher, WatchEvent,
+    rebuild_index,
+};
 
 mod common;
 
@@ -229,6 +232,136 @@ fn upsert_tree_expands_directory_into_every_file_inside() -> Result<()> {
     );
 
     drop(updater);
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(target);
+    Ok(())
+}
+
+#[test]
+fn upsert_tree_purges_deleted_subfiles_while_preserving_ocr_processed_cache() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let sandbox = tempfile::tempdir()?;
+    let index_dir = sandbox.path().join("idx");
+    let target = target_dir();
+    let dir = target.path().join("pkg");
+    std::fs::create_dir_all(&dir)?;
+    let old_file = dir.join("obsolete.md");
+    let kept_file = dir.join("kept.md");
+    let kept_img = dir.join("diagram.png");
+    let vanished_img = dir.join("vanished.png");
+    std::fs::write(&old_file, "obsolete_subfile_ghost_111")?;
+    std::fs::write(&kept_file, "kept_subfile_content_222")?;
+    std::fs::write(&kept_img, b"unchanged-diagram-png-bytes")?;
+    std::fs::write(&vanished_img, b"vanished-pending-png-bytes")?;
+
+    rebuild_index(&index_dir, target.path())?;
+
+    // 将 diagram.png 的 pending 条目升级为已识别的 processed 缓存，保留 vanished.png 在 pending：
+    let queue_file = sandbox.path().join("idx-ocr-queue.json");
+    let mut qjson: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue_file)?)?;
+    let img_key = kept_img.canonicalize()?.to_string_lossy().into_owned();
+    let stat = qjson["pending"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&img_key)
+        .expect("diagram.png 应在初始 pending 中");
+    qjson["processed"][&img_key] = serde_json::json!({
+        "mtime": stat["mtime"],
+        "size": stat["size"],
+        "content": "cached_diagram_ocr_hit_777",
+        "outcome": "ok"
+    });
+    std::fs::write(&queue_file, serde_json::to_vec(&qjson)?)?;
+    OcrQueue::evict(&index_dir);
+
+    // 模拟 500ms 内原子替换目录：obsolete.md 和 vanished.png 被删，新增 fresh.md，diagram.png 未变：
+    std::fs::remove_file(&old_file)?;
+    std::fs::remove_file(&vanished_img)?;
+    std::fs::write(dir.join("fresh.md"), "fresh_atomic_replacement_333")?;
+
+    let mut updater = IndexUpdater::open(&index_dir)?;
+    let outcome = updater.apply(&[upsert_tree(&dir.canonicalize()?)])?;
+    assert_eq!(outcome.upserted, 3, "kept.md + fresh.md + diagram.png");
+    drop(updater);
+
+    assert_eq!(
+        count_hits(&index_dir, "obsolete_subfile_ghost_111"),
+        0,
+        "UpsertTree 必须先 delete_tree 清除原子替换目录后已删除的旧子文件"
+    );
+    assert_eq!(count_hits(&index_dir, "kept_subfile_content_222"), 1);
+    assert_eq!(count_hits(&index_dir, "fresh_atomic_replacement_333"), 1);
+    assert_eq!(
+        count_hits(&index_dir, "cached_diagram_ocr_hit_777"),
+        1,
+        "未变更图片在 UpsertTree 重扫时应直接命中 OcrQueue::processed 缓存而不被抹除"
+    );
+    assert_eq!(
+        OcrQueue::for_index_dir(&index_dir).pending_len(),
+        0,
+        "已消失旧子图片的 pending 项应被取消，且命中缓存的图片无需重复入队"
+    );
+
+    common::close_tempdir_retrying(sandbox);
+    common::close_tempdir_retrying(target);
+    Ok(())
+}
+
+#[test]
+fn replace_tree_with_file_in_debounce_window_eliminates_former_directory_ghosts() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let target = target_dir();
+    // 目录名带可抽取文本扩展名（如 `foo.md/` 目录被删并替换为同名 `foo.md` 普通文件，或 `Makefile/` -> `Makefile`）
+    let foo_path = target.path().join("foo.md");
+    std::fs::create_dir_all(&foo_path)?;
+    std::fs::write(foo_path.join("bar.rs"), "fn ghost_subfile_bar_901() {}")?;
+    std::fs::write(foo_path.join("pic.png"), b"ghost-sub-png")?;
+
+    rebuild_index(index_dir.path(), target.path())?;
+    let target_canon = target.path().canonicalize()?;
+    let foo_canon = target_canon.join("foo.md");
+    assert_eq!(count_hits(index_dir.path(), "ghost_subfile_bar_901"), 1);
+    assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 1);
+
+    // 模拟 500ms 内 `rm -rf foo.md && echo "..." > foo.md`（目录变同名普通文本文件）：
+    dowse::remove_dir_all_retrying(&foo_path)?;
+    std::fs::write(&foo_path, "plain_regular_file_foo_902")?;
+
+    let mut debouncer = Debouncer::new(vec![target_canon]);
+    debouncer.push(WatchEvent::RemoveDir(foo_canon.clone()));
+    debouncer.push(WatchEvent::Upsert(foo_canon.clone()));
+    let batch = debouncer.drain();
+    assert_eq!(
+        batch,
+        vec![PendingChange {
+            path: foo_canon,
+            op: PendingOp::ReplaceTreeWithFile,
+        }]
+    );
+
+    let mut updater = IndexUpdater::open(index_dir.path())?;
+    updater.apply(&batch)?;
+    drop(updater);
+
+    assert_eq!(
+        count_hits(index_dir.path(), "ghost_subfile_bar_901"),
+        0,
+        "旧目录 foo/bar.rs 必须被彻底清理，零幽灵残留"
+    );
+    assert_eq!(
+        OcrQueue::for_index_dir(index_dir.path()).pending_len(),
+        0,
+        "旧目录 foo/pic.png 的 OCR 待识别项也必须同步清理"
+    );
+    assert_eq!(
+        count_hits(index_dir.path(), "plain_regular_file_foo_902"),
+        1,
+        "同名新普通文件 foo 应正常入库可搜"
+    );
+
     common::close_tempdir_retrying(index_dir);
     common::close_tempdir_retrying(target);
     Ok(())

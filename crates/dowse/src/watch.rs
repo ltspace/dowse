@@ -6,16 +6,33 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use notify::event::{ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 use crate::events::{Debouncer, QUIET_WINDOW_MS, WatchEvent};
-use crate::updater::{BatchOutcome, IndexUpdater};
+use crate::updater::{ApplyResult, BatchOutcome, IndexUpdater};
+
+/// 启动时离线根目录的默认重挂载探测间隔（15 秒）。
+const DEFAULT_OFFLINE_PROBE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// 单轮 `flush_batch` 前后非阻塞排干 `mpsc` 积压事件的有界上限，避免重 I/O 期间重复原始事件无限堆积。
+const MAX_CHANNEL_DRAIN_BATCH: usize = 10_000;
+
+/// 满水位或非瞬态提交错误退回防抖队列时的指数退避阶梯（毫秒：250ms -> 500ms -> 1s -> 2s -> 上限 5s）。
+const RETRY_BACKOFF_STEPS_MS: [u64; 5] = [250, 500, 1_000, 2_000, 5_000];
+
+fn retry_backoff_duration(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return Duration::ZERO;
+    }
+    let idx = ((consecutive_failures - 1) as usize).min(RETRY_BACKOFF_STEPS_MS.len() - 1);
+    Duration::from_millis(RETRY_BACKOFF_STEPS_MS[idx])
+}
 
 /// 文件系统事件源抽象。里程碑 3 用 notify 做第一个实现；里程碑 6 的 NTFS
 /// USN Journal 快速路径只要再实现这个 trait，就能接进同一条"防抖 → 更新"流水线，
@@ -27,13 +44,49 @@ pub trait EventSource {
 }
 
 /// 监听句柄：留住它监听就继续，drop 掉就停。
-pub trait WatchGuard: Send {}
+pub trait WatchGuard: Send {
+    /// 当前是否仍有启动时离线未挂载、等待运行期热补挂的根目录。
+    fn has_offline_roots(&self) -> bool {
+        false
+    }
+
+    /// 探测启动时离线的根目录是否已恢复在线；对已恢复可达的目录挂载监听并返回其路径列表，
+    /// 供主监听循环紧接着持锁补跑 `reconcile` 并触发提交回调。
+    fn poll_offline_roots(&mut self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
 
 /// 基于 notify 库的跨平台事件源。把各平台原生事件翻译成 WatchEvent。
 pub struct NotifyEventSource;
 
-impl EventSource for NotifyEventSource {
-    fn watch(&self, roots: &[PathBuf], tx: Sender<WatchEvent>) -> Result<Box<dyn WatchGuard>> {
+impl NotifyEventSource {
+    /// 以自定义离线根目录探测周期运行 `NotifyEventSource` 监听主循环。
+    ///
+    /// 默认 [`run_watch`] 的探测间隔为 15 秒；测试可传入更短间隔（如 `50ms`）在毫秒级验证移动盘/网络盘重连热补挂与补账。
+    pub fn run_with_probe_interval(
+        roots: &[PathBuf],
+        updater: Arc<Mutex<IndexUpdater>>,
+        stop: Arc<AtomicBool>,
+        offline_probe_interval: Duration,
+        on_progress: impl FnMut(WatchProgress),
+    ) -> Result<()> {
+        run_watch_with_probe_interval(
+            NotifyEventSource,
+            roots,
+            updater,
+            stop,
+            offline_probe_interval,
+            on_progress,
+        )
+    }
+
+    fn watch_with_policy(
+        &self,
+        roots: &[PathBuf],
+        tx: Sender<WatchEvent>,
+        allow_all_initially_offline: bool,
+    ) -> Result<Box<dyn WatchGuard>> {
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<Event>| match res {
                 Ok(event) => translate_event(&event, &tx),
@@ -43,41 +96,100 @@ impl EventSource for NotifyEventSource {
             .context("创建文件监听器失败")?;
 
         let mut watched_count = 0usize;
+        let mut offline_roots = Vec::new();
         let mut first_err: Option<anyhow::Error> = None;
         for root in roots {
-            match watcher
-                .watch(root, RecursiveMode::Recursive)
-                .with_context(|| format!("监听目录失败: {}", root.display()))
-            {
+            let watch_res = if !crate::reconcile::is_root_accessible(root) {
+                Err(anyhow::anyhow!("目录当前离线或不可访问")
+                    .context(format!("监听目录失败: {}", root.display())))
+            } else {
+                watcher
+                    .watch(root, RecursiveMode::Recursive)
+                    .with_context(|| format!("监听目录失败: {}", root.display()))
+            };
+            match watch_res {
                 Ok(()) => watched_count += 1,
                 Err(err) => {
                     crate::diag::log_warn(
                         "watch",
                         format!(
-                            "跳过无法监听的根目录 {}: {err:#}",
+                            "跳过无法监听的根目录（待上线后自动热补挂）{}: {err:#}",
                             crate::display_path(&root.to_string_lossy())
                         ),
                     );
+                    offline_roots.push(root.clone());
                     if first_err.is_none() {
                         first_err = Some(err);
                     }
                 }
             }
         }
-        if !roots.is_empty() && watched_count == 0 {
+        if !allow_all_initially_offline && !roots.is_empty() && watched_count == 0 {
             return Err(first_err.expect("watched_count == 0 implies at least one error"));
         }
 
-        Ok(Box::new(NotifyGuard { _watcher: watcher }))
+        Ok(Box::new(NotifyGuard {
+            watcher,
+            offline_roots,
+        }))
     }
 }
 
-/// 持有 notify watcher；drop 时 watcher 一起 drop，监听自动停止。
-struct NotifyGuard {
-    _watcher: notify::RecommendedWatcher,
+impl EventSource for NotifyEventSource {
+    fn watch(&self, roots: &[PathBuf], tx: Sender<WatchEvent>) -> Result<Box<dyn WatchGuard>> {
+        self.watch_with_policy(roots, tx, false)
+    }
 }
 
-impl WatchGuard for NotifyGuard {}
+/// 持有 notify watcher 与待热补挂的启动期离线根目录；drop 时 watcher 一起 drop，监听自动停止。
+struct NotifyGuard {
+    watcher: notify::RecommendedWatcher,
+    offline_roots: Vec<PathBuf>,
+}
+
+impl WatchGuard for NotifyGuard {
+    fn has_offline_roots(&self) -> bool {
+        !self.offline_roots.is_empty()
+    }
+
+    fn poll_offline_roots(&mut self) -> Vec<PathBuf> {
+        if self.offline_roots.is_empty() {
+            return Vec::new();
+        }
+        let mut recovered = Vec::new();
+        let mut remaining = Vec::with_capacity(self.offline_roots.len());
+        for root in self.offline_roots.drain(..) {
+            if crate::reconcile::is_root_accessible(&root) {
+                match self.watcher.watch(&root, RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        crate::diag::log_info(
+                            "watch",
+                            format!(
+                                "离线根目录已恢复在线并热补挂监听: {}",
+                                crate::display_path(&root.to_string_lossy())
+                            ),
+                        );
+                        recovered.push(root);
+                    }
+                    Err(err) => {
+                        crate::diag::log_warn(
+                            "watch",
+                            format!(
+                                "离线根目录探测恢复但挂载监听暂未成功，稍后重试 {}: {err:#}",
+                                crate::display_path(&root.to_string_lossy())
+                            ),
+                        );
+                        remaining.push(root);
+                    }
+                }
+            } else {
+                remaining.push(root);
+            }
+        }
+        self.offline_roots = remaining;
+        recovered
+    }
+}
 
 /// 把一条 notify 事件翻译成若干 WatchEvent 发进队列。
 /// 这里做文件系统 IO（判断路径是文件还是目录、目录整体移入时展开子文件），
@@ -122,6 +234,9 @@ fn translate_event(event: &Event, tx: &Sender<WatchEvent>) {
 /// 的内核缓冲区，容量有限）来不及被消费而溢出丢事件。真正的展开挪到消费侧
 /// 线程（`IndexUpdater::apply` 处理 `PendingOp::UpsertTree` 时）去做。
 fn emit_upsert(path: &Path, tx: &Sender<WatchEvent>) {
+    if crate::cloud::is_symlink_path(path) {
+        return;
+    }
     if crate::cloud::is_dir_no_follow(path) {
         let _ = tx.send(WatchEvent::UpsertDir(path.to_path_buf()));
     } else {
@@ -152,7 +267,10 @@ fn translate_rename(mode: RenameMode, paths: &[PathBuf], tx: &Sender<WatchEvent>
     match mode {
         RenameMode::Both if paths.len() == 2 => {
             let (from, to) = (&paths[0], &paths[1]);
-            if crate::cloud::is_dir_no_follow(to) {
+            if crate::cloud::is_symlink_path(to) {
+                // 目标为符号链接或目录联接点：只清理旧路径，拒绝把软链/联接点入队。
+                let _ = tx.send(WatchEvent::RemoveDir(from.to_path_buf()));
+            } else if crate::cloud::is_dir_no_follow(to) {
                 // 目录改名：旧路径整棵前缀删，新路径下钻重新收录。
                 let _ = tx.send(WatchEvent::RemoveDir(from.to_path_buf()));
                 emit_upsert(to, tx);
@@ -229,42 +347,231 @@ pub fn run_watch(
     roots: &[PathBuf],
     updater: Arc<Mutex<IndexUpdater>>,
     stop: Arc<AtomicBool>,
-    mut on_progress: impl FnMut(WatchProgress),
+    on_progress: impl FnMut(WatchProgress),
+) -> Result<()> {
+    run_watch_with_probe_interval(
+        source,
+        roots,
+        updater,
+        stop,
+        DEFAULT_OFFLINE_PROBE_INTERVAL,
+        on_progress,
+    )
+}
+
+pub(crate) fn run_watch_with_probe_interval(
+    source: impl EventSource,
+    roots: &[PathBuf],
+    updater: Arc<Mutex<IndexUpdater>>,
+    stop: Arc<AtomicBool>,
+    offline_probe_interval: Duration,
+    on_progress: impl FnMut(WatchProgress),
 ) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
-    // guard 留到函数结束：drop 掉它 notify 才停。
-    let _guard = source.watch(roots, tx)?;
+    let guard = source.watch(roots, tx)?;
+    run_watch_loop_with_guard(
+        guard,
+        rx,
+        roots,
+        updater,
+        stop,
+        offline_probe_interval,
+        on_progress,
+    )
+}
 
+fn run_watch_loop_with_guard(
+    mut guard: Box<dyn WatchGuard>,
+    rx: Receiver<WatchEvent>,
+    roots: &[PathBuf],
+    updater: Arc<Mutex<IndexUpdater>>,
+    stop: Arc<AtomicBool>,
+    offline_probe_interval: Duration,
+    mut on_progress: impl FnMut(WatchProgress),
+) -> Result<()> {
     let mut debouncer = Debouncer::new(roots.to_vec());
     let window = Duration::from_millis(QUIET_WINDOW_MS);
+    let probe_interval = offline_probe_interval.max(Duration::from_millis(1));
+    let mut last_event_at: Option<Instant> = None;
+    let mut last_offline_probe = Instant::now();
+    let mut consecutive_failures = 0u32;
+    let mut next_retry_at: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        match rx.recv_timeout(window) {
+        let now = Instant::now();
+        let flush_deadline = if debouncer.is_empty() {
+            None
+        } else {
+            let quiet_at = last_event_at.map(|t| t + window).unwrap_or(now);
+            Some(match next_retry_at {
+                Some(retry_at) => quiet_at.max(retry_at),
+                None => quiet_at,
+            })
+        };
+
+        let mut wait = match flush_deadline {
+            Some(deadline) => deadline.saturating_duration_since(now),
+            None => window,
+        };
+        if guard.has_offline_roots() {
+            let next_probe_at = last_offline_probe + probe_interval;
+            wait = wait.min(next_probe_at.saturating_duration_since(now));
+        }
+
+        let mut disconnected = false;
+        match rx.recv_timeout(wait) {
             Ok(event) => {
+                last_event_at = Some(Instant::now());
                 on_progress(WatchProgress::Received(event.clone()));
-                // 水位到了就立刻刷，不等静默窗口
-                if debouncer.push(event) {
-                    flush_batch(&mut debouncer, &updater, &mut on_progress);
+                let reached_water = debouncer.push(event);
+                // 水位到了且不在失败退避冷却期内，立刻排干积压并刷批
+                let in_backoff = next_retry_at.is_some_and(|t| Instant::now() < t);
+                if reached_water && !in_backoff {
+                    let (_, ch_closed) =
+                        drain_pending_channel(&rx, &mut debouncer, &mut on_progress);
+                    disconnected = ch_closed;
+                    flush_batch_with_backoff(
+                        &mut debouncer,
+                        &updater,
+                        Some(&stop),
+                        &mut consecutive_failures,
+                        &mut next_retry_at,
+                        &mut on_progress,
+                    );
+                    if !stop.load(Ordering::Relaxed) {
+                        let (drained_after, ch_closed_after) =
+                            drain_pending_channel(&rx, &mut debouncer, &mut on_progress);
+                        if drained_after > 0 {
+                            last_event_at = Some(Instant::now());
+                        }
+                        disconnected |= ch_closed_after;
+                    }
+                    if debouncer.is_empty() {
+                        last_event_at = None;
+                    }
                 }
             }
-            // 静默窗口到期：有攒着的就刷一批
             Err(RecvTimeoutError::Timeout) => {
-                flush_batch(&mut debouncer, &updater, &mut on_progress);
+                let should_flush =
+                    !debouncer.is_empty() && flush_deadline.is_none_or(|d| Instant::now() >= d);
+                if should_flush {
+                    let (_, ch_closed) =
+                        drain_pending_channel(&rx, &mut debouncer, &mut on_progress);
+                    disconnected = ch_closed;
+                    flush_batch_with_backoff(
+                        &mut debouncer,
+                        &updater,
+                        Some(&stop),
+                        &mut consecutive_failures,
+                        &mut next_retry_at,
+                        &mut on_progress,
+                    );
+                    if !stop.load(Ordering::Relaxed) {
+                        let (drained_after, ch_closed_after) =
+                            drain_pending_channel(&rx, &mut debouncer, &mut on_progress);
+                        if drained_after > 0 {
+                            last_event_at = Some(Instant::now());
+                        }
+                        disconnected |= ch_closed_after;
+                    }
+                    if debouncer.is_empty() {
+                        last_event_at = None;
+                    }
+                }
             }
-            // 事件源侧关闭了（watcher 出错退出等）：收尾退出
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        if !stop.load(Ordering::Relaxed)
+            && guard.has_offline_roots()
+            && last_offline_probe.elapsed() >= probe_interval
+        {
+            last_offline_probe = Instant::now();
+            for recovered_root in guard.poll_offline_roots() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let rec_res = {
+                    let mut up_guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::reconcile::reconcile(&recovered_root, &mut up_guard)
+                };
+                match rec_res {
+                    Ok(stats) => {
+                        on_progress(WatchProgress::Committed {
+                            batch_size: stats.added + stats.modified + stats.removed,
+                            outcome: BatchOutcome {
+                                upserted: stats.added + stats.modified,
+                                removed: stats.removed,
+                                skipped: 0,
+                            },
+                        });
+                    }
+                    Err(err) => {
+                        crate::diag::log_warn(
+                            "watch",
+                            format!(
+                                "热补挂根目录对账失败 {}: {err:#}",
+                                crate::display_path(&recovered_root.to_string_lossy())
+                            ),
+                        );
+                        on_progress(WatchProgress::CommitFailed(err.to_string()));
+                    }
+                }
+            }
+        }
+
+        if disconnected {
+            break;
         }
     }
 
-    // 退出前把残留的刷掉，别把最后一批丢了
-    flush_batch(&mut debouncer, &updater, &mut on_progress);
+    // 退出前：若非因持续提交失败处于退避期，把残留变更刷掉（传入 stop，避免取消中的超大 UpsertTree 阻塞退出）。
+    if !debouncer.is_empty() && next_retry_at.is_none() {
+        flush_batch_with_backoff(
+            &mut debouncer,
+            &updater,
+            Some(&stop),
+            &mut consecutive_failures,
+            &mut next_retry_at,
+            &mut on_progress,
+        );
+    }
     Ok(())
 }
 
-/// 排干防抖队列、提交一批。空批直接返回。提交失败把这批退回队列下轮重试。
-fn flush_batch(
+/// 非阻塞排干通道中积压的原始事件并入防抖队列去重（单轮上限 `MAX_CHANNEL_DRAIN_BATCH` 条）。
+/// 每消费一条都照常触发 `WatchProgress::Received`，确保快车道 `CursorSync` FIFO 游标严格对齐。
+/// 返回 `(排干条数, 通道是否已断开)`。
+fn drain_pending_channel(
+    rx: &Receiver<WatchEvent>,
+    debouncer: &mut Debouncer,
+    on_progress: &mut dyn FnMut(WatchProgress),
+) -> (usize, bool) {
+    let mut count = 0usize;
+    for _ in 0..MAX_CHANNEL_DRAIN_BATCH {
+        match rx.try_recv() {
+            Ok(ev) => {
+                count += 1;
+                on_progress(WatchProgress::Received(ev.clone()));
+                let _ = debouncer.push(ev);
+            }
+            Err(TryRecvError::Empty) => return (count, false),
+            Err(TryRecvError::Disconnected) => return (count, true),
+        }
+    }
+    (count, false)
+}
+
+/// 排干防抖队列、提交一批。空批直接返回。
+/// - 提交成功：清零连续失败计数与退避时间戳；
+/// - 提交被 `stop` 取消：直接返回，不触发错误回调；
+/// - 提交失败：把本批退回队列，递增 `consecutive_failures` 并按指数退避设置 `next_retry_at`。
+fn flush_batch_with_backoff(
     debouncer: &mut Debouncer,
     updater: &Mutex<IndexUpdater>,
+    cancel: Option<&AtomicBool>,
+    consecutive_failures: &mut u32,
+    next_retry_at: &mut Option<Instant>,
     on_progress: &mut dyn FnMut(WatchProgress),
 ) {
     if debouncer.is_empty() {
@@ -273,19 +580,25 @@ fn flush_batch(
     let batch = debouncer.drain();
     let batch_size = batch.len();
 
-    let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-    match guard.apply(&batch) {
-        Ok(outcome) => {
-            drop(guard);
+    let apply_res = {
+        let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+        guard.apply_cancelable(&batch, cancel)
+    };
+    match apply_res {
+        Ok(ApplyResult::Committed(outcome)) => {
+            *consecutive_failures = 0;
+            *next_retry_at = None;
             on_progress(WatchProgress::Committed {
                 batch_size,
                 outcome,
             });
         }
+        Ok(ApplyResult::Cancelled) => {}
         Err(err) => {
-            drop(guard);
-            // 本批退回队列，下个窗口再试；期间新来的同 path 事件优先。
+            // 本批退回队列，进入指数退避窗口；期间新来的同 path 事件优先合并。
             debouncer.requeue(batch);
+            *consecutive_failures = consecutive_failures.saturating_add(1);
+            *next_retry_at = Some(Instant::now() + retry_backoff_duration(*consecutive_failures));
             on_progress(WatchProgress::CommitFailed(err.to_string()));
         }
     }
@@ -341,20 +654,44 @@ pub fn watch_roots_auto(
     // 清理上次全量重建异常中断残留的暂存代际或旧代际目录（Issue #52）。
     crate::meta::cleanup_stale_generations(index_dir);
 
-    // 孤儿文档清理（多根索引，里程碑 7）：先于按根对账跑一次，兜底"添加根"/
-    // "移除根"中途崩溃残留的、不属于当前任何注册根的文档（见
-    // `reconcile::reconcile_orphans` 的文档）。用完整的 roots 列表（不区分
-    // 快慢车道）跑一次即可，孤儿判定跟"这个根走不走 MFT 快速路径"无关。
-    {
-        let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(err) = crate::reconcile::reconcile_orphans(roots, &mut guard) {
-            crate::diag::log_warn("watch", format!("孤儿文档清理失败: {err:#}"));
+    // 孤儿文档清理（多根索引，里程碑 7 + RED-WATCH-02）：
+    // 调用方可能只传入局部单目录切片（如 `dowse watch D:\repo-a`），必须先把 `meta.json`
+    // 中全局已注册根目录与传入 `roots` 取并集（`protected_roots = registered ∪ roots`），
+    // 再交给 `reconcile_orphans`；若读取 `meta.json` 遇到文件锁/I/O 错误则跳过本次孤儿清理，
+    // 绝不把全局其余已注册根误判为孤儿抹除。
+    match crate::meta::recoverable_roots_from_meta(index_dir) {
+        Ok(registered_opt) => {
+            let mut protected_roots = registered_opt.unwrap_or_default();
+            for r in roots {
+                if !protected_roots
+                    .iter()
+                    .any(|existing| crate::meta::same_root_path(existing, r))
+                {
+                    protected_roots.push(r.clone());
+                }
+            }
+            let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(err) = crate::reconcile::reconcile_orphans(&protected_roots, &mut guard) {
+                crate::diag::log_warn("watch", format!("孤儿文档清理失败: {err:#}"));
+            }
+        }
+        Err(err) => {
+            crate::diag::log_warn(
+                "watch",
+                format!("读取已注册根目录列表失败，跳过本次孤儿文档清理以保护存量索引: {err:#}"),
+            );
         }
     }
 
     let mut fast_roots = Vec::new();
     let mut slow_roots = Vec::new();
     for root in roots {
+        if !crate::reconcile::is_root_accessible(root) {
+            // 启动时离线/被删的根目录直接归入慢车道，交由 NotifyGuard::offline_roots 定期探测并在重新挂载后热补挂对账，
+            // 同时避免单个离线目录拖垮同卷健康根的 MFT/USN 快车道初始化。
+            slow_roots.push(root.clone());
+            continue;
+        }
         match crate::volume::probe_root_capability(root) {
             crate::volume::RootCapability::Fast { .. } => fast_roots.push(root.clone()),
             crate::volume::RootCapability::Fallback { .. } => slow_roots.push(root.clone()),
@@ -365,7 +702,7 @@ pub fn watch_roots_auto(
     let volume_starts = if fast_roots.is_empty() {
         None
     } else {
-        match crate::usn::bootstrap_fast_roots(index_dir, &fast_roots, &updater) {
+        match crate::usn::bootstrap_fast_roots(index_dir, &fast_roots, &updater, &stop) {
             Ok(starts) => Some(starts),
             Err(err) => {
                 // 诚实降级不只是"探测阶段没权限就走慢车道"：真正 bootstrap
@@ -384,8 +721,15 @@ pub fn watch_roots_auto(
     #[cfg(not(windows))]
     let volume_starts: Option<()> = None;
 
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
     if fast_roots.is_empty() || volume_starts.is_none() {
         for root in &slow_roots {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
                 crate::diag::log_warn(
@@ -411,7 +755,7 @@ pub fn watch_roots_auto(
 
     #[cfg(windows)]
     {
-        let on_progress = Arc::new(on_progress);
+        let on_progress: Arc<dyn Fn(WatchProgress) + Send + Sync> = Arc::new(on_progress);
         let slow_handle = if slow_roots.is_empty() {
             None
         } else {
@@ -421,6 +765,9 @@ pub fn watch_roots_auto(
             let on_progress = on_progress.clone();
             Some(std::thread::spawn(move || {
                 for root in &slow_roots {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
                         crate::diag::log_warn(
@@ -432,77 +779,340 @@ pub fn watch_roots_auto(
                         );
                     }
                 }
-                let on_progress = on_progress.clone();
-                if let Err(err) =
-                    run_watch(NotifyEventSource, &slow_roots, updater, stop, move |p| {
-                        on_progress(p)
-                    })
-                {
-                    crate::diag::log_warn("watch", format!("慢车道监听退出: {err:#}"));
+                // 混合车道下 fast_roots 至少已有 1 个健康根在线，因此即使 slow_roots 当前全是离线移动盘，
+                // 也允许慢车道以 allow_all_initially_offline=true 驻留后台周期探测热补挂。
+                let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
+                match NotifyEventSource.watch_with_policy(&slow_roots, tx, true) {
+                    Ok(guard) => {
+                        if let Err(err) = run_watch_loop_with_guard(
+                            guard,
+                            rx,
+                            &slow_roots,
+                            updater,
+                            stop,
+                            DEFAULT_OFFLINE_PROBE_INTERVAL,
+                            move |p| on_progress(p),
+                        ) {
+                            crate::diag::log_warn("watch", format!("慢车道监听退出: {err:#}"));
+                        }
+                    }
+                    Err(err) => {
+                        crate::diag::log_warn("watch", format!("慢车道监听器创建失败: {err:#}"));
+                    }
                 }
             }))
         };
 
-        // 留一份 fast_roots 自己的克隆：run_fast_lane 只在"连启动都失败"时才
-        // 返回 Err（正常运行期间碰到的单卷读取错误在 usn.rs 内部自己 eprintln
-        // 后收工，不会让这个 Result 变成 Err）——一旦真的启动失败，之前的写法
-        // 是原样把这个 Err 返回给调用方，同时下面还要等 slow_handle join 完才
-        // 真正返回：如果这次运行本来就没有慢车道根（slow_handle 是 None），
-        // 调用方在此期间完全拿不到任何反馈，而这些快车道根从此在本次运行里
-        // 彻底没人监听，直到外部调用方察觉到 Err、决定要不要重启整个监听——
-        // 这段"错误静默 + 快车道卷失聪"的空窗期不该存在。
-        let updater_for_fallback = updater.clone();
-        let stop_for_fallback = stop.clone();
-        let on_progress_for_fallback = on_progress.clone();
-        let fast_roots_for_fallback = fast_roots.clone();
-
-        let result = crate::usn::run_fast_lane(
-            index_dir,
+        let volume_starts = volume_starts.expect("上面已经判空");
+        let has_other_lane = slow_handle.is_some();
+        let result = run_fast_with_slow_fallback(
             &fast_roots,
-            volume_starts.expect("上面已经判空"),
             updater,
             stop,
-            on_progress,
-        );
-
-        let result = match result {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                // 立即日志 + 把这几个根并入慢车道继续跑本次运行，而不是把 Err
-                // 一路扣到 slow_handle.join() 之后才让调用方知道——这段时间里
-                // 这些根本来会完全没人监听。下次启动时仍然会重新探测，重新
-                // 尝试快车道，这里只影响"这一次运行"。
-                crate::diag::log_warn(
-                    "watch",
-                    format!("快车道启动失败，本次运行把这些根并入慢车道继续: {err:#}"),
-                );
-                for root in &fast_roots_for_fallback {
-                    let mut guard = updater_for_fallback
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                        crate::diag::log_warn(
-                            "watch",
-                            format!(
-                                "启动对账 {} 失败: {err:#}",
-                                crate::display_path(&root.to_string_lossy())
-                            ),
-                        );
-                    }
-                }
-                run_watch(
-                    NotifyEventSource,
-                    &fast_roots_for_fallback,
-                    updater_for_fallback,
-                    stop_for_fallback,
-                    move |p| on_progress_for_fallback(p),
+            on_progress.clone(),
+            has_other_lane,
+            |fast_roots, updater, stop, on_progress| {
+                crate::usn::run_fast_lane(
+                    index_dir,
+                    fast_roots,
+                    volume_starts,
+                    updater,
+                    stop,
+                    on_progress,
                 )
-            }
-        };
+            },
+        );
 
         if let Some(handle) = slow_handle {
             let _ = handle.join();
         }
         result
+    }
+}
+
+/// 运行快车道主循环；一旦快车道启动失败或运行期因 USN Journal 回绕（如 `ERROR_JOURNAL_ENTRY_DELETED`）返回 `Err`，
+/// 自动对各在线根补跑一次 `reconcile` 追平断档，并无缝切入 `NotifyEventSource` 慢车道继续常驻监听（不中断 `OcrPipeline`）。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn run_fast_with_slow_fallback(
+    fast_roots: &[PathBuf],
+    updater: Arc<Mutex<IndexUpdater>>,
+    stop: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(WatchProgress) + Send + Sync>,
+    allow_all_offline_on_fallback: bool,
+    run_fast: impl FnOnce(
+        &[PathBuf],
+        Arc<Mutex<IndexUpdater>>,
+        Arc<AtomicBool>,
+        Arc<dyn Fn(WatchProgress) + Send + Sync>,
+    ) -> Result<()>,
+) -> Result<()> {
+    let updater_for_fallback = updater.clone();
+    let stop_for_fallback = stop.clone();
+    let on_progress_for_fallback = on_progress.clone();
+
+    match run_fast(fast_roots, updater, stop, on_progress) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if stop_for_fallback.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            crate::diag::log_warn(
+                "watch",
+                format!(
+                    "快车道异常退出，自动补跑对账并切入 walkdir + notify 慢车道继续监听: {err:#}"
+                ),
+            );
+            for root in fast_roots {
+                if stop_for_fallback.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut guard = updater_for_fallback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Err(rec_err) = crate::reconcile::reconcile(root, &mut guard) {
+                    crate::diag::log_warn(
+                        "watch",
+                        format!(
+                            "快车道降级补账 {} 失败: {rec_err:#}",
+                            crate::display_path(&root.to_string_lossy())
+                        ),
+                    );
+                }
+            }
+            let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
+            let guard = NotifyEventSource.watch_with_policy(
+                fast_roots,
+                tx,
+                allow_all_offline_on_fallback,
+            )?;
+            run_watch_loop_with_guard(
+                guard,
+                rx,
+                fast_roots,
+                updater_for_fallback,
+                stop_for_fallback,
+                DEFAULT_OFFLINE_PROBE_INTERVAL,
+                move |p| on_progress_for_fallback(p),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_backoff_follows_exponential_ladder_up_to_5s_cap() {
+        assert_eq!(retry_backoff_duration(0), Duration::ZERO);
+        assert_eq!(retry_backoff_duration(1), Duration::from_millis(250));
+        assert_eq!(retry_backoff_duration(2), Duration::from_millis(500));
+        assert_eq!(retry_backoff_duration(3), Duration::from_millis(1_000));
+        assert_eq!(retry_backoff_duration(4), Duration::from_millis(2_000));
+        assert_eq!(retry_backoff_duration(5), Duration::from_millis(5_000));
+        assert_eq!(retry_backoff_duration(99), Duration::from_millis(5_000));
+    }
+
+    #[test]
+    fn drain_pending_channel_deduplicates_event_storm_while_preserving_received_callbacks() {
+        let root = if cfg!(windows) {
+            PathBuf::from(r"C:\watch")
+        } else {
+            PathBuf::from("/watch")
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        for round in 0..600 {
+            let p = root.join(format!("hot_{}.rs", round % 10));
+            tx.send(WatchEvent::Upsert(p)).unwrap();
+        }
+        drop(tx);
+
+        let mut debouncer = Debouncer::new(vec![root]);
+        let mut received_callbacks = 0usize;
+        let (drained, closed) = drain_pending_channel(&rx, &mut debouncer, &mut |p| {
+            if matches!(p, WatchProgress::Received(_)) {
+                received_callbacks += 1;
+            }
+        });
+        assert_eq!(drained, 600);
+        assert!(closed);
+        assert_eq!(
+            received_callbacks, 600,
+            "每条排干事件都必须触发 Received 以维持 USN CursorSync FIFO 对齐"
+        );
+        assert_eq!(
+            debouncer.len(),
+            10,
+            "600 条重复风暴事件应在防抖队列内折叠为 10 个唯一文件路径"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn emit_upsert_and_rename_skip_ntfs_junctions() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let watched = sandbox.path().join("watched");
+        let outside = sandbox.path().join("outside");
+        std::fs::create_dir_all(&watched)?;
+        std::fs::create_dir_all(&outside)?;
+        let old_file = watched.join("old.md");
+        std::fs::write(&old_file, "old")?;
+
+        let junc = watched.join("junc_dir");
+        let mk = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()?;
+        assert!(mk.status.success());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        emit_upsert(&junc, &tx);
+        assert!(
+            rx.try_recv().is_err(),
+            "慢车道 emit_upsert 遇到联接点应直接跳过不入队"
+        );
+
+        translate_rename(RenameMode::Both, &[old_file.clone(), junc], &tx);
+        let ev = rx.try_recv().expect("重命名到联接点应至少清理旧名");
+        assert_eq!(ev, WatchEvent::RemoveDir(old_file));
+        assert!(
+            rx.try_recv().is_err(),
+            "重命名目标为联接点时不得再发出新路径 Upsert"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn watch_roots_auto_skips_orphan_wipe_when_meta_json_is_unreadable_or_corrupt() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let index_dir = sandbox.path().join("idx");
+        let root_a = sandbox.path().join("root_a");
+        let root_b = sandbox.path().join("root_b");
+        std::fs::create_dir_all(&root_a)?;
+        std::fs::create_dir_all(&root_b)?;
+        std::fs::write(root_a.join("a.md"), "alpha_preserved_token")?;
+        std::fs::write(root_b.join("b.md"), "beta_preserved_token")?;
+
+        crate::rebuild_index(&index_dir, &root_a)?;
+        {
+            let mut up = IndexUpdater::open(&index_dir)?;
+            crate::add_root(&index_dir, &root_b, &mut up)?;
+        }
+
+        let updater = Arc::new(Mutex::new(IndexUpdater::open(&index_dir)?));
+        // 打开 IndexUpdater 之后人为破坏兄弟 meta.json（模拟读取 meta.json 失败/异常），
+        // 再以单根 &[root_a] 启动并立即 stop：孤儿清理必须跳过，绝不能误删 root_b！
+        let meta_file = index_dir.with_file_name("idx-meta.json");
+        let backup = std::fs::read(&meta_file)?;
+        std::fs::write(&meta_file, b"{corrupt-meta-during-watch-start")?;
+
+        let stop = Arc::new(AtomicBool::new(true));
+        watch_roots_auto(
+            &index_dir,
+            std::slice::from_ref(&root_a),
+            updater.clone(),
+            stop,
+            |_| {},
+        )?;
+        drop(updater);
+        std::fs::write(&meta_file, &backup)?;
+
+        let searcher = crate::Searcher::open(&index_dir)?;
+        assert_eq!(searcher.search("alpha_preserved_token", 10)?.len(), 1);
+        assert_eq!(
+            searcher.search("beta_preserved_token", 10)?.len(),
+            1,
+            "读取 meta.json 失败时必须跳过 reconcile_orphans，保护其它注册根不被误删"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fast_lane_runtime_error_reconciles_gap_and_falls_back_to_notify_slow_lane() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let index_dir = sandbox.path().join("idx");
+        let root = sandbox.path().join("watched_root");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("seed.md"), "fast_fallback_seed")?;
+        crate::rebuild_index(&index_dir, &root)?;
+
+        let canonical_root = root.canonicalize()?;
+        let updater = Arc::new(Mutex::new(IndexUpdater::open(&index_dir)?));
+        let stop = Arc::new(AtomicBool::new(false));
+        let roots = vec![canonical_root.clone()];
+
+        let handle = {
+            let updater = updater.clone();
+            let stop = stop.clone();
+            let canonical_root = canonical_root.clone();
+            std::thread::spawn(move || {
+                run_fast_with_slow_fallback(
+                    &roots,
+                    updater,
+                    stop,
+                    Arc::new(|_| {}),
+                    false,
+                    move |_roots, _updater, _stop, _on_progress| {
+                        // 模拟运行期 USN Journal 回绕期间漏掉了一次磁盘写入，紧接着快车道报 ERROR_JOURNAL_ENTRY_DELETED 退出。
+                        std::fs::write(
+                            canonical_root.join("gap_missed_by_usn_wrap.md"),
+                            "usn_wrap_reconciled_token_551",
+                        )?;
+                        anyhow::bail!(
+                            "模拟 FSCTL_READ_USN_JOURNAL 失败: ERROR_JOURNAL_ENTRY_DELETED"
+                        )
+                    },
+                )
+            })
+        };
+
+        // 1) 等待降级路径自动跑完 reconcile 追平 USN 回绕断档文件：
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut reconciled = false;
+        while Instant::now() < deadline {
+            if let Ok(s) = crate::Searcher::open(&index_dir)
+                && let Ok(hits) = s.search("usn_wrap_reconciled_token_551", 10)
+                && hits.len() == 1
+            {
+                reconciled = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            reconciled,
+            "快车道报错后必须自动补跑 reconcile 追平断档文件"
+        );
+
+        // 2) 给接管的 NotifyEventSource 留一点挂载余量，再写一个新文件验证慢车道常驻监听已无缝接力：
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(
+            canonical_root.join("live_on_notify_fallback.md"),
+            "notify_takeover_live_token_662",
+        )?;
+
+        let deadline2 = Instant::now() + Duration::from_secs(10);
+        let mut live_caught = false;
+        while Instant::now() < deadline2 {
+            if let Ok(s) = crate::Searcher::open(&index_dir)
+                && let Ok(hits) = s.search("notify_takeover_live_token_662", 10)
+                && hits.len() == 1
+            {
+                live_caught = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            live_caught,
+            "快车道异常降级后 NotifyEventSource 慢车道必须无缝接管后续实时变更"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        handle
+            .join()
+            .expect("fallback watch thread should not panic")?;
+        Ok(())
     }
 }

@@ -16,6 +16,8 @@ export interface SearchHit {
 	name_segments: TextSegment[];
 	snippet_segments: TextSegment[];
 	score: number;
+	/** 文本/代码文件的 1-based 首处正文命中行号（可选，供预览加载完成前行号直跳兜底）。 */
+	first_line?: number | null;
 }
 
 export interface SearchPage {

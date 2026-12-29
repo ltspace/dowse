@@ -86,20 +86,23 @@ pub fn get_hotkey(config: State<ConfigState>) -> String {
 }
 
 /// 前端打开浮窗/挂载时调用一次，用来决定空输入/无索引/有索引三种引导状态。
-/// 根列表直接读索引的 meta（`dowse::registered_roots`），不是走
-/// `ConfigState::target_dir`——多根索引之后 meta 里的 roots 才是唯一可信的
-/// 来源（`ConfigState::target_dir` 只在"从没建过索引"的引导流程里还有用）。
+/// 根列表直接读索引的 meta（`dowse::registered_roots`），并通过 `SearchState::acquire`
+/// 自动感知外部 CLI 首次建库或代际切换，顺带同步 `assetProtocol` 目录白名单。
 #[tauri::command]
-pub fn index_status(search: State<SearchState>) -> IndexStatusDto {
-    let guard = search.0.lock().expect("search state mutex poisoned");
-    let roots: Vec<String> = crate::config::index_dir()
-        .ok()
-        .and_then(|dir| dowse::registered_roots(&dir).ok())
+pub fn index_status(app: tauri::AppHandle, search: State<SearchState>) -> IndexStatusDto {
+    let index_dir = crate::config::index_dir().ok();
+    if let Some(dir) = index_dir.as_deref() {
+        crate::rebuild::sync_asset_protocol_roots(&app, dir);
+    }
+    let searcher = index_dir.as_deref().and_then(|dir| search.acquire(dir));
+    let roots: Vec<String> = index_dir
+        .as_deref()
+        .map(crate::rebuild::effective_or_recoverable_roots)
         .unwrap_or_default()
         .into_iter()
         .map(|p| dowse::display_path(&p.to_string_lossy()))
         .collect();
-    let (has_index, num_docs) = match guard.as_ref() {
+    let (has_index, num_docs) = match searcher.as_deref() {
         Some(s) if !roots.is_empty() => (true, s.num_docs()),
         _ => (false, 0),
     };
@@ -120,133 +123,250 @@ pub fn indexing_status(status: State<IndexingStatus>) -> IndexingSnapshot {
 }
 
 /// 浮窗"类型/排序"两个幽灵态下拉的取值透传到这里，翻译成 dowse 的
-/// 分组常量/`SortMode`——语义（哪个字符串对应哪组扩展名、哪种排序）由
-/// dowse 一处定义，Tauri 这层只是原样转发字符串，不在这里重复一份映射表。
-/// `ext_group`/`sort` 都是可选参数：不传、传 "all"/未知字符串都表示不筛选/
-/// 用默认相关性排序，前端传坏了也不会让搜索报错。
+/// 分组常量/`SortMode`——全程在 `spawn_blocking` 工作线程中以无锁 `Arc<Searcher>`
+/// 并发执行，绝不阻塞主 UI STA 线程或其它并发查询。
 #[tauri::command]
-pub fn search(
-    search: State<SearchState>,
+pub async fn search(
+    app: tauri::AppHandle,
     query: String,
     limit: usize,
     offset: usize,
     ext_group: Option<String>,
     sort: Option<String>,
 ) -> Result<SearchPageDto, String> {
-    let guard = search.0.lock().map_err(|_| "搜索状态异常".to_string())?;
-    let Some(searcher) = guard.as_ref() else {
-        return Ok(SearchPageDto {
-            hits: Vec::new(),
-            total: 0,
-        });
-    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(searcher) = app.state::<SearchState>().acquire_current() else {
+            return Ok(SearchPageDto {
+                hits: Vec::new(),
+                total: 0,
+            });
+        };
 
-    let group = dowse::ext_group_by_name(ext_group.as_deref());
-    let sort_mode = dowse::SortMode::parse(sort.as_deref());
+        let group = dowse::ext_group_by_name(ext_group.as_deref());
+        let sort_mode = dowse::SortMode::parse(sort.as_deref());
 
-    let page = searcher
-        .search_paged(&query, limit, offset, group, sort_mode)
-        .map_err(|e| e.to_string())?;
-    let hits = page
-        .hits
-        .into_iter()
-        .map(|hit| {
-            let name = file_name_of(&hit.path);
-            let name_segments = highlight_name(&name, &query);
-            let snippet_segments = segments_from_ranges(&hit.snippet, &hit.highlighted);
-            SearchHitDto {
-                display_path: dowse::display_path(&hit.path),
-                path: hit.path,
-                name,
-                name_segments,
-                snippet_segments,
-                score: hit.score,
-            }
+        let page = searcher
+            .search_paged(&query, limit, offset, group, sort_mode)
+            .map_err(|e| e.to_string())?;
+        let hits = page
+            .hits
+            .into_iter()
+            .map(|hit| {
+                let name = file_name_of(&hit.path);
+                let name_segments = highlight_name(&name, &query);
+                let snippet_segments = segments_from_ranges(&hit.snippet, &hit.highlighted);
+                SearchHitDto {
+                    display_path: dowse::display_path(&hit.path),
+                    path: hit.path,
+                    name,
+                    name_segments,
+                    snippet_segments,
+                    score: hit.score,
+                }
+            })
+            .collect();
+        Ok(SearchPageDto {
+            hits,
+            total: page.total,
         })
-        .collect();
-    Ok(SearchPageDto {
-        hits,
-        total: page.total,
     })
+    .await
+    .map_err(|err| format!("搜索后台任务异常: {err}"))?
 }
 
 /// 结果列表选中一行后，取更长的命中上下文（支持同文件多处命中窗口与行号/页码定位）给预览区。
+/// 通过 `Arc<Searcher>` 释放 `Mutex` 后在 `spawn_blocking` 独立执行，大文件 Jieba 分词不再阻塞并发 `search` 与托盘菜单。
 #[tauri::command]
-pub fn preview(
-    search: State<SearchState>,
+pub async fn preview(
+    app: tauri::AppHandle,
     path: String,
     query: String,
 ) -> Result<Option<PreviewDto>, String> {
-    let guard = search.0.lock().map_err(|_| "搜索状态异常".to_string())?;
-    let Some(searcher) = guard.as_ref() else {
-        return Ok(None);
-    };
-    let Some(detail) = searcher
-        .preview_windows(&path, &query, MAX_PREVIEW_WINDOWS)
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
-    let windows: Vec<PreviewWindowDto> = detail
-        .windows
-        .into_iter()
-        .map(|w| PreviewWindowDto {
-            segments: segments_from_ranges(&w.snippet, &w.highlighted),
-            line: w.line,
-            page: w.page,
-        })
-        .collect();
-    let segments = windows
-        .first()
-        .map(|w| w.segments.clone())
-        .unwrap_or_default();
-    Ok(Some(PreviewDto {
-        segments,
-        windows,
-        match_count: detail.match_count,
-    }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(searcher) = app.state::<SearchState>().acquire_current() else {
+            return Ok(None);
+        };
+        let Some(detail) = searcher
+            .preview_windows(&path, &query, MAX_PREVIEW_WINDOWS)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let windows: Vec<PreviewWindowDto> = detail
+            .windows
+            .into_iter()
+            .map(|w| PreviewWindowDto {
+                segments: segments_from_ranges(&w.snippet, &w.highlighted),
+                line: w.line,
+                page: w.page,
+            })
+            .collect();
+        let segments = windows
+            .first()
+            .map(|w| w.segments.clone())
+            .unwrap_or_default();
+        Ok(Some(PreviewDto {
+            segments,
+            windows,
+            match_count: detail.match_count,
+        }))
+    })
+    .await
+    .map_err(|err| format!("预览后台任务异常: {err}"))?
 }
 
 /// 根据当前配置解析活跃的行号跳转编辑器名称（`"VS Code"` / `"Antigravity IDE"` / `"Cursor"` / 自定义程序等）；
 /// 设为 `"system"` 或未检测到/缺失时返回 `None`。
 #[tauri::command]
-pub fn detect_line_editor(config: State<ConfigState>) -> Option<String> {
-    let cfg = config.get();
-    crate::editor::resolve_active_editor(&cfg).map(|editor| editor.name)
+pub async fn detect_line_editor(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = app.state::<ConfigState>().get();
+        Ok(crate::editor::resolve_active_editor(&cfg).map(|editor| editor.name))
+    })
+    .await
+    .map_err(|err| format!("探测编辑器任务异常: {err}"))?
 }
 
-/// 用配置选定的代码编辑器直达指定 1-based 行号；未传行号、设为系统默认程序、未检测到编辑器
-/// 或启动失败时，平滑回退到系统默认程序打开原文件。
+/// 校验所有打开/定位命令传入的本地文件路径：
+/// - 拒绝空串、控制字符与相对路径（强制 `Path::new(path).is_absolute()`，阻断 `-` 命令行选项注入与 `http:`/`ms-msdt:` 协议注入）；
+/// - 要求磁盘上确为已存在的普通文件（`is_file()`）。
+fn validate_local_file_target(raw: &str) -> Result<&Path, String> {
+    if raw.is_empty() || raw.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
+        return Err("目标文件路径无效".to_string());
+    }
+    if raw.trim_start().starts_with('-') {
+        return Err("拒绝打开非法的相对或参数路径".to_string());
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("仅允许打开本地绝对文件路径".to_string());
+    }
+    if !path.is_file() {
+        return Err("目标文件不存在".to_string());
+    }
+    Ok(path)
+}
+
+/// 判断目标路径是否命中可直接由 Windows Shell 解释执行的高危脚本/可执行文件扩展名集合
+/// （同时剥除末尾句点/空格及 NTFS `:stream` 备用数据流后缀，严防 Win32 规范化绕过）。
+pub fn is_dangerous_executable_ext(path: &Path) -> bool {
+    let Some(raw_name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    let without_ads = match raw_name.split_once(':') {
+        Some((base, _)) => base,
+        None => raw_name.as_ref(),
+    };
+    let normalized_name = without_ads.trim_end_matches([' ', '.']);
+    let Some(ext) = Path::new(normalized_name)
+        .extension()
+        .and_then(|e| e.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "scr"
+            | "pif"
+            | "com"
+            | "exe"
+            | "msi"
+            | "msp"
+            | "reg"
+            | "lnk"
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LineOpenPlan {
+    EditorAtLine(usize),
+    EditorPlainFile,
+    FallbackSystemOpener,
+    RejectDangerousWithoutEditor,
+}
+
+fn plan_open_file_at_line(dangerous: bool, has_editor: bool, line: Option<usize>) -> LineOpenPlan {
+    let valid_line = line.filter(|&l| l > 0);
+    if dangerous {
+        return match (has_editor, valid_line) {
+            (true, Some(l)) => LineOpenPlan::EditorAtLine(l),
+            (true, None) => LineOpenPlan::EditorPlainFile,
+            (false, _) => LineOpenPlan::RejectDangerousWithoutEditor,
+        };
+    }
+    match (has_editor, valid_line) {
+        (true, Some(l)) => LineOpenPlan::EditorAtLine(l),
+        _ => LineOpenPlan::FallbackSystemOpener,
+    }
+}
+
+/// 用配置选定的代码编辑器直达指定 1-based 行号；
+/// 当目标属于高危脚本/可执行扩展名时，**严禁**回退到 `open_path` 直接运行脚本（无行号时以 `PlainFile`
+/// 交给文本编辑器查看源码；无可用编辑器或启动报错时直接返回错误提示用户配置编辑器）。
 #[tauri::command]
-pub fn open_file_at_line(
+pub async fn open_file_at_line(
     app: tauri::AppHandle,
-    config: State<ConfigState>,
     path: String,
     line: Option<usize>,
 ) -> Result<(), String> {
-    if !Path::new(&path).exists() {
-        return Err("目标路径不存在".to_string());
-    }
-    let cfg = config.get();
-    if let Some(line_num) = line.filter(|&l| l > 0)
-        && let Some(editor) = crate::editor::resolve_active_editor(&cfg)
-    {
-        match editor.open_at_line(&path, line_num) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                logging::log_warn(
-                    "editor",
-                    &format!(
-                        "调用 {} 打开第 {line_num} 行失败，回退默认程序: {err}",
-                        editor.name
-                    ),
-                );
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_local_file_target(&path)?;
+        let dangerous = is_dangerous_executable_ext(target);
+        let cfg = app.state::<ConfigState>().get();
+        let editor = crate::editor::resolve_active_editor(&cfg);
+
+        match plan_open_file_at_line(dangerous, editor.is_some(), line) {
+            LineOpenPlan::EditorAtLine(line_num) => {
+                let ed = editor.expect("checked is_some");
+                match ed.open_at_line(&path, line_num) {
+                    Ok(()) => return Ok(()),
+                    Err(err) if dangerous => {
+                        return Err(format!(
+                            "调用 {} 打开脚本第 {line_num} 行失败（已拦截系统默认执行）：{err}",
+                            ed.name
+                        ));
+                    }
+                    Err(err) => {
+                        logging::log_warn(
+                            "editor",
+                            &format!(
+                                "调用 {} 打开第 {line_num} 行失败，回退默认程序: {err}",
+                                ed.name
+                            ),
+                        );
+                    }
+                }
             }
+            LineOpenPlan::EditorPlainFile => {
+                let ed = editor.expect("checked is_some");
+                return ed.open_plain_file(&path).map_err(|err| {
+                    format!("调用 {} 打开脚本失败（已拦截系统默认执行）：{err}", ed.name)
+                });
+            }
+            LineOpenPlan::RejectDangerousWithoutEditor => {
+                return Err(crate::i18n::strings()
+                    .script_editor_required_error
+                    .to_string());
+            }
+            LineOpenPlan::FallbackSystemOpener => {}
         }
-    }
-    app.opener()
-        .open_path(&path, None::<&str>)
-        .map_err(|e| e.to_string())
+
+        app.opener()
+            .open_path(&path, None::<&str>)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|err| format!("打开文件任务异常: {err}"))?
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -287,9 +407,17 @@ fn line_editor_dto_from_state(state: crate::editor::ResolvedEditorState) -> Line
 
 /// 查询本机探测到的编辑器列表及当前行号跳转设置。
 #[tauri::command]
-pub fn get_line_editor_settings(config: State<ConfigState>) -> LineEditorSettingsDto {
-    let cfg = config.get();
-    line_editor_dto_from_state(crate::editor::resolve_editor_state(&cfg))
+pub async fn get_line_editor_settings(
+    app: tauri::AppHandle,
+) -> Result<LineEditorSettingsDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = app.state::<ConfigState>().get();
+        Ok(line_editor_dto_from_state(
+            crate::editor::resolve_editor_state(&cfg),
+        ))
+    })
+    .await
+    .map_err(|err| format!("读取编辑器配置任务异常: {err}"))?
 }
 
 /// 更新并持久化行号跳转编辑器选择；切换为 `"custom"` 时要求存在可用的自定义可执行文件。
@@ -323,6 +451,7 @@ pub fn set_line_editor(
             None => return Err("请先选择要使用的编辑器程序".to_string()),
         }
     }
+    crate::editor::invalidate_detected_editors_cache();
     config
         .set_line_editor(editor, parsed_custom)
         .map_err(|e| e.to_string())?;
@@ -332,56 +461,100 @@ pub fn set_line_editor(
     ))
 }
 
-/// 按扩展名取系统关联图标（PNG base64 data URI），取不到返回 `None`——前端据此
-/// 回落到手绘的通用图标，不把"系统没有这个图标"当错误处理。`ext` 不带点，
-/// 空字符串代表无扩展名文件。结果按扩展名缓存在 `FileIconCache` 里，
-/// 一屏结果里一堆同后缀的文件只问系统一次。
+/// 按扩展名取系统关联图标（PNG base64 data URI），取不到返回 `None`。
 #[tauri::command]
 pub fn file_icon(cache: State<FileIconCache>, ext: String) -> Option<String> {
     cache.get(&ext)
 }
 
-/// 用系统默认程序打开文件。
-#[tauri::command]
-pub fn open_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    app.opener()
-        .open_path(&path, None::<&str>)
-        .map_err(|e| e.to_string())
-}
-
-/// 在文件资源管理器里定位并选中该文件——`explorer /select,"path"`。
-/// 用 raw_arg 拼命令行而不是 .arg()：explorer 要求 `/select,"path"` 是
-/// 一个整体 token，Rust 默认的参数转义会把 `/select,` 和路径分开加引号，
-/// explorer 识别不出来。
-///
-/// `path` 直接拼进 raw_arg，评审确认过双引号内没法逃逸出去构造额外参数
-/// （explorer 把 `/select,"..."` 当一个整体 token 解析，不存在 shell 那种
-/// 分词/命令拼接的注入面）。不过 spawn 前照样校验一下路径存在——防的不是
-/// 注入，是把这条命令喂给一个根本不存在的路径时 explorer 的行为不可控
-/// （可能弹出无关的默认窗口），加固成本很低，顺手做。
 #[cfg(target_os = "windows")]
-#[tauri::command]
-pub fn reveal_in_folder(path: String) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    if !Path::new(&path).exists() {
-        return Err("目标路径不存在".to_string());
-    }
-    let arg = format!("/select,\"{path}\"");
-    std::process::Command::new("explorer")
-        .raw_arg(arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+fn confirm_dangerous_file_execution(app: &tauri::AppHandle, raw_path: &str) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+    use windows::core::PCWSTR;
+
+    let suppressor = app.state::<AutoHideSuppressor>();
+    let _guard = suppressor.suppress_for_menu();
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| HWND(h.0));
+
+    let s = crate::i18n::strings();
+    let clean = dowse::display_path(raw_path);
+    let body = format!("{}{clean}{}", s.exec_warn_prefix, s.exec_warn_suffix);
+    let title_wide: Vec<u16> = s
+        .exec_warn_title
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let body_wide: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let res = unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body_wide.as_ptr()),
+            PCWSTR(title_wide.as_ptr()),
+            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST,
+        )
+    };
+    res == IDYES
 }
 
 #[cfg(not(target_os = "windows"))]
+fn confirm_dangerous_file_execution(_app: &tauri::AppHandle, _raw_path: &str) -> bool {
+    false
+}
+
+/// 用系统默认程序打开文件；若目标属于高危脚本或可执行文件，先弹出默认焦点在「否」的原生确认框，
+/// 挂起 `AutoHideSuppressor` 防止失焦隐藏，仅在用户明确点击「是」后才允许执行。
 #[tauri::command]
-pub fn reveal_in_folder(_path: String) -> Result<(), String> {
-    Err("目前只支持 Windows".to_string())
+pub async fn open_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validate_local_file_target(&path)?;
+        if is_dangerous_executable_ext(target) && !confirm_dangerous_file_execution(&app, &path) {
+            return Ok(());
+        }
+        app.opener()
+            .open_path(&path, None::<&str>)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|err| format!("打开文件任务异常: {err}"))?
+}
+
+/// 在文件资源管理器里定位并选中该文件：先剥离 `\\?\` / `\\?\UNC\` Verbatim 前缀，
+/// 再优先调用 `app.opener().reveal_item_in_dir`（避免 `explorer /select,"\\?\..."` 触发 `E_INVALIDARG`）。
+#[tauri::command]
+pub async fn reveal_in_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = validate_local_file_target(&path)?;
+        let clean = dowse::display_path(&path);
+        if let Err(err) = app.opener().reveal_item_in_dir(Path::new(&clean)) {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                use std::process::Stdio;
+                if !clean.contains('"') {
+                    let arg = format!("/select,\"{clean}\"");
+                    return std::process::Command::new("explorer")
+                        .raw_arg(arg)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                }
+            }
+            return Err(err.to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("定位文件夹任务异常: {err}"))?
 }
 
 /// 全量重建索引。目标目录来自前端的目录选择器（或托盘"重建索引"/"更改索引
@@ -747,19 +920,24 @@ pub struct SettingsDto {
 }
 
 /// 设置面板打开时拉一次通用区的全部初值（改键/自启/语言/主题/缩放/图钉/窗口位置）。
+/// 在 `spawn_blocking` 工作线程中刷新开机自启真实系统状态并同步托盘缓存，杜绝阻塞主 UI STA 线程。
 #[tauri::command]
-pub fn get_config(app: tauri::AppHandle) -> SettingsDto {
-    let cfg = app.state::<ConfigState>().get();
-    let autostart_enabled = crate::msix::is_autostart_enabled(&app);
-    SettingsDto {
-        hotkey: cfg.hotkey,
-        autostart_enabled,
-        lang: cfg.lang,
-        theme: cfg.theme,
-        ui_scale: crate::config::normalize_ui_scale(cfg.ui_scale),
-        pinned: cfg.pinned,
-        window_position: cfg.window_position,
-    }
+pub async fn get_config(app: tauri::AppHandle) -> Result<SettingsDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = app.state::<ConfigState>().get();
+        let autostart_enabled = crate::msix::refresh_autostart_cache(&app);
+        Ok(SettingsDto {
+            hotkey: cfg.hotkey,
+            autostart_enabled,
+            lang: cfg.lang,
+            theme: cfg.theme,
+            ui_scale: crate::config::normalize_ui_scale(cfg.ui_scale),
+            pinned: cfg.pinned,
+            window_position: cfg.window_position,
+        })
+    })
+    .await
+    .map_err(|err| format!("读取设置任务异常: {err}"))?
 }
 
 /// 设置面板"改键"：把新的组合键（`tauri-plugin-global-shortcut` 认的格式，
@@ -807,11 +985,13 @@ pub fn set_hotkey(app: tauri::AppHandle, hotkey: String) -> Result<(), String> {
     }
 }
 
-/// 设置面板"开机自启"：复用托盘同一条实现（`tray::apply_autostart`），失败
-/// （系统拒绝写注册表/LaunchAgent 等）把错误返回给前端好回滚 UI 勾选态。
+/// 设置面板"开机自启"：在 `spawn_blocking` 工作线程中复用托盘同一条实现（`tray::apply_autostart`），
+/// 杜绝在主 UI STA 线程同步等待 WinRT `StartupTask` 或注册表写入。
 #[tauri::command]
-pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    crate::tray::apply_autostart(&app, enabled)
+pub async fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::tray::apply_autostart(&app, enabled))
+        .await
+        .map_err(|err| format!("切换开机自启任务异常: {err}"))?
 }
 
 /// 设置面板"界面语言"：只落盘，不做运行时热切换（见 `config.rs` 的 `lang`
@@ -898,9 +1078,12 @@ pub fn report_search_perf(e2e_ms: f64, net_ms: f64, debounce_ms: u32) {
 }
 
 /// 查询当前索引存储位置、可用性、落盘体积明细与目标磁盘剩余空间（Issue #71）。
+/// 在 `spawn_blocking` 后台线程统计目录体积，避免大索引 `WalkDir` 阻塞主 UI STA 线程。
 #[tauri::command]
-pub fn get_storage_info(app: tauri::AppHandle) -> Result<StorageInfoDto, String> {
-    crate::rebuild::build_storage_info(&app)
+pub async fn get_storage_info(app: tauri::AppHandle) -> Result<StorageInfoDto, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::rebuild::build_storage_info(&app))
+        .await
+        .map_err(|err| format!("读取存储目录概况任务异常: {err}"))?
 }
 
 /// 将索引及元数据/规则/OCR 缓存安全迁移到新存储目录；`target_dir` 为 `None` 表示
@@ -989,22 +1172,34 @@ pub struct IndexedRootDto {
 }
 
 /// 列出当前已注册的全部索引根目录及其各自文档计数与生效策略。
-/// 尚未建过索引或元数据需重建时返回空数组，不报错。
+/// 尚未建过索引时返回空数组；元数据处于 `NeedsRebuild`（schema 升级或代际目录损坏）时
+/// 自动恢复全部历史根目录及其策略覆盖（文档计数暂为 0），以便设置面板一键恢复重建。
 #[tauri::command]
 pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
     let rules = dowse::load_rules(&index_dir);
-    let roots = match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
-        dowse::IndexMetaState::Missing | dowse::IndexMetaState::NeedsRebuild => Vec::new(),
-        dowse::IndexMetaState::Valid(roots) => roots,
-    };
+    let (roots, is_valid) =
+        match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
+            dowse::IndexMetaState::Missing => (Vec::new(), false),
+            dowse::IndexMetaState::NeedsRebuild => (
+                dowse::recoverable_roots_from_meta(&index_dir)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or_default(),
+                false,
+            ),
+            dowse::IndexMetaState::Valid(roots) => (roots, true),
+        };
+    let searcher = (is_valid && !roots.is_empty())
+        .then(|| app.state::<SearchState>().acquire(&index_dir))
+        .flatten();
     Ok(roots
         .into_iter()
         .map(|root| {
             let raw = root.to_string_lossy().into_owned();
             let display_path = dowse::display_path(&raw);
-            let doc_count = crate::tray::root_doc_count(&app, &root);
-            let opts = dowse::root_options_for(&index_dir, &root).unwrap_or_default();
+            let doc_count = crate::tray::root_doc_count_with(searcher.as_deref(), &root);
+            let opts =
+                crate::rebuild::recover_root_options_for(&index_dir, &root).unwrap_or_default();
             IndexedRootDto {
                 path: raw,
                 display_path,
@@ -1063,7 +1258,8 @@ pub async fn set_indexed_root_options(
                 Ok(s) => s,
                 Err(err) => return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string()),
             };
-            app.state::<SearchState>().replace(new_searcher);
+            app.state::<SearchState>().replace(&index_dir, new_searcher);
+            crate::rebuild::sync_asset_protocol_roots(&app, &index_dir);
             crate::rebuild::restart_watch_after_root_op(&app, &index_dir);
             app.state::<IndexingStatus>().begin_ocr(ocr_pending);
             crate::rebuild::emit_indexing_settled(&app);
@@ -1518,5 +1714,87 @@ mod tests {
             None,
         );
         assert!(a_appdata.contains(&"system_or_appdata".to_string()));
+    }
+
+    #[test]
+    fn validate_local_file_target_rejects_relative_protocol_and_directory_paths() {
+        let tmp = TempDir::new("target-guard");
+        let real_file = tmp.0.join("note.md");
+        std::fs::write(&real_file, "ok").unwrap();
+
+        assert!(validate_local_file_target(&real_file.to_string_lossy()).is_ok());
+        for bad in [
+            "",
+            "relative\\note.md",
+            "./note.md",
+            "-n",
+            "--evil-flag",
+            "https://evil.example/payload.bat",
+            "ms-msdt:/id PCWDiagnostic",
+            &tmp.0.to_string_lossy(), // 目录而非文件
+            &tmp.0.join("missing.md").to_string_lossy(),
+        ] {
+            assert!(
+                validate_local_file_target(bad).is_err(),
+                "must reject unsafe or non-file target: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_executable_extensions_are_detected_including_trailing_dots_and_ads() {
+        for ext in [
+            "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "scr", "pif",
+            "com", "exe", "msi", "msp", "reg", "lnk", "BAT", "Ps1",
+        ] {
+            let p = PathBuf::from(format!(r"C:\Temp\payload.{ext}"));
+            assert!(
+                is_dangerous_executable_ext(&p),
+                "ext {ext} must be classified as dangerous"
+            );
+        }
+        assert!(is_dangerous_executable_ext(Path::new(
+            r"C:\Temp\payload.bat. "
+        )));
+        assert!(is_dangerous_executable_ext(Path::new(
+            r"C:\Temp\payload.ps1::$DATA"
+        )));
+
+        for safe in ["md", "rs", "ts", "json", "txt", "pdf", "png", "docx"] {
+            let p = PathBuf::from(format!(r"C:\Temp\doc.{safe}"));
+            assert!(!is_dangerous_executable_ext(&p));
+        }
+    }
+
+    #[test]
+    fn open_file_at_line_never_falls_back_to_executing_dangerous_scripts() {
+        // 高危脚本 + 有编辑器 + 有行号 -> 走编辑器行号跳转
+        assert_eq!(
+            plan_open_file_at_line(true, true, Some(42)),
+            LineOpenPlan::EditorAtLine(42)
+        );
+        // 高危脚本 + 有编辑器 + 无行号 -> 走编辑器 PlainFile 打开源码，绝不走系统默认执行
+        assert_eq!(
+            plan_open_file_at_line(true, true, None),
+            LineOpenPlan::EditorPlainFile
+        );
+        assert_eq!(
+            plan_open_file_at_line(true, true, Some(0)),
+            LineOpenPlan::EditorPlainFile
+        );
+        // 高危脚本 + 无编辑器 -> 直接拒绝并提示配置编辑器，绝不回退 open_path
+        assert_eq!(
+            plan_open_file_at_line(true, false, Some(10)),
+            LineOpenPlan::RejectDangerousWithoutEditor
+        );
+        assert_eq!(
+            plan_open_file_at_line(true, false, None),
+            LineOpenPlan::RejectDangerousWithoutEditor
+        );
+        // 普通文档 + 无行号 -> 正常走系统关联程序
+        assert_eq!(
+            plan_open_file_at_line(false, true, None),
+            LineOpenPlan::FallbackSystemOpener
+        );
     }
 }

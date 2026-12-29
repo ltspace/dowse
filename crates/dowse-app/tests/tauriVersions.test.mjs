@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { checkTauriVersionAlignment } from '../scripts/check-tauri-versions.mjs';
+import {
+	checkAppVersionAlignment,
+	checkTauriVersionAlignment,
+	parseCargoSectionVersion
+} from '../scripts/check-tauri-versions.mjs';
 
 test('workspace Cargo.lock and package-lock.json keep all Tauri minor versions aligned', () => {
 	const cargoLockText = readFileSync(new URL('../../../Cargo.lock', import.meta.url), 'utf8');
@@ -86,4 +90,133 @@ test('checkTauriVersionAlignment allows patch differences but rejects Rust/npm m
 		driftedPlugin.errors[0],
 		/tauri-plugin-opener@2\.7\.3.*@tauri-apps\/plugin-opener@2\.6\.0/
 	);
+});
+
+test('workspace app manifests (Cargo.toml, tauri.conf.json, package.json, server.json, mcpb/manifest.json) share identical version and declare MCPB prompts', () => {
+	const rootCargoTomlText = readFileSync(new URL('../../../Cargo.toml', import.meta.url), 'utf8');
+	const cliCargoTomlText = readFileSync(
+		new URL('../../dowse/Cargo.toml', import.meta.url),
+		'utf8'
+	);
+	const appCargoTomlText = readFileSync(
+		new URL('../src-tauri/Cargo.toml', import.meta.url),
+		'utf8'
+	);
+	const tauriConf = JSON.parse(
+		readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8')
+	);
+	const packageJson = JSON.parse(
+		readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+	);
+	const serverJson = JSON.parse(
+		readFileSync(new URL('../../../server.json', import.meta.url), 'utf8')
+	);
+	const mcpbManifest = JSON.parse(
+		readFileSync(new URL('../../../integrations/mcpb/manifest.json', import.meta.url), 'utf8')
+	);
+
+	const result = checkAppVersionAlignment({
+		rootCargoTomlText,
+		cliCargoTomlText,
+		appCargoTomlText,
+		tauriConf,
+		packageJson,
+		serverJson,
+		mcpbManifest
+	});
+	assert.deepEqual(result.errors, []);
+	assert.equal(result.ok, true);
+	assert.equal(result.version, packageJson.version);
+	assert.ok(result.entries.length >= 7);
+
+	const promptNames = (mcpbManifest.prompts ?? []).map((p) => p.name);
+	assert.deepEqual(promptNames, [
+		'inspect-latest-screenshot',
+		'weekly-work-digest',
+		'deep-doc-research'
+	]);
+	for (const prompt of mcpbManifest.prompts) {
+		assert.equal(typeof prompt.description, 'string');
+		assert.ok(prompt.description.length > 0);
+		assert.ok(Array.isArray(prompt.arguments) && prompt.arguments.length > 0);
+		assert.ok(prompt.arguments.every((arg) => typeof arg === 'string' && arg.length > 0));
+		assert.equal(typeof prompt.text, 'string');
+		assert.ok(prompt.text.length > 0);
+	}
+});
+
+test('checkAppVersionAlignment detects version drift across every manifest and supports workspace.package inheritance', () => {
+	const baseInputs = {
+		rootCargoTomlText: '[workspace]\nmembers = ["crates/dowse"]\n\n[workspace.package]\nedition = "2024"\n',
+		cliCargoTomlText: '[package]\nname = "dowse"\nversion = "1.5.2"\n\n[dependencies]\nzip = { version = "9.9.0" }\n',
+		appCargoTomlText: '[package]\nname = "dowse-app"\nversion = "1.5.2"\n\n[dependencies]\ntauri = { version = "2" }\n',
+		tauriConf: { version: '1.5.2' },
+		packageJson: { version: '1.5.2' },
+		serverJson: {
+			version: '1.5.2',
+			packages: [{ identifier: 'dowse', version: '1.5.2' }]
+		},
+		mcpbManifest: { version: '1.5.2' }
+	};
+
+	assert.equal(
+		parseCargoSectionVersion(baseInputs.cliCargoTomlText, 'package'),
+		'1.5.2'
+	);
+	assert.equal(checkAppVersionAlignment(baseInputs).ok, true);
+
+	// Drift in src-tauri/Cargo.toml
+	const driftedAppCargo = checkAppVersionAlignment({
+		...baseInputs,
+		appCargoTomlText: '[package]\nname = "dowse-app"\nversion = "1.5.1"\n'
+	});
+	assert.equal(driftedAppCargo.ok, false);
+	assert.match(driftedAppCargo.errors[0], /crates\/dowse-app\/src-tauri\/Cargo\.toml.*"1\.5\.1"/);
+
+	// Drift in tauri.conf.json
+	const driftedTauriConf = checkAppVersionAlignment({
+		...baseInputs,
+		tauriConf: { version: '1.5.3' }
+	});
+	assert.equal(driftedTauriConf.ok, false);
+	assert.match(driftedTauriConf.errors[0], /tauri\.conf\.json.*"1\.5\.3"/);
+
+	// Drift in package.json
+	const driftedPkg = checkAppVersionAlignment({
+		...baseInputs,
+		packageJson: { version: '1.4.0' }
+	});
+	assert.equal(driftedPkg.ok, false);
+	assert.match(driftedPkg.errors[0], /crates\/dowse-app\/package\.json.*"1\.4\.0"/);
+
+	// Drift in server.json top-level and packages[].version
+	const driftedServer = checkAppVersionAlignment({
+		...baseInputs,
+		serverJson: {
+			version: '1.5.1',
+			packages: [{ identifier: 'dowse', version: '1.5.0' }]
+		}
+	});
+	assert.equal(driftedServer.ok, false);
+	assert.equal(driftedServer.errors.length, 2);
+	assert.match(driftedServer.errors[0], /server\.json \(version\).*"1\.5\.1"/);
+	assert.match(driftedServer.errors[1], /server\.json \(packages\[0:dowse\]\.version\).*"1\.5\.0"/);
+
+	// Drift in integrations/mcpb/manifest.json
+	const driftedMcpb = checkAppVersionAlignment({
+		...baseInputs,
+		mcpbManifest: { version: '1.5.0' }
+	});
+	assert.equal(driftedMcpb.ok, false);
+	assert.match(driftedMcpb.errors[0], /integrations\/mcpb\/manifest\.json.*"1\.5\.0"/);
+
+	// Root [workspace.package] version inheritance & drift detection
+	const inheritedOk = checkAppVersionAlignment({
+		...baseInputs,
+		rootCargoTomlText: '[workspace.package]\nversion = "1.5.2"\n',
+		cliCargoTomlText: '[package]\nname = "dowse"\nversion.workspace = true\n',
+		appCargoTomlText: '[package]\nname = "dowse-app"\nversion.workspace = true\n'
+	});
+	assert.equal(inheritedOk.ok, true);
+	assert.equal(inheritedOk.version, '1.5.2');
 });

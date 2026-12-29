@@ -159,8 +159,13 @@ try {
 		arguments: { path: billingPath, query: 'billing:ledger' }
 	});
 	assert.notEqual(previewRes.isError, true, `preview error: ${textOf(previewRes)}`);
-	assert.ok(textOf(previewRes).includes('billing:ledger'), `preview missing billing:ledger: ${textOf(previewRes)}`);
-	console.log('PASS preview returned billing:ledger snippet');
+	const previewText = textOf(previewRes);
+	const previewJson = JSON.parse(previewText);
+	assert.ok(
+		previewText.replace(/[«»]/g, '').includes('billing:ledger') && previewJson.match_count > 0,
+		`preview missing highlighted billing:ledger: ${previewText}`
+	);
+	console.log('PASS preview returned highlighted billing:ledger snippet');
 
 	const chunkRes = await rpc('tools/call', {
 		name: 'read_file_chunk',

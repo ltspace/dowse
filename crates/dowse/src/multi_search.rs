@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 
@@ -27,6 +28,8 @@ pub struct QueryHitStat {
     pub query: String,
     /// 该路子查询在索引中的精确匹配文档总数（不受候选池深度截断）。
     pub total_hits: usize,
+    /// 若该路子查询解析或执行失败（被单路容错跳过），记录错误信息；成功时为 `None`。
+    pub error: Option<String>,
 }
 
 /// 多路 RRF 融合后的单条命中文档。
@@ -64,11 +67,13 @@ pub struct MultiSearchResult {
 }
 
 struct CandidateAcc {
+    path: String,
     ext: String,
     rrf_score: f32,
     best_bm25_score: f32,
-    best_rank: usize,
-    best_rank_score: f32,
+    rep_has_body_anchor: bool,
+    rep_rank: usize,
+    rep_score: f32,
     matched_queries: Vec<String>,
     snippet: String,
     highlighted: Vec<Range<usize>>,
@@ -113,6 +118,9 @@ impl Searcher {
         limit: usize,
         filters: SearchFilters<'_>,
     ) -> Result<MultiSearchResult> {
+        if limit == 0 {
+            bail!("limit 必须大于 0");
+        }
         if queries.len() > MAX_MULTI_SEARCH_QUERIES {
             bail!(
                 "multi_search 最多支持 {} 路子查询，当前传入 {} 路",
@@ -128,7 +136,8 @@ impl Searcher {
             if trimmed.is_empty() {
                 continue;
             }
-            if seen.insert(trimmed.to_owned()) {
+            let dedup_key: String = trimmed.chars().flat_map(char::to_lowercase).collect();
+            if seen.insert(dedup_key) {
                 deduped.push(trimmed.to_owned());
             }
         }
@@ -137,7 +146,7 @@ impl Searcher {
             bail!("multi_search 至少需要 1 个非空查询词");
         }
 
-        let per_query_depth = limit.saturating_mul(3).clamp(30, 120);
+        let per_query_depth = limit.saturating_mul(3).clamp(30, 300);
         let mut per_query_totals = Vec::with_capacity(deduped.len());
         let mut fused: HashMap<String, CandidateAcc> = HashMap::new();
         let mut succeeded_count = 0usize;
@@ -156,10 +165,12 @@ impl Searcher {
                     page
                 }
                 Err(err) => {
+                    let err_msg = err.to_string();
                     first_err.get_or_insert(err);
                     per_query_totals.push(QueryHitStat {
                         query: q.clone(),
                         total_hits: 0,
+                        error: Some(err_msg),
                     });
                     continue;
                 }
@@ -167,13 +178,18 @@ impl Searcher {
             per_query_totals.push(QueryHitStat {
                 query: q.clone(),
                 total_hits: page.total,
+                error: None,
             });
 
             for (idx, hit) in page.hits.into_iter().enumerate() {
                 let rank = idx + 1;
                 let contrib = 1.0 / (RRF_K + rank as f32);
+                let doc_key = crate::meta::normalize_path_key(Path::new(&hit.path));
+                let hit_has_body_anchor = !hit.highlighted.is_empty()
+                    || hit.first_line.is_some()
+                    || hit.first_page.is_some();
 
-                match fused.get_mut(&hit.path) {
+                match fused.get_mut(&doc_key) {
                     Some(acc) => {
                         acc.rrf_score += contrib;
                         if hit.score > acc.best_bm25_score {
@@ -182,36 +198,35 @@ impl Searcher {
                         if !acc.matched_queries.iter().any(|existing| existing == q) {
                             acc.matched_queries.push(q.clone());
                         }
-                        if rank < acc.best_rank
-                            || (rank == acc.best_rank && hit.score > acc.best_rank_score)
-                        {
-                            acc.best_rank = rank;
-                            acc.best_rank_score = hit.score;
+                        // 代表摘要（snippet + highlighted）与定位锚点（first_line + first_page）
+                        // 必须成套原子更新，且带正文高亮/定位锚点的命中始终优先于纯文件名无高亮兜底，
+                        // 彻底杜绝“摘要是第 1 行无高亮、行号却指向第 320 行”的跨子查询撕裂。
+                        let should_replace_rep = (hit_has_body_anchor && !acc.rep_has_body_anchor)
+                            || (hit_has_body_anchor == acc.rep_has_body_anchor
+                                && (rank < acc.rep_rank
+                                    || (rank == acc.rep_rank && hit.score > acc.rep_score)));
+                        if should_replace_rep {
+                            acc.rep_has_body_anchor = hit_has_body_anchor;
+                            acc.rep_rank = rank;
+                            acc.rep_score = hit.score;
                             acc.ext = hit.ext;
                             acc.snippet = hit.snippet;
                             acc.highlighted = hit.highlighted;
-                            if hit.first_line.is_some() || hit.first_page.is_some() {
-                                acc.first_line = hit.first_line;
-                                acc.first_page = hit.first_page;
-                            }
-                        } else if acc.first_line.is_none()
-                            && acc.first_page.is_none()
-                            && (hit.first_line.is_some() || hit.first_page.is_some())
-                        {
                             acc.first_line = hit.first_line;
                             acc.first_page = hit.first_page;
                         }
                     }
                     None => {
-                        let path = hit.path;
                         fused.insert(
-                            path,
+                            doc_key,
                             CandidateAcc {
+                                path: hit.path,
                                 ext: hit.ext,
                                 rrf_score: contrib,
                                 best_bm25_score: hit.score,
-                                best_rank: rank,
-                                best_rank_score: hit.score,
+                                rep_has_body_anchor: hit_has_body_anchor,
+                                rep_rank: rank,
+                                rep_score: hit.score,
                                 matched_queries: vec![q.clone()],
                                 snippet: hit.snippet,
                                 highlighted: hit.highlighted,
@@ -230,9 +245,9 @@ impl Searcher {
 
         let unique_candidates = fused.len();
         let mut hits: Vec<MultiSearchHit> = fused
-            .into_iter()
-            .map(|(path, acc)| MultiSearchHit {
-                path,
+            .into_values()
+            .map(|acc| MultiSearchHit {
+                path: acc.path,
                 ext: acc.ext,
                 rrf_score: acc.rrf_score,
                 best_bm25_score: acc.best_bm25_score,
@@ -308,10 +323,12 @@ mod tests {
                 QueryHitStat {
                     query: "报销".to_string(),
                     total_hits: 2,
+                    error: None,
                 },
                 QueryHitStat {
                     query: "reimbursement".to_string(),
                     total_hits: 2,
+                    error: None,
                 },
             ]
         );
@@ -436,7 +453,12 @@ mod tests {
         )?;
         assert_eq!(partial.per_query_totals.len(), 2);
         assert_eq!(partial.per_query_totals[0].total_hits, 0);
+        assert!(
+            partial.per_query_totals[0].error.is_some(),
+            "报错的子查询应透出 error 字段"
+        );
         assert_eq!(partial.per_query_totals[1].total_hits, 1);
+        assert_eq!(partial.per_query_totals[1].error, None);
         assert_eq!(partial.hits.len(), 1);
         assert!(partial.hits[0].path.ends_with("guide.md"));
 
@@ -446,6 +468,174 @@ mod tests {
                 .multi_search_rrf(&["mtime:>abc".to_string()], 10, None, None)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn multi_search_prevents_snippet_line_tearing_and_case_duplicate_score_inflation() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-rrf-tear-")
+            .tempdir()?;
+
+        // target_name_hit.md：文件名命中第 1 路 "target_name_hit"（排第 1，无正文高亮），
+        // 正文第 12 行命中第 2 路 "deep_body_clause"（带高亮与 first_line=12）。
+        let mut lines = vec!["第一行：文档封面标题无关键词".to_string()];
+        for i in 2..12 {
+            lines.push(format!("第 {i} 行：常规前言填充文本"));
+        }
+        lines.push("第 12 行：核心条款 deep_body_clause 详细约定".to_string());
+        std::fs::write(root.path().join("target_name_hit.md"), lines.join("\n"))?;
+
+        // 另一篇文档只在正文含 "API"，测试 ["API", "api"] 大小写重复子查询不会双倍刷分超过单路正常文档
+        std::fs::write(root.path().join("api_doc.md"), "API gateway spec")?;
+
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 无论纯文件名命中排在前还是后，代表 snippet/highlighted 与 first_line 都必须成套指向第 12 行正文命中
+        for queries in [
+            vec![
+                "target_name_hit".to_string(),
+                "deep_body_clause".to_string(),
+            ],
+            vec![
+                "deep_body_clause".to_string(),
+                "target_name_hit".to_string(),
+            ],
+        ] {
+            let res = searcher.multi_search_rrf(&queries, 10, None, None)?;
+            let hit = res
+                .hits
+                .iter()
+                .find(|h| h.path.ends_with("target_name_hit.md"))
+                .unwrap();
+            assert_eq!(hit.first_line, Some(12));
+            assert!(
+                !hit.highlighted.is_empty() && hit.snippet.contains("deep_body_clause"),
+                "代表摘要必须与 first_line=12 成套对齐，不能出现第 1 行无高亮撕裂: snippet={:?}",
+                hit.snippet
+            );
+        }
+
+        // 大小写仅异的重复子查询应被归一去重为 1 路
+        let dedup_res = searcher.multi_search_rrf(
+            &["API".to_string(), "api".to_string(), " Api ".to_string()],
+            10,
+            None,
+            None,
+        )?;
+        assert_eq!(dedup_res.per_query_totals.len(), 1);
+        assert_eq!(dedup_res.per_query_totals[0].query, "API");
+        let expected_single_rrf = 1.0 / (RRF_K + 1.0);
+        assert!((dedup_res.hits[0].rrf_score - expected_single_rrf).abs() < 1e-6);
+
+        // limit == 0 必须显式报错，不能触发底层 TopDocs panic
+        assert!(
+            searcher
+                .multi_search_rrf(&["api".to_string()], 0, None, None)
+                .is_err()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn multi_search_merges_path_case_verbatim_variants_and_scales_depth_to_300() -> Result<()> {
+        use tantivy::doc;
+        use tantivy::query::QueryParser;
+
+        let (schema, fields) = crate::build_schema();
+        let index = tantivy::Index::create_in_ram(schema);
+        crate::register_tokenizers(&index);
+        let mut writer = index.writer_with_num_threads(1, 30_000_000)?;
+
+        // 模拟跨代/跨写路径遗留的同一物理路径大小写与 `\\?\` 变体，融合时应合并为 1 条候选
+        writer.add_document(doc!(
+            fields.path => r"D:\Docs\Policy.md",
+            fields.name => "Policy.md",
+            fields.ext => "md",
+            fields.content => "alpha_synonym_only",
+            fields.mtime => 1i64,
+            fields.size => 32u64,
+            fields.kind => "text",
+            fields.path_text => r"D:\Docs\Policy.md",
+            fields.name_chars => "Policy.md",
+            fields.content_chars => "alpha_synonym_only",
+            fields.name_prefixes => "Policy.md",
+            fields.content_prefixes => "alpha_synonym_only",
+        ))?;
+        writer.add_document(doc!(
+            fields.path => r"\\?\d:\docs\policy.md",
+            fields.name => "policy.md",
+            fields.ext => "md",
+            fields.content => "line1\nbeta_synonym_only_on_line2",
+            fields.mtime => 1i64,
+            fields.size => 32u64,
+            fields.kind => "text",
+            fields.path_text => r"\\?\d:\docs\policy.md",
+            fields.name_chars => "policy.md",
+            fields.content_chars => "line1\nbeta_synonym_only_on_line2",
+            fields.name_prefixes => "policy.md",
+            fields.content_prefixes => "line1\nbeta_synonym_only_on_line2",
+        ))?;
+
+        // 额外写入 180 篇仅单路命中的普通文档，验证 limit=80 时 per_query_depth(240 > 旧 120) 不发生截断饥饿
+        for id in 0..180 {
+            let p = format!(r"D:\Docs\bulk_{id:03}.md");
+            let body = format!("bulk_common_term item_{id:03}");
+            writer.add_document(doc!(
+                fields.path => p.as_str(),
+                fields.name => "bulk.md",
+                fields.ext => "md",
+                fields.content => body.as_str(),
+                fields.mtime => 1i64,
+                fields.size => 16u64,
+                fields.kind => "text",
+                fields.path_text => p.as_str(),
+                fields.name_chars => "",
+                fields.content_chars => body.as_str(),
+                fields.name_prefixes => "bulk md",
+                fields.content_prefixes => body.as_str(),
+            ))?;
+        }
+        writer.commit()?;
+
+        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        parser.set_conjunction_by_default();
+        let searcher = Searcher {
+            reader: index.reader()?,
+            parser,
+            fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
+        };
+
+        if cfg!(windows) {
+            let merged = searcher.multi_search_rrf(
+                &[
+                    "alpha_synonym_only".to_string(),
+                    "beta_synonym_only_on_line2".to_string(),
+                ],
+                10,
+                None,
+                None,
+            )?;
+            assert_eq!(
+                merged.unique_candidates, 1,
+                "Windows 下大小写与 \\\\?\\ 变体路径应按 normalize_path_key 聚合为单篇候选"
+            );
+            assert_eq!(merged.hits[0].matched_queries.len(), 2);
+        }
+
+        let wide = searcher.multi_search_rrf(&["bulk_common_term".to_string()], 80, None, None)?;
+        assert_eq!(
+            wide.unique_candidates, 180,
+            "limit=80 时 per_query_depth 应扩展至 240（上限 300），覆盖全部 180 篇候选而不卡在旧 120 上限"
+        );
+        assert_eq!(wide.hits.len(), 80);
+
         Ok(())
     }
 }

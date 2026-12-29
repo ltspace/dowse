@@ -282,50 +282,76 @@
 				<circle class="mark-b" cx="26.5" cy="27.5" r="11.5" fill="var(--accent-strong)" opacity="0.58" />
 			</svg>
 		</div>
-		<p class="title hero-title hero-rise" style="--stagger: 40ms">{t.esNoIndexTitle}</p>
-		<p class="sub hero-sub hero-rise" style="--stagger: 85ms">
-			{recommendedDirs.length > 0 ? t.esNoIndexQuickHint : t.esNoIndexSub}
-		</p>
-		{#if recommendedDirs.length > 0 && onpickrecommended}
-			<div class="quick-picks" role="group">
-				{#each recommendedDirs as rec, idx (rec.path)}
-					<button
-						type="button"
-						class="quick-chip hero-rise"
-						style="--stagger: {120 + idx * 45}ms"
-						title={rec.path}
-						onclick={() => onpickrecommended(rec.path)}
-					>
-						{#if rec.kind === 'desktop'}
-							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-								<rect x="1.8" y="2.5" width="12.4" height="8.6" rx="1.5" stroke="currentColor" stroke-width="1.3" />
-								<path d="M5.5 13.5h5M8 11.1v2.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-							</svg>
-						{:else if rec.kind === 'downloads'}
-							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-								<path d="M8 2.5v7.2m0 0L5.3 7m2.7 2.7L10.7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-								<path d="M2.8 11.6v1.1a1.1 1.1 0 0 0 1.1 1.1h8.2a1.1 1.1 0 0 0 1.1-1.1v-1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-							</svg>
-						{:else}
-							<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-								<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-							</svg>
-						{/if}
-						<span>{recommendedLabel(rec.kind)}</span>
-					</button>
-				{/each}
-			</div>
+		{#if roots.length > 0 && onretryrebuild}
+			<p class="title hero-title hero-rise" style="--stagger: 40ms">{t.esNeedsRebuildTitle}</p>
+			<p class="sub hero-sub hero-rise" style="--stagger: 85ms">
+				{t.esNeedsRebuildSub(roots.length)}
+			</p>
+			<button
+				type="button"
+				class="pick hero-rise"
+				style="--stagger: 160ms"
+				onclick={onretryrebuild}
+			>
+				{t.esRebuildAllFolders(roots.length)}
+			</button>
+			{#if onopensettings}
+				<button
+					type="button"
+					class="link hero-rise"
+					style="--stagger: 220ms"
+					onclick={() => onopensettings('rules')}
+				>
+					{t.esManageFolders}
+				</button>
+			{/if}
+			<p class="trust-hint hero-fade" style="--stagger: 280ms">{t.esNoIndexTrustHint}</p>
+		{:else}
+			<p class="title hero-title hero-rise" style="--stagger: 40ms">{t.esNoIndexTitle}</p>
+			<p class="sub hero-sub hero-rise" style="--stagger: 85ms">
+				{recommendedDirs.length > 0 ? t.esNoIndexQuickHint : t.esNoIndexSub}
+			</p>
+			{#if recommendedDirs.length > 0 && onpickrecommended}
+				<div class="quick-picks" role="group">
+					{#each recommendedDirs as rec, idx (rec.path)}
+						<button
+							type="button"
+							class="quick-chip hero-rise"
+							style="--stagger: {120 + idx * 45}ms"
+							title={rec.path}
+							onclick={() => onpickrecommended(rec.path)}
+						>
+							{#if rec.kind === 'desktop'}
+								<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+									<rect x="1.8" y="2.5" width="12.4" height="8.6" rx="1.5" stroke="currentColor" stroke-width="1.3" />
+									<path d="M5.5 13.5h5M8 11.1v2.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+								</svg>
+							{:else if rec.kind === 'downloads'}
+								<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+									<path d="M8 2.5v7.2m0 0L5.3 7m2.7 2.7L10.7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+									<path d="M2.8 11.6v1.1a1.1 1.1 0 0 0 1.1 1.1h8.2a1.1 1.1 0 0 0 1.1-1.1v-1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+								</svg>
+							{:else}
+								<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+									<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+								</svg>
+							{/if}
+							<span>{recommendedLabel(rec.kind)}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+			<button
+				type="button"
+				class="pick hero-rise"
+				class:secondary={recommendedDirs.length > 0}
+				style="--stagger: 240ms"
+				onclick={onpick}
+			>
+				{recommendedDirs.length > 0 ? t.esChooseOtherFolder : t.esPickAndIndex}
+			</button>
+			<p class="trust-hint hero-fade" style="--stagger: 300ms">{t.esNoIndexTrustHint}</p>
 		{/if}
-		<button
-			type="button"
-			class="pick hero-rise"
-			class:secondary={recommendedDirs.length > 0}
-			style="--stagger: 240ms"
-			onclick={onpick}
-		>
-			{recommendedDirs.length > 0 ? t.esChooseOtherFolder : t.esPickAndIndex}
-		</button>
-		<p class="trust-hint hero-fade" style="--stagger: 300ms">{t.esNoIndexTrustHint}</p>
 	{:else if kind === 'rebuilding'}
 		{#if indexingReport}
 			<p class="title mono report" in:springRise={{ duration: 360, y: 10, start: 0.94 }}>

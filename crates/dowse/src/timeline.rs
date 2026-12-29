@@ -305,6 +305,8 @@ mod tests {
             reader: index.reader()?,
             parser,
             fields,
+            index_dir: None,
+            registered_roots: std::sync::RwLock::new(Vec::new()),
         };
 
         // 1) 目录前缀隔离 + 最新截图 OCR 查询（kind="image"）

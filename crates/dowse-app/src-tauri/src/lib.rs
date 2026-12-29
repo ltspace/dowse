@@ -211,27 +211,36 @@ pub fn run() {
             window_fx::restore_saved_size(&window, &cfg);
             let _ = window_fx::restore_or_center_position(&window);
 
-            // 设计文档："开机自启（可在托盘菜单关掉）"——默认开。只在用户没有
-            // 主动关过的前提下才去抢着开，不然每次启动都会把用户关掉的选项
-            // 悄悄打开回去。
-            if !cfg.autostart_user_disabled
-                && !msix::is_autostart_enabled(app.handle())
-                && let Err(err) = msix::set_autostart_enabled(app.handle(), true)
-            {
-                logging::log_warn("startup", &format!("默认开启开机自启失败: {err}"));
-            }
-
+            // 先以内存初值无阻塞构建托盘，随后把开机自启探测与默认开启放到独立后台线程异步完成，
+            // 彻底杜绝在主 UI STA 线程同步调用 WinRT `StartupTask` `.join()` 阻塞消息循环。
             tray::build(app.handle())?;
 
-            // 常驻监听：读索引里注册的根，先对账补齐停机期间的变更、再挂实时监听。
-            // 索引不存在或 schema 需重建时读不到根，直接跳过——等用户重建后由
-            // rebuild 流程把监听挂上。
+            let app_for_autostart = app.handle().clone();
+            let autostart_user_disabled = cfg.autostart_user_disabled;
+            std::thread::spawn(move || {
+                let enabled = msix::refresh_autostart_cache(&app_for_autostart);
+                if !autostart_user_disabled
+                    && !enabled
+                    && let Err(err) = msix::set_autostart_enabled(&app_for_autostart, true)
+                {
+                    logging::log_warn("startup", &format!("默认开启开机自启失败: {err}"));
+                }
+                tray::refresh_menu(&app_for_autostart);
+            });
+
+            // 常驻监听：读索引里注册的根，同步放行 `assetProtocol` 图片预览目录白名单、
+            // 对齐离线 OCR 队列进度快照，再启动对账与实时监听。
             if let Ok(index_dir) = config::index_dir() {
                 let _ = dowse::cleanup_stale_generations(&index_dir);
+                rebuild::sync_asset_protocol_roots(app.handle(), &index_dir);
                 if let Ok(roots) = dowse::registered_roots(&index_dir) {
-                    app.state::<WatchController>()
-                        .start(app.handle().clone(), index_dir, roots);
+                    app.state::<WatchController>().start(
+                        app.handle().clone(),
+                        index_dir.clone(),
+                        roots,
+                    );
                 }
+                rebuild::sync_ocr_indexing_status(app.handle(), &index_dir);
             }
 
             Ok(())
@@ -251,4 +260,15 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+pub(crate) fn enable_fast_test_walkdir() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // 避免管理员环境下单元测试反复全卷扫描 C:\ 百万级 MFT 记录（见 dowse::volume::FORCE_SLOW_LANE_ENV）。
+        unsafe {
+            std::env::set_var("DOWSE_FORCE_SLOW_LANE", "1");
+        }
+    });
 }

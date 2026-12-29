@@ -70,12 +70,14 @@ impl WatchController {
 /// `watch_roots_auto` 内部——它对每个根按卷判定快慢车道，快车道走 MFT
 /// 重建路径表 + 游标补账，慢车道还是老的 mtime 全扫，两条路径产出的效果
 /// 对调用方是一样的，这个函数不用再关心"该对账还是该补账"这种细节。
+const MAX_SUMMARY_ROOTS: usize = 3;
+
 fn summarize_roots(roots: &[PathBuf]) -> String {
     let clean: Vec<String> = roots
         .iter()
         .map(|r| dowse::display_path(&r.to_string_lossy()))
         .collect();
-    if clean.len() <= 3 {
+    if clean.len() <= MAX_SUMMARY_ROOTS {
         return format!(
             "启动常驻监听 ({} 个目录): {}",
             clean.len(),
@@ -84,7 +86,7 @@ fn summarize_roots(roots: &[PathBuf]) -> String {
     }
     let head: Vec<String> = roots
         .iter()
-        .take(5)
+        .take(MAX_SUMMARY_ROOTS)
         .map(|r| {
             r.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -95,7 +97,7 @@ fn summarize_roots(roots: &[PathBuf]) -> String {
         "启动常驻监听 ({} 个目录): {} 等 (+{})",
         clean.len(),
         head.join(", "),
-        clean.len() - 5
+        clean.len().saturating_sub(MAX_SUMMARY_ROOTS)
     )
 }
 
@@ -150,4 +152,48 @@ fn report_ocr_progress(app: &AppHandle, pending: usize) {
     app.state::<IndexingStatus>().set_ocr_pending(pending);
     let _ = app.emit("dowse://ocr-progress", pending);
     crate::tray::refresh_tooltip(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_roots(count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|i| PathBuf::from(format!(r"\\?\D:\Work\repo-{i}")))
+            .collect()
+    }
+
+    #[test]
+    fn summarize_roots_handles_all_counts_without_underflow() {
+        let s0 = summarize_roots(&make_roots(0));
+        assert_eq!(s0, "启动常驻监听 (0 个目录): ");
+
+        let s1 = summarize_roots(&make_roots(1));
+        assert_eq!(s1, r"启动常驻监听 (1 个目录): D:\Work\repo-0");
+
+        let s3 = summarize_roots(&make_roots(3));
+        assert_eq!(
+            s3,
+            r"启动常驻监听 (3 个目录): D:\Work\repo-0, D:\Work\repo-1, D:\Work\repo-2"
+        );
+
+        let s4 = summarize_roots(&make_roots(4));
+        assert_eq!(
+            s4,
+            "启动常驻监听 (4 个目录): repo-0, repo-1, repo-2 等 (+1)"
+        );
+
+        let s5 = summarize_roots(&make_roots(5));
+        assert_eq!(
+            s5,
+            "启动常驻监听 (5 个目录): repo-0, repo-1, repo-2 等 (+2)"
+        );
+
+        let s6 = summarize_roots(&make_roots(6));
+        assert_eq!(
+            s6,
+            "启动常驻监听 (6 个目录): repo-0, repo-1, repo-2 等 (+3)"
+        );
+    }
 }

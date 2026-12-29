@@ -161,7 +161,7 @@ fn remove_root_deletes_its_docs_and_compacts_ocr_queue() -> Result<()> {
 
     let b_registered = registered_roots(index_dir.path())?
         .into_iter()
-        .find(|r| r != &a.path().to_path_buf())
+        .find(|r| !dowse::same_root_path(r, a.path()))
         .expect("B 应该已经注册");
 
     let stats = remove_root(index_dir.path(), &b_registered, &mut updater)?;
@@ -183,7 +183,7 @@ fn remove_root_deletes_its_docs_and_compacts_ocr_queue() -> Result<()> {
     let roots = registered_roots(index_dir.path())?;
     assert_eq!(
         roots,
-        vec![a.path().to_path_buf()],
+        vec![a.path().canonicalize()?],
         "验收清单第 5 条：移除后立刻反映在 registered_roots()"
     );
 

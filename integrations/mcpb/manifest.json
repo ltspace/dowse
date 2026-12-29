@@ -52,6 +52,26 @@
       "description": "Overview of the local index: document count, indexed roots, on-disk size, last update time."
     }
   ],
+  "prompts": [
+    {
+      "name": "inspect-latest-screenshot",
+      "description": "Inspect the latest screenshot via offline Windows OCR, extract errors or UI text, and locate related local code or documents.",
+      "arguments": ["since", "path_prefix"],
+      "text": "Inspect and diagnose my latest saved screenshot using dowse (time window since=${arguments.since}, optional path_prefix=${arguments.path_prefix}): 1) Call recent_files with kind=\"image\", include_excerpt=true, and limit=5 (default since=\"1h\", widening to \"24h\" if empty). 2) Read full OCR text via read_file_chunk if the excerpt is truncated. 3) Extract error codes, stack traces, or UI labels into 2-5 focused queries for multi_search. 4) Use preview and read_file_chunk(offset_chars=...) to cite exact file paths and line/page numbers."
+    },
+    {
+      "name": "weekly-work-digest",
+      "description": "Summarize recently modified documents, spreadsheets, slides, PDFs, code, and screenshots (default 7d) into a grounded work digest with file citations.",
+      "arguments": ["since", "path_prefix"],
+      "text": "Create a factual work digest from my local dowse index (time window since=${arguments.since}, optional path_prefix=${arguments.path_prefix}): 1) Call recent_files with include_excerpt=true and limit=50 (default since=\"7d\"), paginating with offset if needed. 2) Use read_file_chunk on key documents whose excerpts need fuller context instead of guessing from filenames. 3) Group progress by project or topic and cite real file paths and modification times."
+    },
+    {
+      "name": "deep-doc-research",
+      "description": "Run bilingual/synonym multi_search RRF fan-out on a topic and jump directly to matching PDF pages or code lines via preview and char_offset.",
+      "arguments": ["topic", "path_prefix"],
+      "text": "Conduct deep local research in dowse on \"${arguments.topic}\" (optional path_prefix=${arguments.path_prefix}): 1) Expand the topic into 4-6 concise bilingual/synonym/acronym sub-queries and call multi_search (RRF fusion). 2) Call preview on top candidates to locate exact page, line, and char_offset anchors. 3) Pass char_offset to read_file_chunk(offset_chars=...) to read targeted sections without scanning from offset 0. 4) Answer with exact file path and page/line citations."
+    }
+  ],
   "keywords": ["search", "full-text", "windows", "local", "chinese", "ocr", "files"],
   "license": "MIT OR Apache-2.0",
   "privacy_policies": ["https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md"],

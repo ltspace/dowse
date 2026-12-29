@@ -53,6 +53,9 @@ pub enum PendingOp {
     Remove,
     /// 前缀圈选删除整棵子树。
     RemoveTree,
+    /// 同一路径在防抖窗口内“先删目录子树、后建同名普通文件”：先按前缀圈选删除旧目录子树（含旧子树 OCR 队列），
+    /// 再对新的同名普通文件执行先删后加，防止旧目录下的子文件残留在索引里变成幽灵记录。
+    ReplaceTreeWithFile,
 }
 
 /// 防抖合并后交给更新器的一条变更。
@@ -70,8 +73,10 @@ pub struct PendingChange {
 pub struct Debouncer {
     /// 监听根列表，用来判定 rename 的某一端是否落在监听范围内。
     roots: Vec<PathBuf>,
-    /// path -> 最终意图。用 BTreeMap 让 drain 出来的批次顺序确定，方便测试和复现。
-    pending: BTreeMap<PathBuf, PendingOp>,
+    /// 规范化路径键（`meta::normalize_path_key`，Windows 下大小写折叠且剥除 `\\?\`） -> (最新原始路径, 最终意图)。
+    /// 用 BTreeMap 保证单次合并/退回恒为 O(log N)（满水位 5000 文件风暴毫秒级完成，杜绝线性扫描退化为 O(N²)），
+    /// 同时让 drain 出来的批次顺序确定，方便测试和复现。
+    pending: BTreeMap<String, (PathBuf, PendingOp)>,
 }
 
 impl Debouncer {
@@ -85,34 +90,83 @@ impl Debouncer {
     }
 
     /// 判定路径是否落在任一监听根内。根列表为空时不做过滤（视为都在范围内），
-    /// 避免退化成"什么都不处理"。Path::starts_with 是按路径组件比对的，
-    /// `/watch` 不会误配 `/watchother`。
+    /// 避免退化成"什么都不处理"。统一复用 `meta::path_is_same_or_inside` 兼容
+    /// Windows 大小写差异与 `\\?\` 扩展长度前缀，且严守目录组件边界（`/watch` 不误配 `/watchother`）。
     fn in_scope(&self, path: &Path) -> bool {
-        self.roots.is_empty() || self.roots.iter().any(|r| path.starts_with(r))
+        self.roots.is_empty()
+            || self
+                .roots
+                .iter()
+                .any(|r| crate::meta::path_is_same_or_inside(path, r))
+    }
+
+    fn insert_file_upsert(&mut self, path: PathBuf) {
+        let key = crate::meta::normalize_path_key(&path);
+        let next_op = match self.pending.remove(&key).map(|(_, op)| op) {
+            Some(
+                PendingOp::RemoveTree | PendingOp::ReplaceTreeWithFile | PendingOp::UpsertTree,
+            ) => PendingOp::ReplaceTreeWithFile,
+            _ => PendingOp::Upsert,
+        };
+        self.pending.insert(key, (path, next_op));
+    }
+
+    fn insert_file_remove(&mut self, path: PathBuf) {
+        let key = crate::meta::normalize_path_key(&path);
+        let next_op = match self.pending.remove(&key).map(|(_, op)| op) {
+            Some(PendingOp::RemoveTree | PendingOp::ReplaceTreeWithFile) => PendingOp::RemoveTree,
+            _ => PendingOp::Remove,
+        };
+        self.pending.insert(key, (path, next_op));
+    }
+
+    fn prune_descendants_by_key(&mut self, dir_key: &str) {
+        if dir_key.is_empty() {
+            return;
+        }
+        let sep = if dir_key.starts_with('/') { '/' } else { '\\' };
+        let prefix = if dir_key.ends_with(['\\', '/']) {
+            dir_key.to_string()
+        } else {
+            format!("{dir_key}{sep}")
+        };
+        let to_remove: Vec<String> = self
+            .pending
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in to_remove {
+            self.pending.remove(&k);
+        }
     }
 
     /// 吃进一个事件，合并进队列。返回 true 表示水位到了、宿主应立即刷一批。
     pub fn push(&mut self, event: WatchEvent) -> bool {
         match event {
             WatchEvent::Upsert(p) => {
-                self.pending.insert(p, PendingOp::Upsert);
+                self.insert_file_upsert(p);
             }
             WatchEvent::UpsertDir(p) => {
-                self.pending.insert(p, PendingOp::UpsertTree);
+                let key = crate::meta::normalize_path_key(&p);
+                self.pending.insert(key, (p, PendingOp::UpsertTree));
             }
             WatchEvent::Remove(p) => {
-                self.pending.insert(p, PendingOp::Remove);
+                self.insert_file_remove(p);
             }
             WatchEvent::RemoveDir(p) => {
-                self.pending.insert(p, PendingOp::RemoveTree);
+                // 整棵目录删除按有序前缀区间 O(log N + K) 清理窗口内早先到达的子路径事件。
+                let key = crate::meta::normalize_path_key(&p);
+                self.prune_descendants_by_key(&key);
+                self.pending.insert(key, (p, PendingOp::RemoveTree));
             }
             WatchEvent::Rename { from, to } => {
                 // 删旧名 + 加新名；某一端不在监听范围内就只处理另一端。
                 if self.in_scope(&from) {
-                    self.pending.insert(from, PendingOp::Remove);
+                    self.insert_file_remove(from);
                 }
                 if self.in_scope(&to) {
-                    self.pending.insert(to, PendingOp::Upsert);
+                    self.insert_file_upsert(to);
                 }
             }
         }
@@ -129,20 +183,36 @@ impl Debouncer {
         self.pending.len()
     }
 
-    /// 取走当前所有待处理变更并清空队列。按 path 排序返回，顺序确定。
+    /// 取走当前所有待处理变更并清空队列。按规范化路径键排序返回，顺序确定。
     pub fn drain(&mut self) -> Vec<PendingChange> {
         std::mem::take(&mut self.pending)
-            .into_iter()
+            .into_values()
             .map(|(path, op)| PendingChange { path, op })
             .collect()
     }
 
     /// 提交失败时把一批变更退回队列、下个窗口重试。
-    /// 用 or_insert：若同一 path 在退回期间已经来了更新的事件，新事件（更晚的状态）
-    /// 优先，不被这批旧的覆盖，符合"保留最后状态"的防抖语义。
+    /// 若同一 path 在退回期间已经来了更新的事件，新事件（更晚的状态）优先，不被这批旧的覆盖；
+    /// 若退回的旧操作包含目录子树清理语义（`RemoveTree` / `ReplaceTreeWithFile`），
+    /// 而新事件是同名普通文件 `Upsert` / `Remove`，则自动升级为 `ReplaceTreeWithFile` / `RemoveTree`
+    /// 以免丢失旧目录子树清理。
     pub fn requeue(&mut self, changes: Vec<PendingChange>) {
         for change in changes {
-            self.pending.entry(change.path).or_insert(change.op);
+            let key = crate::meta::normalize_path_key(&change.path);
+            if let Some((_, newer_op)) = self.pending.get_mut(&key) {
+                if matches!(
+                    change.op,
+                    PendingOp::RemoveTree | PendingOp::ReplaceTreeWithFile
+                ) {
+                    match *newer_op {
+                        PendingOp::Upsert => *newer_op = PendingOp::ReplaceTreeWithFile,
+                        PendingOp::Remove => *newer_op = PendingOp::RemoveTree,
+                        _ => {}
+                    }
+                }
+            } else {
+                self.pending.insert(key, (change.path, change.op));
+            }
         }
     }
 }
@@ -334,6 +404,83 @@ mod tests {
             vec![PendingChange {
                 path: dir,
                 op: PendingOp::UpsertTree
+            }]
+        );
+    }
+
+    #[test]
+    fn remove_dir_then_file_upsert_upgrades_to_replace_tree_with_file() {
+        let r = root();
+        let mut d = Debouncer::new(vec![r.clone()]);
+        let foo = under(&r, "foo");
+        let child = foo.join("bar.rs");
+
+        // 500ms 窗口内：子文件改动 -> 目录被删 -> 同路径变成普通文件
+        d.push(WatchEvent::Upsert(child));
+        d.push(WatchEvent::RemoveDir(foo.clone()));
+        d.push(WatchEvent::Upsert(foo.clone()));
+
+        assert_eq!(
+            d.drain(),
+            vec![PendingChange {
+                path: foo.clone(),
+                op: PendingOp::ReplaceTreeWithFile,
+            }],
+            "RemoveDir -> Upsert 同路径应升级为 ReplaceTreeWithFile 并收拢已删子路径事件"
+        );
+
+        // 若紧接着新创建的普通文件也在同窗口被删，仍须保留 RemoveTree 以清理旧目录子树！
+        d.push(WatchEvent::RemoveDir(foo.clone()));
+        d.push(WatchEvent::Upsert(foo.clone()));
+        d.push(WatchEvent::Remove(foo.clone()));
+        assert_eq!(
+            d.drain(),
+            vec![PendingChange {
+                path: foo.clone(),
+                op: PendingOp::RemoveTree,
+            }]
+        );
+
+        // 提交失败 requeue 时若期间新到了同路径普通文件 Upsert，也应升级为 ReplaceTreeWithFile。
+        d.push(WatchEvent::Upsert(foo.clone()));
+        d.requeue(vec![PendingChange {
+            path: foo.clone(),
+            op: PendingOp::RemoveTree,
+        }]);
+        assert_eq!(
+            d.drain(),
+            vec![PendingChange {
+                path: foo,
+                op: PendingOp::ReplaceTreeWithFile,
+            }]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn in_scope_and_merge_handle_windows_case_and_verbatim_prefix() {
+        let mut d = Debouncer::new(vec![PathBuf::from(r"C:\Work\MyApp")]);
+        d.push(WatchEvent::Rename {
+            from: PathBuf::from(r"\\?\c:\work\myapp\old.rs"),
+            to: PathBuf::from(r"C:\Work\MyAppOther\new.rs"),
+        });
+        assert_eq!(
+            d.drain(),
+            vec![PendingChange {
+                path: PathBuf::from(r"\\?\c:\work\myapp\old.rs"),
+                op: PendingOp::Remove,
+            }],
+            "大小写与 \\\\?\\ 前缀不同的根内路径应命中 in_scope，同前缀兄弟目录 MyAppOther 必须排除"
+        );
+
+        // Windows 下先删小写目录 `foo` 再建大写同名文件 `Foo`：必须合并成单条 ReplaceTreeWithFile（绝不能因 ASCII 排序先加后删！）
+        d.push(WatchEvent::RemoveDir(PathBuf::from(r"C:\Work\MyApp\foo")));
+        d.push(WatchEvent::Upsert(PathBuf::from(r"C:\Work\MyApp\Foo")));
+        assert_eq!(
+            d.drain(),
+            vec![PendingChange {
+                path: PathBuf::from(r"C:\Work\MyApp\Foo"),
+                op: PendingOp::ReplaceTreeWithFile,
             }]
         );
     }

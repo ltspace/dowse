@@ -129,17 +129,20 @@ fn reconcile_orphans_removes_docs_outside_all_roots() -> Result<()> {
     std::fs::write(root.path().join("kept.md"), "内容 huckleberry")?;
     rebuild_index(index_dir.path(), root.path())?;
 
-    // 手工构造一个"孤儿"文档：直接用 IndexUpdater 塞一篇不属于任何注册根的
-    // 文档——等价于"添加根 B 半路崩溃、meta 还没来得及认领这批文档"的现场。
+    // 手工构造一个"孤儿"文档：模拟"添加根半路崩溃、文档已写入索引但 meta.json 尚未落盘认领"的现场。
     let orphan_dir = target_dir();
     let orphan_path = orphan_dir.path().join("orphan.md");
     std::fs::write(&orphan_path, "孤儿内容 juniper")?;
 
+    let meta_file = index_dir.path().with_file_name(format!(
+        "{}-meta.json",
+        index_dir.path().file_name().unwrap().to_string_lossy()
+    ));
+    let saved_meta = std::fs::read(&meta_file)?;
+
     let mut updater = IndexUpdater::open(index_dir.path())?;
-    updater.apply(&[dowse::PendingChange {
-        path: orphan_path.clone(),
-        op: dowse::PendingOp::Upsert,
-    }])?;
+    add_root(index_dir.path(), orphan_dir.path(), &mut updater)?;
+    std::fs::write(&meta_file, &saved_meta)?;
     assert_eq!(
         count_hits(index_dir.path(), "juniper"),
         1,
@@ -184,12 +187,16 @@ fn crash_mid_add_root_then_restart_reconciles_to_clean_state() -> Result<()> {
     std::fs::write(b.path().join("b1.md"), "根 B 文件一 blueberry")?;
     std::fs::write(b.path().join("b2.md"), "根 B 文件二 boysenberry")?;
 
-    // —— 模拟崩溃：只做了目录树 upsert，没有走到 append_root ——
+    // —— 模拟崩溃：已完成 B 的目录树 upsert 提交，但进程在 append_root 原子更新 meta.json 前终止 ——
+    let meta_file = index_dir.path().with_file_name(format!(
+        "{}-meta.json",
+        index_dir.path().file_name().unwrap().to_string_lossy()
+    ));
+    let saved_meta = std::fs::read(&meta_file)?;
+
     let mut updater = IndexUpdater::open(index_dir.path())?;
-    updater.apply(&[dowse::PendingChange {
-        path: b.path().to_path_buf(),
-        op: dowse::PendingOp::UpsertTree,
-    }])?;
+    add_root(index_dir.path(), b.path(), &mut updater)?;
+    std::fs::write(&meta_file, &saved_meta)?;
     assert_eq!(
         count_hits(index_dir.path(), "blueberry"),
         1,
@@ -218,5 +225,83 @@ fn crash_mid_add_root_then_restart_reconciles_to_clean_state() -> Result<()> {
     common::close_tempdir_retrying(index_dir);
     common::close_tempdir_retrying(a);
     common::close_tempdir_retrying(b);
+    Ok(())
+}
+
+#[test]
+fn reconcile_bails_on_offline_root_preserving_all_docs_and_ocr_entries() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let online_root = target_dir();
+    let offline_usb_root = target_dir();
+
+    std::fs::write(
+        online_root.path().join("online.md"),
+        "online_healthy_doc_111",
+    )?;
+    std::fs::write(
+        offline_usb_root.path().join("usb1.md"),
+        "usb_offline_preserved_doc_222",
+    )?;
+    std::fs::write(
+        offline_usb_root.path().join("usb2.md"),
+        "usb_offline_preserved_doc_333",
+    )?;
+    std::fs::write(
+        offline_usb_root.path().join("usb_scan.png"),
+        b"fake-usb-png",
+    )?;
+
+    rebuild_index(index_dir.path(), online_root.path())?;
+    {
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        add_root(index_dir.path(), offline_usb_root.path(), &mut updater)?;
+    }
+
+    let usb_canonical = offline_usb_root.path().canonicalize()?;
+    let queue = dowse::OcrQueue::for_index_dir(index_dir.path());
+    assert_eq!(queue.pending_len(), 1);
+
+    // 模拟移动盘/SMB 网络盘离线不可访问
+    let usb_to_remove = offline_usb_root.keep();
+    dowse::remove_dir_all_retrying(&usb_to_remove)?;
+    assert!(!usb_canonical.exists());
+
+    let mut updater = IndexUpdater::open(index_dir.path())?;
+    let err =
+        reconcile(&usb_canonical, &mut updater).expect_err("离线根目录对账必须立即报错拒绝清空");
+    assert!(
+        err.to_string().contains("离线或不可访问"),
+        "错误应包含离线保护提示，实际: {err:#}"
+    );
+
+    // 在线根照常可对账
+    std::fs::write(
+        online_root.path().join("online_added.md"),
+        "online_newly_reconciled_444",
+    )?;
+    let online_stats = reconcile(online_root.path(), &mut updater)?;
+    assert_eq!(online_stats.added, 1);
+    drop(updater);
+
+    // 离线根名下的 100% 既有文档与待识别 OCR 队列均完整保留
+    assert_eq!(
+        count_hits(index_dir.path(), "usb_offline_preserved_doc_222"),
+        1
+    );
+    assert_eq!(
+        count_hits(index_dir.path(), "usb_offline_preserved_doc_333"),
+        1
+    );
+    assert_eq!(count_hits(index_dir.path(), "usb_scan"), 1);
+    assert_eq!(
+        count_hits(index_dir.path(), "online_newly_reconciled_444"),
+        1
+    );
+    assert_eq!(queue.pending_len(), 1);
+
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(online_root);
     Ok(())
 }

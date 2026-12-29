@@ -735,3 +735,105 @@ fn reconcile_reenqueues_unfinished_blank_scanned_pdf_when_queue_missing() -> Res
     common::close_tempdir_retrying(target_dir);
     Ok(())
 }
+
+/// 毒丸熔断与取消续传回归测试：
+/// 1. 磁盘 `-ocr-queue.json` 中已记录 `in_flight_attempts >= 2` 的崩溃毒丸条目在 `drain_ocr_queue`
+///    时必须直接隔离为 `failed`，不再喂给底层解码器，同时不阻塞同批次正常图片识别；
+/// 2. `OcrPipeline::stop()` 发出取消信号后应迅速退出、释放 `IndexUpdater` 写锁，且未完成任务不会丢失。
+#[test]
+fn poison_pill_entry_is_quarantined_and_pipeline_stop_preserves_pending_work() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    if !dowse::is_available() {
+        eprintln!(
+            "跳过 poison_pill_entry_is_quarantined_and_pipeline_stop_preserves_pending_work：\
+             本机没有可用的 OCR 语言包"
+        );
+        return Ok(());
+    }
+
+    let sandbox = tempfile::tempdir()?;
+    let index_dir = sandbox.path().join("poison-index");
+    let target_dir = tempfile::Builder::new()
+        .prefix("dowse-ocr-poison-")
+        .tempdir()?;
+
+    let healthy_img = target_dir.path().join("healthy.png");
+    let poison_img = target_dir.path().join("poison.png");
+    generate_test_image(&healthy_img, SENTINEL)?;
+    std::fs::write(&poison_img, b"simulated-crash-poison-bytes")?;
+
+    dowse::rebuild_index(&index_dir, target_dir.path())?;
+    let healthy_canon = healthy_img.canonicalize()?;
+    let poison_canon = poison_img.canonicalize()?;
+    let h_meta = std::fs::metadata(&healthy_canon)?;
+    let p_meta = std::fs::metadata(&poison_canon)?;
+    let h_mtime = h_meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    let p_mtime = p_meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+
+    // 注入模拟"前两次会话在识别 poison.png 途中硬崩溃"的持久化队列状态。
+    dowse::OcrQueue::evict(&index_dir);
+    let queue_json = serde_json::json!({
+        "cache_version": 2,
+        "pending": {
+            healthy_canon.to_string_lossy().to_string(): {
+                "mtime": h_mtime,
+                "size": h_meta.len(),
+                "in_flight_attempts": 0
+            },
+            poison_canon.to_string_lossy().to_string(): {
+                "mtime": p_mtime,
+                "size": p_meta.len(),
+                "in_flight_attempts": 2
+            }
+        },
+        "processed": {}
+    });
+    std::fs::write(
+        sandbox.path().join("poison-index-ocr-queue.json"),
+        serde_json::to_vec(&queue_json)?,
+    )?;
+
+    // 先验证 OcrPipeline::start 后立即 stop() 能在宽限期内迅速返回并释放 IndexUpdater 锁。
+    {
+        let updater = std::sync::Arc::new(std::sync::Mutex::new(dowse::IndexUpdater::open(
+            &index_dir,
+        )?));
+        if let Some(pipeline) = dowse::OcrPipeline::start(updater, index_dir.clone(), 2, |_| {}) {
+            let stop_started = Instant::now();
+            pipeline.stop();
+            assert!(
+                stop_started.elapsed() < Duration::from_secs(3),
+                "OcrPipeline::stop 应通过 IAsyncInfo::Cancel 快速退出"
+            );
+        }
+    }
+
+    // stop() 后紧接着 drain_ocr_queue：此前若未识别完的正常图必须在队列中完整保留并识别完成，
+    // poison.png 必须被熔断计入 failed（合计 processed == 1, failed == 1，或已在短暂 start 期间完成）。
+    let drain_stats = dowse::drain_ocr_queue(&index_dir, 2)?;
+    assert_eq!(
+        dowse::OcrQueue::for_index_dir(&index_dir).pending_len(),
+        0,
+        "排空后队列不应残留任何未处理项"
+    );
+    assert!(
+        wait_until_searchable(&index_dir, SENTINEL, |n| n == 1),
+        "正常图片在取消重启与毒丸隔离后仍必须完整识别可搜 (drain_stats={drain_stats:?})"
+    );
+
+    // 再次 drain 必须 0 处理 0 失败，确认毒丸已被持久化隔离不再死循环。
+    let repeat_drain = dowse::drain_ocr_queue(&index_dir, 2)?;
+    assert_eq!(repeat_drain.processed, 0);
+    assert_eq!(repeat_drain.failed, 0);
+
+    common::close_tempdir_retrying(sandbox);
+    common::close_tempdir_retrying(target_dir);
+    Ok(())
+}

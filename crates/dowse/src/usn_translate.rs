@@ -19,13 +19,17 @@ pub(crate) struct UsnReason {
 /// 一条归一化后的 USN 记录：只留翻译逻辑需要的字段，剥掉 Win32 结构体的
 /// 内存布局细节（RecordLength/MajorVersion 等）。平台层解析完原始缓冲区后
 /// 转成这个类型再喂给 [`translate_record`]。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct UsnRecord {
     pub usn: i64,
     pub frn: u64,
     pub parent_frn: u64,
     pub name: String,
     pub is_dir: bool,
+    /// 记录是否携带 `FILE_ATTRIBUTE_REPARSE_POINT (0x400)` 位。
+    /// 普通文件此位为 `false`，翻译阶段零系统调用；仅当此位为 `true` 时，拼出路径后调用
+    /// `cloud::is_symlink_path` 拦截符号链接与目录联接点（同时放行正常 CFAPI 已水合云盘文件）。
+    pub is_reparse_point: bool,
     pub reason: UsnReason,
 }
 
@@ -34,6 +38,7 @@ const USN_REASON_FILE_DELETE: u32 = 0x200;
 const USN_REASON_RENAME_OLD_NAME: u32 = 0x1000;
 const USN_REASON_RENAME_NEW_NAME: u32 = 0x2000;
 const FILE_ATTRIBUTE_DIRECTORY_BIT: u32 = 0x10;
+const FILE_ATTRIBUTE_REPARSE_POINT_BIT: u32 = 0x400;
 
 /// 解析一条原始 USN_RECORD_V2 字节切片（调用方已经用记录自带的 RecordLength
 /// 字段把这条记录从 DeviceIoControl 写回的裸缓冲区里切出来）。
@@ -80,6 +85,7 @@ pub(crate) fn parse_usn_record_v2_bytes(record: &[u8]) -> Option<UsnRecord> {
         parent_frn,
         name,
         is_dir: file_attributes & FILE_ATTRIBUTE_DIRECTORY_BIT != 0,
+        is_reparse_point: file_attributes & FILE_ATTRIBUTE_REPARSE_POINT_BIT != 0,
         reason: UsnReason {
             file_create: reason_bits & USN_REASON_FILE_CREATE != 0,
             file_delete: reason_bits & USN_REASON_FILE_DELETE != 0,
@@ -152,6 +158,16 @@ impl UsnTranslator {
         &self.table
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn table_mut(&mut self) -> &mut FrnTable {
+        &mut self.table
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn in_scope(&self, frn: u64) -> bool {
+        self.table.in_scope(frn)
+    }
+
     /// 消费掉整个翻译器，只要回它更新过的 FrnTable——游标补账用完临时的
     /// UsnTranslator 后，把接力棒（表）交还给调用方，继续传给 live 监听。
     pub fn into_table(self) -> FrnTable {
@@ -195,10 +211,16 @@ impl UsnTranslator {
             },
         );
         match self.table.reconstruct_path(record.frn) {
-            Some(path) => UsnOutcome::Upsert {
-                path,
-                is_dir: record.is_dir,
-            },
+            Some(path) => {
+                if record.is_reparse_point && crate::cloud::is_symlink_path(&path) {
+                    self.table.remove(record.frn);
+                    return UsnOutcome::None;
+                }
+                UsnOutcome::Upsert {
+                    path,
+                    is_dir: record.is_dir,
+                }
+            }
             None => UsnOutcome::None,
         }
     }
@@ -244,6 +266,17 @@ impl UsnTranslator {
             }
             return UsnOutcome::None;
         };
+
+        if record.is_reparse_point && crate::cloud::is_symlink_path(&to_path) {
+            self.table.remove(record.frn);
+            return match self.pending_renames.remove(&record.frn) {
+                Some(from_path) => UsnOutcome::Remove {
+                    path: from_path,
+                    is_dir: record.is_dir,
+                },
+                None => UsnOutcome::None,
+            };
+        }
 
         match self.pending_renames.remove(&record.frn) {
             Some(from_path) => {
@@ -458,6 +491,7 @@ mod tests {
             name: "a.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -480,6 +514,7 @@ mod tests {
             name: "a.md".to_string(),
             is_dir: false,
             reason: UsnReason::default(),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -500,6 +535,7 @@ mod tests {
             name: "a.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 2,
@@ -508,6 +544,7 @@ mod tests {
             name: "a.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_delete = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -529,6 +566,7 @@ mod tests {
             name: "sub".to_string(),
             is_dir: true,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 2,
@@ -537,6 +575,7 @@ mod tests {
             name: "sub".to_string(),
             is_dir: true,
             reason: reason(|r| r.file_delete = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -557,6 +596,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 2,
@@ -565,6 +605,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         assert_eq!(outcome, UsnOutcome::None);
     }
@@ -579,6 +620,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -587,6 +629,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 3,
@@ -595,6 +638,7 @@ mod tests {
             name: "new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -625,6 +669,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         let rename_outcome = t.translate(UsnRecord {
             usn: 2,
@@ -633,6 +678,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         assert_eq!(rename_outcome, UsnOutcome::None, "OLD_NAME 本身不产出事件");
 
@@ -644,6 +690,7 @@ mod tests {
             name: "old.md".to_string(), // 删除记录本身的 name 字段在这种交错场景下不可信，翻译层应该用配对记下的旧路径
             is_dir: false,
             reason: reason(|r| r.file_delete = true),
+            ..Default::default()
         });
         assert_eq!(
             delete_outcome,
@@ -666,6 +713,7 @@ mod tests {
             name: "new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(
             late_new_name,
@@ -689,6 +737,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -697,6 +746,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         let rename = t.translate(UsnRecord {
             usn: 3,
@@ -705,6 +755,7 @@ mod tests {
             name: "new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(
             rename,
@@ -722,6 +773,7 @@ mod tests {
             name: "new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_delete = true),
+            ..Default::default()
         });
         assert_eq!(
             delete,
@@ -746,6 +798,7 @@ mod tests {
             name: "a-old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -754,6 +807,7 @@ mod tests {
             name: "b-old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
 
         // A 的 OLD_NAME
@@ -764,6 +818,7 @@ mod tests {
             name: "a-old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         // B 的 OLD_NAME 插进来
         t.translate(UsnRecord {
@@ -773,6 +828,7 @@ mod tests {
             name: "b-old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         // A 的 NEW_NAME 先配对完成
         let a_rename = t.translate(UsnRecord {
@@ -782,6 +838,7 @@ mod tests {
             name: "a-new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         // B 的 NEW_NAME 后到
         let b_rename = t.translate(UsnRecord {
@@ -791,6 +848,7 @@ mod tests {
             name: "b-new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
 
         assert_eq!(
@@ -822,6 +880,7 @@ mod tests {
             name: "new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -845,6 +904,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -853,6 +913,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 3,
@@ -861,6 +922,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -882,6 +944,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -890,6 +953,7 @@ mod tests {
             name: "old.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         // 这里不发 NEW_NAME，模拟 NTFS 把同一个 FRN 编号回收复用给全新文件
         // （现实中序列号会变，这里只用来验证 pending 不会污染新记录）。
@@ -900,6 +964,7 @@ mod tests {
             name: "brand-new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         assert_eq!(
             outcome,
@@ -916,6 +981,7 @@ mod tests {
             name: "brand-new.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_delete = true),
+            ..Default::default()
         });
         assert_eq!(
             delete,
@@ -936,6 +1002,7 @@ mod tests {
             name: "same.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.file_create = true),
+            ..Default::default()
         });
         t.translate(UsnRecord {
             usn: 2,
@@ -944,6 +1011,7 @@ mod tests {
             name: "same.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_old_name = true),
+            ..Default::default()
         });
         let outcome = t.translate(UsnRecord {
             usn: 3,
@@ -952,7 +1020,77 @@ mod tests {
             name: "same.md".to_string(),
             is_dir: false,
             reason: reason(|r| r.rename_new_name = true),
+            ..Default::default()
         });
         assert_eq!(outcome, UsnOutcome::None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn translator_skips_junction_reparse_points_without_mounting_in_frn_table() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let watched = sandbox.path().join("watched");
+        let outside = sandbox.path().join("outside");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let normal_file = watched.join("hydrated.md");
+        std::fs::write(&normal_file, "hydrated_cfapi_like").unwrap();
+
+        let junc = watched.join("escape_junc");
+        let mk = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(mk.status.success());
+
+        let mut table = FrnTable::new();
+        table.register_root(1, watched.clone());
+        let mut t = UsnTranslator::new(table);
+
+        // 1) 目录联接点（带 0x400 位且 is_symlink_path 为 true）：新建与移入均不得挂载进 FrnTable，也不得产出 Upsert。
+        let create_junc = t.translate(UsnRecord {
+            usn: 10,
+            frn: 50,
+            parent_frn: 1,
+            name: "escape_junc".to_string(),
+            is_dir: true,
+            is_reparse_point: true,
+            reason: reason(|r| r.file_create = true),
+        });
+        assert_eq!(create_junc, UsnOutcome::None);
+        assert!(t.table().get(50).is_none());
+
+        let move_in_junc = t.translate(UsnRecord {
+            usn: 11,
+            frn: 51,
+            parent_frn: 1,
+            name: "escape_junc".to_string(),
+            is_dir: true,
+            is_reparse_point: true,
+            reason: reason(|r| r.rename_new_name = true),
+        });
+        assert_eq!(move_in_junc, UsnOutcome::None);
+        assert!(t.table().get(51).is_none());
+
+        // 2) 非软链/非联接点文件（即使模拟携带 0x400 位如 CFAPI 已水合云盘文件）：照常保留在 FrnTable 并产出 Upsert。
+        let hydrated = t.translate(UsnRecord {
+            usn: 12,
+            frn: 52,
+            parent_frn: 1,
+            name: "hydrated.md".to_string(),
+            is_dir: false,
+            is_reparse_point: true,
+            reason: reason(|r| r.file_create = true),
+        });
+        assert_eq!(
+            hydrated,
+            UsnOutcome::Upsert {
+                path: normal_file,
+                is_dir: false,
+            }
+        );
+        assert!(t.table().get(52).is_some());
     }
 }

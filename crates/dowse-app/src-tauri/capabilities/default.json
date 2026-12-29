@@ -7,10 +7,8 @@
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-start-resize-dragging",
-    "opener:default",
-    "global-shortcut:default",
-    "autostart:default",
-    "dialog:default",
-    "clipboard-manager:default"
+    "dialog:allow-open",
+    "dialog:allow-message",
+    "clipboard-manager:allow-write-text"
   ]
 }

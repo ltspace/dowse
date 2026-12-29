@@ -114,19 +114,27 @@ class CdpClient {
 async function waitForDebugger(port, child, getStderr = () => '', timeoutMs = 30_000) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (child && (child.exitCode !== null || child.signalCode !== null)) {
+		try {
+			const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+			const pages = await response.json();
+			const page =
+				pages.find((entry) => entry.type === 'page' && entry.url === 'about:blank') ??
+				pages.find((entry) => entry.type === 'page');
+			if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
+		} catch {
+			// Browser startup is still in progress.
+		}
+		// On Windows, modern Chrome/Edge `chrome.exe --headless=new` spawns a detached
+		// headless browser child process and the initial launcher shim exits with code 0.
+		// Only fail fast on a non-zero exit code or fatal signal.
+		if (
+			child &&
+			((child.exitCode !== null && child.exitCode !== 0) || child.signalCode !== null)
+		) {
 			const detail = getStderr().trim();
 			throw new Error(
 				`Browser exited before opening debugger (code=${child.exitCode}, signal=${child.signalCode})${detail ? `: ${detail}` : '.'}`
 			);
-		}
-		try {
-			const response = await fetch(`http://127.0.0.1:${port}/json/list`);
-			const pages = await response.json();
-			const page = pages.find((entry) => entry.type === 'page');
-			if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
-		} catch {
-			// Browser startup is still in progress.
 		}
 		await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
 	}
@@ -787,6 +795,65 @@ async function removeTemporaryProfile(profileDir) {
 	throw new Error(`Could not remove temporary browser profile: ${profileDir}`);
 }
 
+async function shutdownBrowserSession(debugPort, client, child) {
+	let closedViaCdp = false;
+	if (client) {
+		try {
+			await Promise.race([
+				client.call('Browser.close'),
+				new Promise((resolvePromise) => setTimeout(resolvePromise, 1500))
+			]);
+			closedViaCdp = true;
+		} catch {
+			// Fall back to /json/version browser WebSocket below.
+		}
+		try {
+			client.close();
+		} catch {
+			// Ignore WebSocket close races.
+		}
+	}
+	if (!closedViaCdp && debugPort) {
+		try {
+			const ver = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
+			if (ver?.webSocketDebuggerUrl) {
+				const ws = new WebSocket(ver.webSocketDebuggerUrl);
+				await Promise.race([
+					new Promise((res, rej) => {
+						ws.addEventListener('open', () => {
+							ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+							setTimeout(res, 250);
+						});
+						ws.addEventListener('error', rej);
+					}),
+					new Promise((resolvePromise) => setTimeout(resolvePromise, 1500))
+				]);
+				ws.close();
+			}
+		} catch {
+			// Browser already exited.
+		}
+	}
+	if (child && child.exitCode === null && child.signalCode === null) {
+		child.kill();
+		await Promise.race([
+			once(child, 'exit'),
+			new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
+		]);
+	}
+	// Wait briefly for the headless browser process to release profile lock files on Windows.
+	if (debugPort) {
+		for (let i = 0; i < 20; i += 1) {
+			try {
+				await fetch(`http://127.0.0.1:${debugPort}/json/version`);
+				await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+			} catch {
+				break;
+			}
+		}
+	}
+}
+
 async function launchBrowserSession(browser) {
 	const profileDir = await mkdtemp(join(tmpdir(), 'dowse-screenshots-'));
 	const debugServer = createServer();
@@ -835,13 +902,11 @@ async function launchBrowserSession(browser) {
 		await client.call('Emulation.setDefaultBackgroundColorOverride', {
 			color: { r: 0, g: 0, b: 0, a: 0 }
 		});
-		return { child, client, profileDir };
+		return { child, client, profileDir, debugPort };
 	} catch (error) {
-		client?.close();
-		child.kill();
-		await Promise.race([once(child, 'exit'), new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))]);
+		await shutdownBrowserSession(debugPort, client, child);
 		if (profileDir.startsWith(join(tmpdir(), 'dowse-screenshots-'))) {
-			await removeTemporaryProfile(profileDir);
+			await removeTemporaryProfile(profileDir).catch(() => {});
 		}
 		throw error;
 	}
@@ -864,14 +929,7 @@ export async function withBrowser(run) {
 		const baseUrl = `http://127.0.0.1:${appPort}/`;
 		await run(session.client, baseUrl);
 	} finally {
-		session?.client?.close();
-		session?.child?.kill();
-		if (session?.child) {
-			await Promise.race([
-				once(session.child, 'exit'),
-				new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
-			]);
-		}
+		await shutdownBrowserSession(session?.debugPort, session?.client, session?.child);
 		await new Promise((resolvePromise) => server.close(resolvePromise));
 		if (session?.profileDir?.startsWith(join(tmpdir(), 'dowse-screenshots-'))) {
 			await removeTemporaryProfile(session.profileDir);

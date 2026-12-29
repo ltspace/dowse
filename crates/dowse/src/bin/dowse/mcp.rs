@@ -7,13 +7,13 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dowse::{
     IndexStatus, MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, PreviewDetail, QueryHitStat,
     RecentFileHit, RecentFilesOptions, SearchFilters, SearchHit, Searcher, SortMode,
-    index_status as core_index_status,
 };
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::tool::{IntoCallToolResult, schema_for_output};
@@ -53,6 +53,17 @@ const DEFAULT_RECENT_EXCERPT_CHARS: usize = 360;
 
 const DEFAULT_READ_CHARS: usize = 4_000;
 const MAX_READ_CHARS: usize = 8_000;
+
+/// 单条查询串最大字节长度上限，防止超长布尔查询阻塞解析或撑爆内存。
+const MAX_QUERY_BYTES: usize = 4_096;
+/// `preview` 多窗口累计正文片段的 Unicode 字符数预算上限。
+const MAX_PREVIEW_TOTAL_CHARS: usize = 32_000;
+/// `search` / `multi_search` / `recent_files` 单次响应总文本（路径 + 摘要/摘录）字符预算上限。
+const MAX_TOOL_TEXT_BUDGET_CHARS: usize = 32_000;
+
+/// `DowseMcpServer` 空闲超过 45s 自动卸载缓存的 `Searcher`，释放 Windows `MmapDirectory` 文件映射句柄。
+const SEARCHER_IDLE_TTL: Duration = Duration::from_secs(45);
+const SEARCHER_REAP_INTERVAL: Duration = Duration::from_secs(15);
 
 const MS_PER_SEC: i64 = 1_000;
 const MS_PER_MIN: i64 = 60 * MS_PER_SEC;
@@ -293,6 +304,9 @@ pub struct QueryHitStatOut {
     pub query: String,
     /// 该路子查询在索引里的精确命中文档总数
     pub total_hits: usize,
+    /// 若该路子查询语法无效被单路容错隔离，透出具体错误描述；成功时省略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -493,6 +507,7 @@ fn to_query_hit_stat_out(stat: QueryHitStat) -> QueryHitStatOut {
     QueryHitStatOut {
         query: stat.query,
         total_hits: stat.total_hits,
+        error: stat.error,
     }
 }
 
@@ -580,6 +595,205 @@ fn parse_clean_path_prefix(path_prefix: Option<&str>) -> Result<Option<&str>, Mc
         }
         None => Ok(None),
     }
+}
+
+fn validate_query_len(query: &str, field_name: &str) -> Result<(), McpError> {
+    if query.len() > MAX_QUERY_BYTES {
+        return Err(McpError::invalid_params(
+            format!(
+                "{field_name} 长度不能超过 {MAX_QUERY_BYTES} 字节（当前 {} 字节）",
+                query.len()
+            ),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// 按 Unicode 字符边界安全截断文本至不超过 `max_chars` 个字符；若截断发生在高亮标记 `«...»` 内部则自动补齐闭合 `»`。
+fn truncate_on_char_boundary(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let total_chars = s.chars().count();
+    if total_chars <= max_chars {
+        return s.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let keep = max_chars - 1;
+    let byte_end = s
+        .char_indices()
+        .nth(keep)
+        .map(|(idx, _)| idx)
+        .unwrap_or(s.len());
+    let prefix = &s[..byte_end];
+    let opens = prefix.chars().filter(|&c| c == '«').count();
+    let closes = prefix.chars().filter(|&c| c == '»').count();
+    if opens > closes && keep >= 2 {
+        let shorter_end = prefix
+            .char_indices()
+            .nth(keep - 1)
+            .map(|(idx, _)| idx)
+            .unwrap_or(prefix.len());
+        let mut out = String::with_capacity(shorter_end + HL_CLOSE.len() + '…'.len_utf8());
+        out.push_str(&prefix[..shorter_end]);
+        out.push_str(HL_CLOSE);
+        out.push('…');
+        out
+    } else {
+        let mut out = String::with_capacity(byte_end + '…'.len_utf8());
+        out.push_str(prefix);
+        out.push('…');
+        out
+    }
+}
+
+fn enforce_search_hits_budget(hits: &mut Vec<SearchHitOut>, budget_chars: usize) {
+    let total: usize = hits
+        .iter()
+        .map(|h| h.path.chars().count() + h.snippet.chars().count())
+        .sum();
+    if total <= budget_chars {
+        return;
+    }
+    let mut total_path_chars: usize = hits.iter().map(|h| h.path.chars().count()).sum();
+    while total_path_chars > budget_chars && hits.len() > 1 {
+        if let Some(popped) = hits.pop() {
+            total_path_chars = total_path_chars.saturating_sub(popped.path.chars().count());
+        }
+    }
+    let snippet_budget = budget_chars.saturating_sub(total_path_chars);
+    let per_hit_cap = snippet_budget / hits.len().max(1);
+    let mut remaining = snippet_budget;
+    for hit in hits.iter_mut() {
+        let allow = remaining.min(per_hit_cap);
+        hit.snippet = truncate_on_char_boundary(&hit.snippet, allow);
+        remaining = remaining.saturating_sub(hit.snippet.chars().count());
+    }
+}
+
+fn enforce_multi_search_hits_budget(hits: &mut Vec<MultiSearchHitOut>, budget_chars: usize) {
+    let total: usize = hits
+        .iter()
+        .map(|h| h.path.chars().count() + h.snippet.chars().count())
+        .sum();
+    if total <= budget_chars {
+        return;
+    }
+    let mut total_path_chars: usize = hits.iter().map(|h| h.path.chars().count()).sum();
+    while total_path_chars > budget_chars && hits.len() > 1 {
+        if let Some(popped) = hits.pop() {
+            total_path_chars = total_path_chars.saturating_sub(popped.path.chars().count());
+        }
+    }
+    let snippet_budget = budget_chars.saturating_sub(total_path_chars);
+    let per_hit_cap = snippet_budget / hits.len().max(1);
+    let mut remaining = snippet_budget;
+    for hit in hits.iter_mut() {
+        let allow = remaining.min(per_hit_cap);
+        hit.snippet = truncate_on_char_boundary(&hit.snippet, allow);
+        remaining = remaining.saturating_sub(hit.snippet.chars().count());
+    }
+}
+
+fn enforce_recent_files_budget(hits: &mut Vec<RecentFileHitOut>, budget_chars: usize) {
+    let total: usize = hits
+        .iter()
+        .map(|h| {
+            h.path.chars().count() + h.excerpt.as_deref().map(|e| e.chars().count()).unwrap_or(0)
+        })
+        .sum();
+    if total <= budget_chars {
+        return;
+    }
+    let mut total_path_chars: usize = hits.iter().map(|h| h.path.chars().count()).sum();
+    while total_path_chars > budget_chars && hits.len() > 1 {
+        if let Some(popped) = hits.pop() {
+            total_path_chars = total_path_chars.saturating_sub(popped.path.chars().count());
+        }
+    }
+    let excerpt_budget = budget_chars.saturating_sub(total_path_chars);
+    let per_hit_cap = excerpt_budget / hits.len().max(1);
+    let mut remaining = excerpt_budget;
+    for hit in hits.iter_mut() {
+        if let Some(excerpt) = hit.excerpt.take() {
+            let allow = remaining.min(per_hit_cap);
+            let truncated = truncate_on_char_boundary(&excerpt, allow);
+            remaining = remaining.saturating_sub(truncated.chars().count());
+            if !truncated.is_empty() {
+                hit.excerpt = Some(truncated);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpDocPathVerdict {
+    Allowed,
+    SensitiveBlocked,
+    OutsideRegisteredRoots,
+}
+
+fn is_unc_like_str(raw: &str) -> bool {
+    let t = raw.trim_start();
+    let lower = t.to_ascii_lowercase();
+    lower.starts_with(r"\\?\unc\")
+        || t.starts_with("//")
+        || (t.starts_with(r"\\") && !t.starts_with(r"\\?\"))
+}
+
+fn check_mcp_doc_path(doc_path: &str, registered: &[PathBuf]) -> McpDocPathVerdict {
+    let trimmed = doc_path.trim();
+    let path = Path::new(trimmed);
+    if dowse::is_sensitive_path(path) {
+        return McpDocPathVerdict::SensitiveBlocked;
+    }
+    if !registered.is_empty()
+        && !registered
+            .iter()
+            .any(|r| dowse::path_is_same_or_inside(path, r))
+    {
+        return McpDocPathVerdict::OutsideRegisteredRoots;
+    }
+    let safe_to_stat = !registered.is_empty() || !is_unc_like_str(trimmed);
+    if safe_to_stat
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        match path.canonicalize() {
+            Ok(canon) => {
+                if dowse::is_sensitive_path(&canon) {
+                    return McpDocPathVerdict::SensitiveBlocked;
+                }
+                if !registered.is_empty()
+                    && !registered
+                        .iter()
+                        .any(|r| dowse::path_is_same_or_inside(&canon, r))
+                {
+                    return McpDocPathVerdict::OutsideRegisteredRoots;
+                }
+            }
+            Err(_) => return McpDocPathVerdict::OutsideRegisteredRoots,
+        }
+    }
+    McpDocPathVerdict::Allowed
+}
+
+fn sensitive_path_blocked_result(path: &str) -> CallToolResult {
+    CallToolResult::structured_error(json!({
+        "error": "sensitive_path_blocked",
+        "message": format!("出于安全策略，凭据与私钥类路径已被 Dowse 敏感防火墙隔离：{path}"),
+        "hint": "Dowse 绝不向 MCP 暴露 .env*（除 .env.example 等模板）、.ssh、.aws、.kube、私钥与凭据文件",
+    }))
+}
+
+fn path_not_found_result(path: &str) -> CallToolResult {
+    CallToolResult::structured_error(json!({
+        "error": "path_not_found",
+        "message": format!("索引里找不到这个路径：{path}"),
+        "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
+    }))
 }
 
 fn current_unix_ms() -> i64 {
@@ -727,7 +941,7 @@ fn parse_rfc3339_ms(s: &str) -> Option<Result<i64, String>> {
             let tz_raw = &rest[tz_pos + 1..];
             let (tz_h_str, tz_m_str) = if let Some((h, m)) = tz_raw.split_once(':') {
                 (h, m)
-            } else if tz_raw.len() == 4 {
+            } else if tz_raw.len() == 4 && tz_raw.bytes().all(|b| b.is_ascii_digit()) {
                 (&tz_raw[..2], &tz_raw[2..])
             } else {
                 return Some(Err(format!(
@@ -863,16 +1077,32 @@ fn parse_flexible_time_ms(
 }
 
 fn to_preview_output(detail: PreviewDetail) -> PreviewOutput {
-    let windows: Vec<PreviewWindowOut> = detail
-        .windows
-        .into_iter()
-        .map(|w| PreviewWindowOut {
-            snippet: mark_highlights(&w.snippet, &w.highlighted),
-            char_offset: w.char_offset,
-            line: w.line,
-            page: w.page,
-        })
-        .collect();
+    let mut windows: Vec<PreviewWindowOut> = Vec::with_capacity(detail.windows.len());
+    let mut used_chars = 0usize;
+    for w in detail.windows {
+        let marked = mark_highlights(&w.snippet, &w.highlighted);
+        let win_chars = marked.chars().count();
+        if windows.is_empty() {
+            let capped = truncate_on_char_boundary(&marked, MAX_PREVIEW_TOTAL_CHARS);
+            used_chars = capped.chars().count();
+            windows.push(PreviewWindowOut {
+                snippet: capped,
+                char_offset: w.char_offset,
+                line: w.line,
+                page: w.page,
+            });
+        } else if used_chars.saturating_add(win_chars) <= MAX_PREVIEW_TOTAL_CHARS {
+            used_chars += win_chars;
+            windows.push(PreviewWindowOut {
+                snippet: marked,
+                char_offset: w.char_offset,
+                line: w.line,
+                page: w.page,
+            });
+        } else {
+            break;
+        }
+    }
     let snippet = windows
         .first()
         .map(|w| w.snippet.clone())
@@ -946,14 +1176,16 @@ fn index_unavailable_result(err: &anyhow::Error) -> CallToolResult {
     }))
 }
 
-/// 缓存的只读 `Searcher` 条目：绑定 `(index_dir, active_dir)`。
+/// 缓存的只读 `Searcher` 条目：绑定 `(index_dir, active_dir)` 并追踪最近访问时间。
 /// - 同一激活代际内的增量提交只需调轻量 `searcher.reload()`，无需重复 mmap 整个索引；
 /// - 发生全量代际重建（`active_generation` 切换）或桌面端存储目录迁移（`index_dir` 变化）时，
-///   立即丢弃旧句柄并打开新代际，释放旧代际 mmap 锁以便后续清理。
+///   先将缓存置 `None` 并立即丢弃旧句柄释放旧代际 Windows mmap 锁，再打开新代际；
+/// - 空闲超过 `SEARCHER_IDLE_TTL`（45s）且无在途查询持有引用时，由后台轻量巡检自动置 `None` 卸载 mmap 句柄。
 struct CachedSearcher {
     index_dir: PathBuf,
     active_dir: PathBuf,
     searcher: Arc<Searcher>,
+    last_used: Instant,
 }
 
 /// rmcp 3 为 MRTR 引入了 `CallToolResponse`，`Json<T>` 的转换结果也因此
@@ -985,42 +1217,96 @@ enum IndexDirSource {
 pub struct DowseMcpServer {
     source: IndexDirSource,
     searcher_cache: Arc<Mutex<Option<CachedSearcher>>>,
+    reload_lock: Arc<Mutex<()>>,
+    reaper_started: Arc<AtomicBool>,
     prompt_router: PromptRouter<Self>,
 }
 
 impl DowseMcpServer {
     pub fn new(index_dir: PathBuf) -> Self {
-        Self {
+        let server = Self {
             source: IndexDirSource::Pinned(index_dir),
             searcher_cache: Arc::new(Mutex::new(None)),
+            reload_lock: Arc::new(Mutex::new(())),
+            reaper_started: Arc::new(AtomicBool::new(false)),
             prompt_router: Self::prompt_router(),
-        }
+        };
+        server.ensure_idle_reaper_spawned();
+        server
     }
 
     pub fn from_data_dir(data_dir: PathBuf) -> Self {
-        Self {
+        let server = Self {
             source: IndexDirSource::ConfigDataDir(data_dir),
             searcher_cache: Arc::new(Mutex::new(None)),
+            reload_lock: Arc::new(Mutex::new(())),
+            reaper_started: Arc::new(AtomicBool::new(false)),
             prompt_router: Self::prompt_router(),
-        }
+        };
+        server.ensure_idle_reaper_spawned();
+        server
     }
 
-    fn resolve_index_dir(&self) -> PathBuf {
+    fn resolve_index_dir(&self) -> Result<PathBuf, CallToolResult> {
         match &self.source {
-            IndexDirSource::Pinned(path) => path.clone(),
-            IndexDirSource::ConfigDataDir(data_dir) => dowse::resolve_index_dir(data_dir),
+            IndexDirSource::Pinned(path) => Ok(path.clone()),
+            IndexDirSource::ConfigDataDir(data_dir) => dowse::try_resolve_index_dir(data_dir)
+                .map_err(|err| {
+                    self.clear_cache();
+                    index_unavailable_result(&err)
+                }),
         }
     }
 
     fn clear_cache(&self) {
-        *self
+        let old = self
             .searcher_cache
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        drop(old);
+    }
+
+    fn evict_if_idle(cache: &Mutex<Option<CachedSearcher>>, ttl: Duration) -> bool {
+        let evicted = {
+            let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            let should_evict = guard.as_ref().is_some_and(|entry| {
+                entry.last_used.elapsed() >= ttl && Arc::strong_count(&entry.searcher) == 1
+            });
+            if should_evict { guard.take() } else { None }
+        };
+        let was_evicted = evicted.is_some();
+        drop(evicted);
+        was_evicted
+    }
+
+    fn ensure_idle_reaper_spawned(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.reaper_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak_cache = Arc::downgrade(&self.searcher_cache);
+        handle.spawn(async move {
+            let mut ticker = tokio::time::interval(SEARCHER_REAP_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(cache) = weak_cache.upgrade() else {
+                    break;
+                };
+                let _ = Self::evict_if_idle(&cache, SEARCHER_IDLE_TTL);
+                drop(cache);
+            }
+        });
     }
 
     /// 按 `(index_dir, active_tantivy_dir)` 复用缓存的 `Arc<Searcher>` 并执行轻量 `reload()`；
-    /// 锁只在查/写缓存的微秒级临界区内持有，查询全程无锁并发。
+    /// 慢路径由 `reload_lock` 串行化：代际或目录变化时先清空并 drop 旧 `Arc<Searcher>`（立即释放
+    /// 旧代 Windows mmap 句柄），再打开新代际并二次复核 `active_tantivy_dir` 一致才写入缓存，
+    /// 彻底杜绝并发双读 `meta.json` 导致的慢线程旧代倒退覆盖。
     fn acquire_searcher(&self, index_dir: &Path) -> Result<Arc<Searcher>, CallToolResult> {
         let active_dir = match dowse::active_tantivy_dir(index_dir) {
             Ok(dir) => dir,
@@ -1031,14 +1317,19 @@ impl DowseMcpServer {
         };
 
         let cached = {
-            let guard = self
+            let mut guard = self
                 .searcher_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            guard
-                .as_ref()
-                .filter(|entry| entry.index_dir == index_dir && entry.active_dir == active_dir)
-                .map(|entry| Arc::clone(&entry.searcher))
+            if let Some(entry) = guard.as_mut()
+                && entry.index_dir == index_dir
+                && entry.active_dir == active_dir
+            {
+                entry.last_used = Instant::now();
+                Some(Arc::clone(&entry.searcher))
+            } else {
+                None
+            }
         };
 
         if let Some(searcher) = cached
@@ -1047,20 +1338,71 @@ impl DowseMcpServer {
             return Ok(searcher);
         }
 
-        let fresh = Arc::new(Searcher::open_manual_reload(index_dir).map_err(|e| {
-            self.clear_cache();
-            index_unavailable_result(&e)
-        })?);
-        let mut guard = self
-            .searcher_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        *guard = Some(CachedSearcher {
-            index_dir: index_dir.to_path_buf(),
-            active_dir,
-            searcher: Arc::clone(&fresh),
-        });
-        Ok(fresh)
+        let _reload_guard = self.reload_lock.lock().unwrap_or_else(|p| p.into_inner());
+        for _attempt in 0..2 {
+            let target_active_dir = match dowse::active_tantivy_dir(index_dir) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    self.clear_cache();
+                    return Err(index_unavailable_result(&e));
+                }
+            };
+
+            let (reusable, stale_to_drop) = {
+                let mut guard = self
+                    .searcher_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Some(entry) = guard.as_mut() {
+                    if entry.index_dir == index_dir && entry.active_dir == target_active_dir {
+                        entry.last_used = Instant::now();
+                        (Some(Arc::clone(&entry.searcher)), None)
+                    } else {
+                        (None, guard.take())
+                    }
+                } else {
+                    (None, None)
+                }
+            };
+            drop(stale_to_drop);
+
+            if let Some(searcher) = reusable {
+                if searcher.reload().is_ok() {
+                    return Ok(searcher);
+                }
+                self.clear_cache();
+            }
+
+            let fresh = Arc::new(Searcher::open_manual_reload(index_dir).map_err(|e| {
+                self.clear_cache();
+                index_unavailable_result(&e)
+            })?);
+
+            if let Ok(confirmed_active_dir) = dowse::active_tantivy_dir(index_dir)
+                && confirmed_active_dir == target_active_dir
+            {
+                self.ensure_idle_reaper_spawned();
+                let mut guard = self
+                    .searcher_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                *guard = Some(CachedSearcher {
+                    index_dir: index_dir.to_path_buf(),
+                    active_dir: confirmed_active_dir,
+                    searcher: Arc::clone(&fresh),
+                    last_used: Instant::now(),
+                });
+                return Ok(fresh);
+            }
+        }
+
+        // 连续两次打开期间恰逢后台连续代际翻转：直接返回最后一次打开的只读句柄而不污染缓存。
+        Ok(Arc::new(Searcher::open_manual_reload(index_dir).map_err(
+            |e| {
+                self.clear_cache();
+                index_unavailable_result(&e)
+            },
+        )?))
     }
 }
 
@@ -1087,6 +1429,7 @@ impl DowseMcpServer {
         if query.trim().is_empty() {
             return Err(McpError::invalid_params("query 不能为空", None));
         }
+        validate_query_len(&query, "query")?;
         let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
         if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
             return Err(McpError::invalid_params(
@@ -1120,7 +1463,10 @@ impl DowseMcpServer {
             let exclude_paths =
                 (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-            let index_dir = this.resolve_index_dir();
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
             let searcher = match this.acquire_searcher(&index_dir) {
                 Ok(s) => s,
                 Err(tool_error) => return Ok(tool_error),
@@ -1142,14 +1488,22 @@ impl DowseMcpServer {
 
             // 只有相关性排序下 BM25 分数才有意义；mtime/size 排序时不带 score。
             let include_score = sort_mode == SortMode::Relevance;
+            let registered = dowse::registered_roots(&index_dir).unwrap_or_default();
+            let raw_page_count = page.hits.len();
+            let mut hits: Vec<SearchHitOut> = page
+                .hits
+                .into_iter()
+                .filter(|hit| {
+                    check_mcp_doc_path(&hit.path, &registered) == McpDocPathVerdict::Allowed
+                })
+                .map(|hit| to_search_hit_out(hit, include_score))
+                .collect();
+            let removed_count = raw_page_count.saturating_sub(hits.len());
+            let total_hits = page.total.saturating_sub(removed_count);
+            enforce_search_hits_budget(&mut hits, MAX_TOOL_TEXT_BUDGET_CHARS);
             json_tool_result(SearchOutput {
-                hits: page
-                    .hits
-                    .into_iter()
-                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                    .map(|hit| to_search_hit_out(hit, include_score))
-                    .collect(),
-                total_hits: page.total,
+                hits,
+                total_hits,
                 total_docs: searcher.num_docs(),
             })
         })
@@ -1188,6 +1542,9 @@ impl DowseMcpServer {
                 None,
             ));
         }
+        for (idx, q) in queries.iter().enumerate() {
+            validate_query_len(q, &format!("queries[{idx}]"))?;
+        }
         let limit = limit.unwrap_or(DEFAULT_MULTI_SEARCH_LIMIT);
         if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
             return Err(McpError::invalid_params(
@@ -1213,7 +1570,10 @@ impl DowseMcpServer {
             let exclude_paths =
                 (!exclude_path_refs.is_empty()).then_some(exclude_path_refs.as_slice());
 
-            let index_dir = this.resolve_index_dir();
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
             let searcher = match this.acquire_searcher(&index_dir) {
                 Ok(s) => s,
                 Err(tool_error) => return Ok(tool_error),
@@ -1231,19 +1591,26 @@ impl DowseMcpServer {
                 )
                 .map_err(|e| McpError::invalid_params(format!("多路查询失败：{e}"), None))?;
 
+            let registered = dowse::registered_roots(&index_dir).unwrap_or_default();
+            let raw_hit_count = fused.hits.len();
+            let mut hits: Vec<MultiSearchHitOut> = fused
+                .hits
+                .into_iter()
+                .filter(|hit| {
+                    check_mcp_doc_path(&hit.path, &registered) == McpDocPathVerdict::Allowed
+                })
+                .map(to_multi_search_hit_out)
+                .collect();
+            let removed_count = raw_hit_count.saturating_sub(hits.len());
+            enforce_multi_search_hits_budget(&mut hits, MAX_TOOL_TEXT_BUDGET_CHARS);
             json_tool_result(MultiSearchOutput {
-                hits: fused
-                    .hits
-                    .into_iter()
-                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                    .map(to_multi_search_hit_out)
-                    .collect(),
+                hits,
                 per_query_totals: fused
                     .per_query_totals
                     .into_iter()
                     .map(to_query_hit_stat_out)
                     .collect(),
-                unique_candidates: fused.unique_candidates,
+                unique_candidates: fused.unique_candidates.saturating_sub(removed_count),
                 total_docs: searcher.num_docs(),
             })
         })
@@ -1334,7 +1701,10 @@ impl DowseMcpServer {
             let ext_refs: Vec<&str> = ext_tokens.iter().map(String::as_str).collect();
             let ext_group = (!ext_refs.is_empty()).then_some(ext_refs.as_slice());
 
-            let index_dir = this.resolve_index_dir();
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
             let searcher = match this.acquire_searcher(&index_dir) {
                 Ok(s) => s,
                 Err(tool_error) => return Ok(tool_error),
@@ -1352,14 +1722,22 @@ impl DowseMcpServer {
                 })
                 .map_err(|e| McpError::invalid_params(format!("时间线查询参数错误：{e}"), None))?;
 
+            let registered = dowse::registered_roots(&index_dir).unwrap_or_default();
+            let raw_page_count = page.hits.len();
+            let mut hits: Vec<RecentFileHitOut> = page
+                .hits
+                .into_iter()
+                .filter(|hit| {
+                    check_mcp_doc_path(&hit.path, &registered) == McpDocPathVerdict::Allowed
+                })
+                .map(to_recent_file_hit_out)
+                .collect();
+            let removed_count = raw_page_count.saturating_sub(hits.len());
+            let total_hits = page.total.saturating_sub(removed_count);
+            enforce_recent_files_budget(&mut hits, MAX_TOOL_TEXT_BUDGET_CHARS);
             json_tool_result(RecentFilesOutput {
-                hits: page
-                    .hits
-                    .into_iter()
-                    .filter(|hit| !dowse::is_sensitive_path(std::path::Path::new(&hit.path)))
-                    .map(to_recent_file_hit_out)
-                    .collect(),
-                total_hits: page.total,
+                hits,
+                total_hits,
                 total_docs: searcher.num_docs(),
             })
         })
@@ -1384,15 +1762,12 @@ impl DowseMcpServer {
             return Err(McpError::invalid_params("path 不能为空", None));
         }
         if dowse::is_sensitive_path(std::path::Path::new(path.trim())) {
-            return Ok(CallToolResult::structured_error(json!({
-                "error": "sensitive_path_blocked",
-                "message": format!("出于安全策略，凭据与私钥类路径已被 Dowse 敏感防火墙隔离：{path}"),
-                "hint": "Dowse 绝不向 MCP 暴露 .env*（除 .env.example 等模板）、.ssh、.aws、.kube、私钥与凭据文件",
-            })));
+            return Ok(sensitive_path_blocked_result(&path));
         }
         if query.trim().is_empty() {
             return Err(McpError::invalid_params("query 不能为空", None));
         }
+        validate_query_len(&query, "query")?;
         let max_windows = max_windows.unwrap_or(DEFAULT_PREVIEW_WINDOWS);
         if !(1..=MAX_PREVIEW_WINDOWS).contains(&max_windows) {
             return Err(McpError::invalid_params(
@@ -1403,11 +1778,24 @@ impl DowseMcpServer {
 
         let this = self.clone();
         tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
-            let index_dir = this.resolve_index_dir();
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
             let searcher = match this.acquire_searcher(&index_dir) {
                 Ok(s) => s,
                 Err(tool_error) => return Ok(tool_error),
             };
+            let registered = dowse::registered_roots(&index_dir).unwrap_or_default();
+            match check_mcp_doc_path(&path, &registered) {
+                McpDocPathVerdict::Allowed => {}
+                McpDocPathVerdict::SensitiveBlocked => {
+                    return Ok(sensitive_path_blocked_result(&path));
+                }
+                McpDocPathVerdict::OutsideRegisteredRoots => {
+                    return Ok(path_not_found_result(&path));
+                }
+            }
             let detail = searcher
                 .preview_windows(&path, &query, max_windows)
                 .map_err(|e| McpError::invalid_params(format!("查询语法有问题：{e}"), None))?;
@@ -1417,11 +1805,7 @@ impl DowseMcpServer {
                 // 路径本身没问题（不是参数错误），是索引里当下就是找不到这篇——
                 // 文件可能已被删除、或改名后索引还没重新收录。跟"索引不可用"一样，
                 // 是运行时状态问题，agent 应该看得到，所以也是工具级错误。
-                None => Ok(CallToolResult::structured_error(json!({
-                    "error": "path_not_found",
-                    "message": format!("索引里找不到这个路径：{path}"),
-                    "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
-                }))),
+                None => Ok(path_not_found_result(&path)),
             }
         })
         .await
@@ -1445,11 +1829,7 @@ impl DowseMcpServer {
             return Err(McpError::invalid_params("path 不能为空", None));
         }
         if dowse::is_sensitive_path(std::path::Path::new(path.trim())) {
-            return Ok(CallToolResult::structured_error(json!({
-                "error": "sensitive_path_blocked",
-                "message": format!("出于安全策略，凭据与私钥类路径已被 Dowse 敏感防火墙隔离：{path}"),
-                "hint": "Dowse 绝不向 MCP 暴露 .env*（除 .env.example 等模板）、.ssh、.aws、.kube、私钥与凭据文件",
-            })));
+            return Ok(sensitive_path_blocked_result(&path));
         }
         let max_chars = max_chars.unwrap_or(DEFAULT_READ_CHARS);
         if !(1..=MAX_READ_CHARS).contains(&max_chars) {
@@ -1461,11 +1841,24 @@ impl DowseMcpServer {
 
         let this = self.clone();
         tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
-            let index_dir = this.resolve_index_dir();
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
             let searcher = match this.acquire_searcher(&index_dir) {
                 Ok(s) => s,
                 Err(tool_error) => return Ok(tool_error),
             };
+            let registered = dowse::registered_roots(&index_dir).unwrap_or_default();
+            match check_mcp_doc_path(&path, &registered) {
+                McpDocPathVerdict::Allowed => {}
+                McpDocPathVerdict::SensitiveBlocked => {
+                    return Ok(sensitive_path_blocked_result(&path));
+                }
+                McpDocPathVerdict::OutsideRegisteredRoots => {
+                    return Ok(path_not_found_result(&path));
+                }
+            }
             match searcher
                 .read_indexed_content_chunk(&path, offset_chars.unwrap_or(0), max_chars)
                 .map_err(|e| McpError::internal_error(format!("读取索引正文失败：{e}"), None))?
@@ -1476,11 +1869,7 @@ impl DowseMcpServer {
                     returned_chars: chunk.returned_chars,
                     next_offset_chars: chunk.next_offset_chars,
                 }),
-                None => Ok(CallToolResult::structured_error(json!({
-                    "error": "path_not_found",
-                    "message": format!("索引里找不到这个路径：{path}"),
-                    "hint": "文件可能已被删除、改名，或改动后索引还没重新收录；可以先用 search 重新定位",
-                }))),
+                None => Ok(path_not_found_result(&path)),
             }
         })
         .await
@@ -1495,11 +1884,51 @@ impl DowseMcpServer {
     async fn index_status(&self) -> Result<CallToolResult, McpError> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || -> Result<CallToolResult, McpError> {
-            let index_dir = this.resolve_index_dir();
-            match core_index_status(&index_dir) {
-                Ok(status) => json_tool_result(to_index_status_output(status)),
-                Err(e) => Ok(index_unavailable_result(&e)),
+            let index_dir = match this.resolve_index_dir() {
+                Ok(dir) => dir,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let searcher = match this.acquire_searcher(&index_dir) {
+                Ok(s) => s,
+                Err(tool_error) => return Ok(tool_error),
+            };
+            let roots = match dowse::registered_roots(&index_dir) {
+                Ok(r) => r,
+                Err(e) => return Ok(index_unavailable_result(&e)),
+            };
+            let data_dir = match dowse::active_tantivy_dir(&index_dir) {
+                Ok(d) => d,
+                Err(e) => return Ok(index_unavailable_result(&e)),
+            };
+            let mut disk_size_bytes = 0u64;
+            let mut last_updated: Option<SystemTime> = None;
+            for entry in walkdir::WalkDir::new(&data_dir)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                disk_size_bytes += meta.len();
+                if let Ok(modified) = meta.modified() {
+                    last_updated = Some(match last_updated {
+                        Some(prev) if prev >= modified => prev,
+                        _ => modified,
+                    });
+                }
             }
+            let status = IndexStatus {
+                num_docs: searcher.num_docs(),
+                roots,
+                disk_size_bytes,
+                last_updated,
+                rules: dowse::load_rules(&index_dir),
+                root_options: dowse::all_root_options(&index_dir).unwrap_or_default(),
+            };
+            json_tool_result(to_index_status_output(status))
         })
         .await
         .map_err(|e| McpError::internal_error(format!("检索任务执行异常：{e}"), None))?
@@ -1740,6 +2169,8 @@ mod tests {
             "2026-13-01",
             "2026-02-29",
             "2026-03-15T10:00:00",
+            "2026-03-15T10:00:00+8时",
+            "2026-03-15T10:00:00+😀",
             "yesterday",
         ] {
             assert!(
@@ -1747,6 +2178,14 @@ mod tests {
                 "应当拒绝非法时间输入: {bad:?}"
             );
         }
+        assert!(matches!(
+            parse_rfc3339_ms("2026-03-15T10:00:00+8时"),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            parse_rfc3339_ms("2026-03-15T10:00:00+😀"),
+            Some(Err(_))
+        ));
     }
 
     #[tokio::test]
@@ -2138,6 +2577,14 @@ mod tests {
             crate::clean_ext_tokens("md, PDF".split(',')),
             vec!["md", "pdf"]
         );
+        assert_eq!(
+            crate::clean_ext_tokens(".rs, .MD, ..pdf".split(',')),
+            vec!["rs", "md", "pdf"]
+        );
+        assert!(crate::clean_ext_tokens(".".split(',')).is_empty());
+        assert!(crate::clean_ext_tokens("., ..".split(',')).is_empty());
+        assert!(parse_ext_tokens_named(Some("."), "exclude_ext").is_err());
+        assert!(parse_ext_tokens_named(Some(".."), "exclude_ext").is_err());
         assert!(crate::clean_ext_tokens(" , ".split(',')).is_empty());
     }
 
@@ -2539,5 +2986,295 @@ mod tests {
             ptr_after_inc, ptr_after_gen,
             "全量代际切换后应替换缓存 Searcher 以释放旧代际句柄"
         );
+
+        // 4) index_status 复用已缓存的 Arc<Searcher>，不重新打开独立句柄
+        let st: IndexStatusOutput = server.index_status().await.unwrap().into_typed().unwrap();
+        assert_eq!(st.num_docs, 3);
+        let ptr_after_status = {
+            let guard = server.searcher_cache.lock().unwrap();
+            Arc::as_ptr(&guard.as_ref().unwrap().searcher) as usize
+        };
+        assert_eq!(
+            ptr_after_gen, ptr_after_status,
+            "index_status 应直接复用缓存中的 Searcher 实例"
+        );
+
+        // 5) 空闲 TTL 淘汰：有在途克隆引用时不卸载，引用归还且超时后自动置 None 释放 mmap 句柄
+        let inflight_clone = {
+            let mut guard = server.searcher_cache.lock().unwrap();
+            let entry = guard.as_mut().unwrap();
+            entry.last_used = Instant::now() - SEARCHER_IDLE_TTL - Duration::from_secs(1);
+            Arc::clone(&entry.searcher)
+        };
+        assert!(
+            !DowseMcpServer::evict_if_idle(&server.searcher_cache, SEARCHER_IDLE_TTL),
+            "仍有在途查询持有 Arc<Searcher> 时不应卸载缓存"
+        );
+        drop(inflight_clone);
+        assert!(
+            DowseMcpServer::evict_if_idle(&server.searcher_cache, SEARCHER_IDLE_TTL),
+            "空闲超过 45s 且 strong_count==1 时应立即卸载缓存释放 mmap"
+        );
+        assert!(server.searcher_cache.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_rejects_oversized_queries_and_enforces_output_char_budgets() {
+        let server = DowseMcpServer::new(PathBuf::from("does-not-matter"));
+        let too_long = "a".repeat(MAX_QUERY_BYTES + 1);
+
+        let err_s = server
+            .search(Parameters(SearchParams {
+                query: too_long.clone(),
+                ..Default::default()
+            }))
+            .await
+            .expect_err("超 4096 字节 query 必须返回 invalid_params");
+        assert!(err_s.message.contains("4096"));
+
+        let err_m = server
+            .multi_search(Parameters(MultiSearchParams {
+                queries: vec!["ok".to_owned(), too_long.clone()],
+                ..Default::default()
+            }))
+            .await
+            .expect_err("超 4096 字节 queries[1] 必须返回 invalid_params");
+        assert!(err_m.message.contains("queries[1]"));
+
+        let err_p = server
+            .preview(Parameters(PreviewParams {
+                path: r"C:\demo\a.md".to_owned(),
+                query: too_long,
+                max_windows: None,
+            }))
+            .await
+            .expect_err("preview 超 4096 字节 query 必须返回 invalid_params");
+        assert!(err_p.message.contains("4096"));
+
+        // 验证多窗口 preview 与多命中 search 的输出字符预算收敛（包含多字节中文与 «» 高亮）
+        let huge_window = "中文高亮«关键词»测试片段".repeat(250); // ~3250 chars
+        let detail = PreviewDetail {
+            size: 100,
+            mtime: 1,
+            ext: "md".to_owned(),
+            match_count: 20,
+            total_chars: 80_000,
+            windows: (0..20)
+                .map(|i| dowse::PreviewWindow {
+                    snippet: huge_window.clone(),
+                    highlighted: Vec::new(),
+                    char_offset: i * 4_000,
+                    line: Some(i + 1),
+                    page: None,
+                })
+                .collect(),
+        };
+        let preview_out = to_preview_output(detail);
+        assert!(preview_out.windows.len() < 20, "超出预算的多余窗口应被截断");
+        let total_win_chars: usize = preview_out
+            .windows
+            .iter()
+            .map(|w| w.snippet.chars().count())
+            .sum();
+        assert!(total_win_chars <= MAX_PREVIEW_TOTAL_CHARS);
+
+        let mut search_hits: Vec<SearchHitOut> = (0..50)
+            .map(|i| SearchHitOut {
+                path: format!(r"C:\repo\doc_{i}.md"),
+                score: Some(1.0),
+                snippet: "前缀说明«命中词条»尾部补充".repeat(120),
+                kind: "md".to_owned(),
+                first_line: Some(1),
+                first_page: None,
+            })
+            .collect();
+        enforce_search_hits_budget(&mut search_hits, MAX_TOOL_TEXT_BUDGET_CHARS);
+        let total_search_chars: usize = search_hits
+            .iter()
+            .map(|h| h.path.chars().count() + h.snippet.chars().count())
+            .sum();
+        assert!(total_search_chars <= MAX_TOOL_TEXT_BUDGET_CHARS);
+    }
+
+    #[tokio::test]
+    async fn mcp_filters_unregistered_orphan_root_docs_and_adjusts_total_hits() {
+        let storage = tempfile::tempdir().unwrap();
+        let index_dir = storage.path().join("index");
+        let root_a = tempfile::Builder::new()
+            .prefix("dowse-mcp-ra-")
+            .tempdir()
+            .unwrap();
+        let root_b = tempfile::Builder::new()
+            .prefix("dowse-mcp-rb-")
+            .tempdir()
+            .unwrap();
+        let doc_a = root_a.path().join("keep.md");
+        let doc_b = root_b.path().join("orphan.md");
+        std::fs::write(&doc_a, "shared_orphan_probe_token alpha").unwrap();
+        std::fs::write(&doc_b, "shared_orphan_probe_token beta").unwrap();
+
+        dowse::rebuild_index(&index_dir, root_a.path()).unwrap();
+        {
+            let mut updater = dowse::IndexUpdater::open(&index_dir).unwrap();
+            dowse::index_root_incremental(&index_dir, root_b.path(), &mut updater).unwrap();
+        }
+
+        let server = DowseMcpServer::new(index_dir.clone());
+        // 先预热缓存（此时缓存内 Searcher 见过两个根）
+        let before: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "shared_orphan_probe_token".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(before.total_hits, 2);
+        let orphan_indexed_path = before
+            .hits
+            .iter()
+            .find(|h| h.path.ends_with("orphan.md"))
+            .unwrap()
+            .path
+            .clone();
+
+        // 模拟 remove_root 半途崩溃：meta.json 已移除 root_b，但 Tantivy 段内仍残留 orphan.md
+        let meta_path = storage.path().join("index-meta.json");
+        let mut meta_val: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        let canon_a = root_a.path().canonicalize().unwrap();
+        meta_val["roots"] = serde_json::json!([canon_a]);
+        std::fs::write(&meta_path, serde_json::to_vec(&meta_val).unwrap()).unwrap();
+
+        // 1) search 必须剔除孤儿根文档并同步扣减 total_hits 至 1
+        let after_search: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "shared_orphan_probe_token".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(after_search.hits.len(), 1);
+        assert_eq!(after_search.total_hits, 1);
+        assert!(after_search.hits[0].path.ends_with("keep.md"));
+
+        // 2) multi_search 同样剔除孤儿根文档
+        let after_multi: MultiSearchOutput = server
+            .multi_search(Parameters(MultiSearchParams {
+                queries: vec!["shared_orphan_probe_token".to_owned()],
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(after_multi.hits.len(), 1);
+        assert_eq!(after_multi.unique_candidates, 1);
+
+        // 3) recent_files 同样剔除孤儿根文档并同步扣减 total_hits 至 1
+        let after_recent: RecentFilesOutput = server
+            .recent_files(Parameters(RecentFilesParams {
+                since: None,
+                until: None,
+                ext: None,
+                kind: None,
+                path_prefix: None,
+                limit: Some(10),
+                offset: None,
+                include_excerpt: Some(true),
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(after_recent.hits.len(), 1);
+        assert_eq!(after_recent.total_hits, 1);
+
+        // 4) preview 与 read_file_chunk 均拒绝读取孤儿根路径
+        let p_res = server
+            .preview(Parameters(PreviewParams {
+                path: orphan_indexed_path.clone(),
+                query: "shared_orphan_probe_token".to_owned(),
+                max_windows: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(p_res.is_error, Some(true));
+
+        let r_res = server
+            .read_file_chunk(Parameters(ReadFileChunkParams {
+                path: orphan_indexed_path,
+                offset_chars: None,
+                max_chars: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(r_res.is_error, Some(true));
+    }
+
+    #[tokio::test]
+    async fn mcp_from_data_dir_refuses_silent_fallback_when_config_json_is_corrupted() {
+        let default_data = tempfile::tempdir().unwrap();
+        let custom_storage = tempfile::tempdir().unwrap();
+        let root_default = tempfile::Builder::new()
+            .prefix("dowse-mcp-def-")
+            .tempdir()
+            .unwrap();
+        let root_custom = tempfile::Builder::new()
+            .prefix("dowse-mcp-cus-")
+            .tempdir()
+            .unwrap();
+        std::fs::write(
+            root_default.path().join("def.md"),
+            "shared_cfg_split_probe default",
+        )
+        .unwrap();
+        std::fs::write(
+            root_custom.path().join("cus.md"),
+            "shared_cfg_split_probe custom",
+        )
+        .unwrap();
+
+        // 默认数据目录与自定义存储目录各有一份索引，验证 config.json 损坏时绝不静默回退读到默认盘旧索引（P1-04）。
+        dowse::rebuild_index(&default_data.path().join("index"), root_default.path()).unwrap();
+        dowse::rebuild_index(&custom_storage.path().join("index"), root_custom.path()).unwrap();
+
+        let cfg_path = default_data.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_vec(&json!({
+                "storage_dir": custom_storage.path().to_string_lossy()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let server = DowseMcpServer::from_data_dir(default_data.path().to_path_buf());
+        let ok_res: SearchOutput = server
+            .search(Parameters(SearchParams {
+                query: "shared_cfg_split_probe".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_typed()
+            .unwrap();
+        assert_eq!(ok_res.total_hits, 1);
+        assert!(ok_res.hits[0].path.ends_with("cus.md"));
+
+        // 注入截断损坏的 config.json：必须清空缓存并返回工具错误，绝不回退到 default_data/index。
+        std::fs::write(&cfg_path, b"{\"storage_dir\":\"D:\\\\Broken").unwrap();
+        let err_res = server
+            .search(Parameters(SearchParams {
+                query: "shared_cfg_split_probe".to_owned(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(err_res.is_error, Some(true));
+        assert!(server.searcher_cache.lock().unwrap().is_none());
     }
 }

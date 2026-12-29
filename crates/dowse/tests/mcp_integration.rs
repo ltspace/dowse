@@ -799,3 +799,209 @@ async fn stdio_multi_search_rrf_preview_char_offset_recent_files_and_prompts_e2e
 
     client.cancel().await.expect("关闭 MCP client 失败");
 }
+
+#[tokio::test]
+async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
+    let storage_dir = tempfile::tempdir().expect("创建隔离存储临时目录失败");
+    let index_dir = storage_dir.path().join("index");
+    let root_a = tempfile::Builder::new()
+        .prefix("dowse-w5-ra-")
+        .tempdir()
+        .expect("创建 root_a 失败");
+    let root_b = tempfile::Builder::new()
+        .prefix("dowse-w5-rb-")
+        .tempdir()
+        .expect("创建 root_b 失败");
+
+    std::fs::write(root_a.path().join("alpha.rs"), "fn wave5_probe_token() {}").unwrap();
+    std::fs::write(root_a.path().join("notes.md"), "wave5_probe_token markdown").unwrap();
+    std::fs::write(root_b.path().join("orphan.md"), "wave5_probe_token orphan").unwrap();
+
+    dowse::rebuild_index(&index_dir, root_a.path()).expect("建索引失败");
+    {
+        let mut updater = dowse::IndexUpdater::open(&index_dir).unwrap();
+        dowse::index_root_incremental(&index_dir, root_b.path(), &mut updater).unwrap();
+    }
+
+    let index_dir_arg = index_dir.to_string_lossy().into_owned();
+
+    // 1) CLI `dowse search <q> -n 0` 必须友好拦截且不 panic
+    let zero_out = Command::new(mcp_binary())
+        .args(["search", "wave5_probe_token", "-n", "0"])
+        .env("DOWSE_INDEX_DIR", &index_dir_arg)
+        .output()
+        .await
+        .expect("执行 CLI search -n 0 失败");
+    assert!(!zero_out.status.success());
+    let zero_stderr = String::from_utf8_lossy(&zero_out.stderr);
+    assert!(
+        zero_stderr.contains("limit (-n) 必须大于 0"),
+        "CLI -n 0 应报友好错误，实际 stderr: {zero_stderr}"
+    );
+
+    // 2) CLI `--ext .rs` 自动剥前导点精准命中
+    let dot_ext_out = Command::new(mcp_binary())
+        .args(["search", "wave5_probe_token", "--ext", ".rs"])
+        .env("DOWSE_INDEX_DIR", &index_dir_arg)
+        .output()
+        .await
+        .expect("执行 CLI search --ext .rs 失败");
+    assert!(dot_ext_out.status.success());
+    let dot_stdout = String::from_utf8_lossy(&dot_ext_out.stdout);
+    assert!(
+        dot_stdout.contains("alpha.rs") && !dot_stdout.contains("notes.md"),
+        "CLI --ext .rs 应仅命中 alpha.rs: {dot_stdout}"
+    );
+
+    // 3) CLI 增量命令在写入锁被占用时返回准确互斥提示，绝不误导去跑 `dowse index`
+    {
+        let _held_lock = dowse::IndexUpdater::open(&index_dir).expect("父进程持锁失败");
+        let lock_out = Command::new(mcp_binary())
+            .args(["roots", "reconcile"])
+            .env("DOWSE_INDEX_DIR", &index_dir_arg)
+            .output()
+            .await
+            .expect("执行 CLI roots reconcile 失败");
+        assert!(!lock_out.status.success());
+        let lock_stderr = String::from_utf8_lossy(&lock_out.stderr);
+        assert!(
+            lock_stderr.contains("索引写入锁正被后台常驻 dowse-app 或 dowse watch 占用"),
+            "持锁冲突应给出准确互斥指引，实际 stderr: {lock_stderr}"
+        );
+        assert!(
+            !lock_stderr.contains("dowse index"),
+            "持锁冲突绝不能误导运行 dowse index，实际 stderr: {lock_stderr}"
+        );
+    }
+
+    // 4) MCP stdio：模拟 remove_root 半途崩溃遗留 root_b 孤儿文档 + 验证 .ext、exclude_ext="."、4 字节非 ASCII 时区、超长 query
+    let meta_path = storage_dir.path().join("index-meta.json");
+    let mut meta_val: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    let canon_a = root_a.path().canonicalize().unwrap();
+    meta_val["roots"] = serde_json::json!([canon_a]);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta_val).unwrap()).unwrap();
+
+    let client = ()
+        .serve(
+            TokioChildProcess::new(Command::new(mcp_binary()).configure(|cmd| {
+                cmd.arg("mcp").env("DOWSE_INDEX_DIR", &index_dir_arg);
+            }))
+            .expect("构造子进程 transport 失败"),
+        )
+        .await
+        .expect("MCP initialize 握手失败");
+
+    // 4a) ext: ".rs" 命中 alpha.rs；ext: [".md"] 仅命中已注册根的 notes.md 且 total_hits 扣减孤儿文档后为 1
+    let rs_hit = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "wave5_probe_token",
+                    "ext": ".rs"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(rs_hit["total_hits"], 1);
+    assert!(
+        rs_hit["hits"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("alpha.rs")
+    );
+
+    let md_hit = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "wave5_probe_token",
+                    "ext": [".md"]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        md_hit["total_hits"], 1,
+        "孤儿根文档被二次过滤后 total_hits 必须同步扣减为 1: {md_hit:#?}"
+    );
+    assert_eq!(md_hit["hits"].as_array().unwrap().len(), 1);
+    assert!(
+        md_hit["hits"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("notes.md")
+    );
+
+    // 4b) exclude_ext: "." 清洗为空后必须返回协议级 invalid_params 错误
+    let bad_excl = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({
+                    "query": "wave5_probe_token",
+                    "exclude_ext": "."
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await;
+    assert!(bad_excl.is_err(), "exclude_ext=\".\" 应返回 invalid_params");
+
+    // 4c) 4 字节非 ASCII 时区后缀（"+8时" 与 "+😀"）平滑返回 invalid_params，绝不导致 MCP 子进程 panic 断连
+    for bad_tz in ["2026-03-15T10:00:00+8时", "2026-03-15T10:00:00+😀"] {
+        let tz_res = client
+            .call_tool(
+                CallToolRequestParams::new("recent_files").with_arguments(
+                    serde_json::json!({ "since": bad_tz })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await;
+        assert!(
+            tz_res.is_err(),
+            "非法时区 {bad_tz:?} 应平滑返回 invalid_params"
+        );
+    }
+
+    // 4d) 超出 4096 字节的 query 返回 invalid_params
+    let long_q = "x".repeat(4097);
+    let long_res = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({ "query": long_q })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await;
+    assert!(long_res.is_err(), "超长 query 应返回 invalid_params");
+
+    // 4e) 子进程存活无虞，后续 index_status 正常返回
+    let st_res = client
+        .call_tool(
+            CallToolRequestParams::new("index_status")
+                .with_arguments(serde_json::json!({}).as_object().unwrap().clone()),
+        )
+        .await
+        .expect("经历异常输入后 MCP 进程应完好存活");
+    assert_ne!(st_res.is_error, Some(true));
+
+    client.cancel().await.expect("关闭 MCP client 失败");
+}

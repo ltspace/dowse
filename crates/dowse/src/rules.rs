@@ -17,7 +17,7 @@
 //! 底层真正做判断的逻辑都拆成接收 `&IndexRules` 的纯函数（`*_with`），全局只是
 //! 给零参公开入口兜底的环境态，纯函数本身可脱离全局单测。
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::{Context, Result};
@@ -31,9 +31,16 @@ const DEFAULT_EXCLUDE_DIRS: &[&str] = &["node_modules", "target", ".git", ".venv
 /// 等于抽出前 `extract.rs` 里硬编码的 `MAX_FILE_BYTES`（20MB）。
 const DEFAULT_MAX_FILE_MB: u64 = 20;
 
+/// 单文件体积上限的最小/最大允许范围（MB）：防止用户手改 `rules.json` 填入 `0`
+/// （导致所有文件被跳过）或超大值（如 `999999` 导致 `fs::read` 整文件读入触发 OOM）。
+pub const MIN_MAX_FILE_MB: u64 = 1;
+pub const MAX_MAX_FILE_MB: u64 = 256;
+
 /// 超过纯文本上限的文本/代码/数据文件（如十几 MB 的 CSV/JSON/Log）默认只截取开头
 /// 多少 KB 纳入索引（保证文件名与表头/字段名可搜，同时避免正文索引膨胀）。`0` 表示关闭。
 const DEFAULT_HEAD_ONLY_TEXT_KB: u64 = 32;
+/// 超限纯文本头部截取的硬上限（4 MB），防止异常配置把头部截取退化成整文件 OOM 读取。
+const MAX_HEAD_ONLY_TEXT_KB: u64 = 4096;
 
 /// 可配置的索引规则。三个字段分别对应抽出前散落在两个模块里的三处硬编码，
 /// 默认值逐字节等于原行为（见 [`IndexRules::default`]）。
@@ -43,7 +50,7 @@ const DEFAULT_HEAD_ONLY_TEXT_KB: u64 = 32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexRules {
     /// 整棵跳过的目录名列表（精确名匹配）。另外，任何以 `.` 开头的目录始终
-    /// 被跳过（内建结构规则，不受这个列表增删影响，见 [`IndexRules::is_dir_excluded`]）。
+    /// 被跳过（内建结构规则，不受这个列表增删影响，见 `IndexRules::is_dir_excluded`）。
     #[serde(default = "default_exclude_dirs")]
     pub exclude_dirs: Vec<String>,
     /// 明确排除的文件扩展名列表（不含点、小写），优先级高于内建白名单、Office/PDF/
@@ -150,30 +157,41 @@ impl IndexRules {
                 .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
                 .filter(|s| !s.is_empty()),
         );
-        if self.max_text_file_mb == Some(0) {
-            self.max_text_file_mb = None;
+        self.max_file_mb = self.max_file_mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB);
+        self.max_text_file_mb = match self.max_text_file_mb {
+            None | Some(0) => None,
+            Some(mb) => Some(mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB)),
+        };
+        if self.head_only_text_kb > MAX_HEAD_ONLY_TEXT_KB {
+            self.head_only_text_kb = MAX_HEAD_ONLY_TEXT_KB;
         }
     }
 
-    /// 单文件体积上限换算成字节。`max_file_mb` 超大时用饱和乘法兜底，不 panic
-    /// （现实里没人会配到 u64 溢出，但输入是用户可控的 JSON，稳妥起见）。
+    /// 单文件体积上限换算成字节。即使用户直接构造 `IndexRules` 未调用 `normalize()`，
+    /// 这里也强制夹紧在 `MIN_MAX_FILE_MB..=MAX_MAX_FILE_MB`（1..=256 MB），防止 `fs::read` OOM。
     pub(crate) fn max_file_bytes(&self) -> u64 {
-        self.max_file_mb.saturating_mul(1024 * 1024)
+        self.max_file_mb
+            .clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB)
+            .saturating_mul(1024 * 1024)
     }
 
     /// 纯文本/代码/数据文件的有效体积上限（字节）：若配了 `max_text_file_mb`，
-    /// 取它与 `max_file_mb` 的较小值（防止配得比总上限还大）；未配置则跟随 `max_file_mb`。
+    /// 取它与夹紧后 `max_file_mb` 的较小值（防止配得比总上限还大）；未配置则跟随 `max_file_mb`。
     pub(crate) fn effective_max_text_file_bytes(&self) -> u64 {
+        let cap_mb = self.max_file_mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB);
         let mb = self
             .max_text_file_mb
-            .unwrap_or(self.max_file_mb)
-            .min(self.max_file_mb);
+            .filter(|&v| v > 0)
+            .unwrap_or(cap_mb)
+            .min(cap_mb);
         mb.saturating_mul(1024 * 1024)
     }
 
     /// 超限纯文本文件只索引头部的字节预算（`0` 表示关闭头部截取、超限直接跳过）。
     pub(crate) fn head_only_text_bytes(&self) -> u64 {
-        self.head_only_text_kb.saturating_mul(1024)
+        self.head_only_text_kb
+            .min(MAX_HEAD_ONLY_TEXT_KB)
+            .saturating_mul(1024)
     }
 
     /// 这个目录名是否该整棵跳过：命中排除列表，或者以 `.` 开头（隐藏目录），
@@ -222,19 +240,16 @@ impl IndexRules {
     }
 
     fn path_has_excluded_dir(&self, path: &Path, root: &Path, include_last: bool) -> bool {
-        let Ok(rel) = path.strip_prefix(root) else {
+        let Some(rel_comps) = crate::meta::relative_components_inside(path, root) else {
             return false;
         };
-        let comps: Vec<Component> = rel.components().collect();
         let dir_count = if include_last {
-            comps.len()
+            rel_comps.len()
         } else {
-            comps.len().saturating_sub(1)
+            rel_comps.len().saturating_sub(1)
         };
-        for comp in comps.iter().take(dir_count) {
-            if let Component::Normal(name) = comp
-                && self.is_dir_excluded(&name.to_string_lossy())
-            {
+        for name in rel_comps.iter().take(dir_count) {
+            if self.is_dir_excluded(name) {
                 return true;
             }
         }
@@ -363,11 +378,8 @@ pub fn save_rules(index_dir: &Path, rules: &IndexRules) -> Result<()> {
     let mut rules = rules.clone();
     rules.normalize();
     let path = rules_path(index_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let bytes = serde_json::to_vec_pretty(&rules)?;
-    std::fs::write(&path, bytes).context("写规则文件失败")?;
+    crate::meta::atomic_write_file(&path, &bytes).context("写规则文件失败")?;
     Ok(())
 }
 
@@ -627,5 +639,54 @@ mod tests {
         assert!(!rules.path_under_excluded_dir(Path::new("/proj/src/a.rs"), root));
         // 文件名恰好叫 node_modules 不该被误伤——只看中间目录段。
         assert!(!rules.path_under_excluded_dir(Path::new("/proj/src/node_modules"), root));
+    }
+
+    #[test]
+    fn max_file_mb_is_clamped_to_safe_bounds_on_load_and_byte_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx_zero = dir.path().join("idx_zero");
+        let idx_huge = dir.path().join("idx_huge");
+
+        std::fs::write(
+            rules_path(&idx_zero),
+            r#"{"max_file_mb": 0, "max_text_file_mb": 0}"#,
+        )
+        .unwrap();
+        let zero_rules = load_rules(&idx_zero);
+        assert_eq!(zero_rules.max_file_mb, MIN_MAX_FILE_MB);
+        assert_eq!(zero_rules.max_text_file_mb, None);
+        assert_eq!(zero_rules.max_file_bytes(), MIN_MAX_FILE_MB * 1024 * 1024);
+
+        std::fs::write(
+            rules_path(&idx_huge),
+            r#"{"max_file_mb": 999999, "max_text_file_mb": 888888, "head_only_text_kb": 999999}"#,
+        )
+        .unwrap();
+        let huge_rules = load_rules(&idx_huge);
+        assert_eq!(huge_rules.max_file_mb, MAX_MAX_FILE_MB);
+        assert_eq!(huge_rules.max_text_file_mb, Some(MAX_MAX_FILE_MB));
+        assert_eq!(huge_rules.head_only_text_kb, MAX_HEAD_ONLY_TEXT_KB);
+        assert_eq!(huge_rules.max_file_bytes(), MAX_MAX_FILE_MB * 1024 * 1024);
+        assert_eq!(
+            huge_rules.effective_max_text_file_bytes(),
+            MAX_MAX_FILE_MB * 1024 * 1024
+        );
+
+        // 未调用 normalize() 直接由结构体计算字节上限时同样受硬上限保护。
+        let unnormalized = IndexRules {
+            max_file_mb: u64::MAX,
+            max_text_file_mb: Some(u64::MAX),
+            head_only_text_kb: u64::MAX,
+            ..IndexRules::default()
+        };
+        assert_eq!(unnormalized.max_file_bytes(), MAX_MAX_FILE_MB * 1024 * 1024);
+        assert_eq!(
+            unnormalized.effective_max_text_file_bytes(),
+            MAX_MAX_FILE_MB * 1024 * 1024
+        );
+        assert_eq!(
+            unnormalized.head_only_text_bytes(),
+            MAX_HEAD_ONLY_TEXT_KB * 1024
+        );
     }
 }

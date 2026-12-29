@@ -284,3 +284,112 @@ fn count_hits(index_dir: &Path, query: &str) -> usize {
     let searcher = Searcher::open(index_dir).unwrap();
     searcher.search(query, 50).unwrap().len()
 }
+
+/// 回归验证（`[P0-05]` + `[P1-09b]`）：
+/// 1. 监听根内预置或运行期新建指向根外的 NTFS 目录联接点（`mklink /J`），快慢车道均不得越界收录根外内容；
+/// 2. 将根外多级目录树（`ext_pkg/level1/level2`）整体 `rename` 移入监听根后，不仅预存子文件自动可搜，
+///    后续在深层子目录 `level1/level2` 内新增与删除文件也必须被实时捕获、绝不失聪。
+#[cfg(windows)]
+#[test]
+fn watch_roots_auto_blocks_junctions_and_tracks_deep_subdirs_of_moved_in_directory() -> Result<()> {
+    let _serial = TEST_SERIAL_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let sandbox = target_dir("dowse-m6-junc-move-");
+    let watched = sandbox.path().join("watched");
+    let outside_secret = sandbox.path().join("outside_secret");
+    let outside_pkg = sandbox.path().join("outside_pkg");
+    std::fs::create_dir_all(&watched)?;
+    std::fs::create_dir_all(&outside_secret)?;
+    std::fs::create_dir_all(outside_pkg.join("level1").join("level2"))?;
+
+    std::fs::write(watched.join("seed.md"), "watched_seed_marker_100")?;
+    std::fs::write(
+        outside_secret.join("secret.md"),
+        "junction_outside_forbidden_leak_999",
+    )?;
+    std::fs::write(
+        outside_pkg
+            .join("level1")
+            .join("level2")
+            .join("pre_moved.md"),
+        "moved_in_deep_preexisting_771",
+    )?;
+
+    // 建索引前预置一个指向根外的目录联接点：MFT 枚举与 WalkDir 均不得收录其目标文件。
+    let pre_junc = watched.join("pre_escape_junc");
+    let mk1 = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&pre_junc)
+        .arg(&outside_secret)
+        .output()?;
+    assert!(mk1.status.success());
+
+    let index_dir = tempfile::tempdir()?;
+    rebuild_index(index_dir.path(), &watched)?;
+    assert_eq!(
+        count_hits(index_dir.path(), "junction_outside_forbidden_leak_999"),
+        0,
+        "建索引阶段（含 MFT 快车道）不得穿透目录联接点收录根外文件"
+    );
+
+    let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path())?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let roots = vec![watched.canonicalize()?];
+    let idx_for_thread = index_dir.path().to_path_buf();
+    let watch_handle = {
+        let updater = updater.clone();
+        let stop = stop.clone();
+        let roots = roots.clone();
+        std::thread::spawn(move || watch_roots_auto(&idx_for_thread, &roots, updater, stop, |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(500));
+
+    // 1) 运行期动态创建指向根外的联接点：不得收录根外秘密文件。
+    let live_junc = watched.join("live_escape_junc");
+    let mk2 = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&live_junc)
+        .arg(&outside_secret)
+        .output()?;
+    assert!(mk2.status.success());
+
+    // 2) 将根外多级目录 `outside_pkg` 整体移入监听根 `watched/moved_pkg`：
+    let moved_pkg = watched.join("moved_pkg");
+    std::fs::rename(&outside_pkg, &moved_pkg)?;
+    wait_until(index_dir.path(), "moved_in_deep_preexisting_771", |n| {
+        n == 1
+    })
+    .expect("从根外移入的多级目录内原有深层文件应自动展开收录");
+
+    // 3) 在移入目录的深层子目录 `moved_pkg/level1/level2` 内继续新建和删除文件：
+    let deep_dir = moved_pkg.join("level1").join("level2");
+    let post_file = deep_dir.join("post_moved.md");
+    std::fs::write(&post_file, "moved_in_deep_live_child_882")?;
+    wait_until(index_dir.path(), "moved_in_deep_live_child_882", |n| n == 1)
+        .expect("移入目录的深层子目录后续新建文件事件绝不能失聪");
+
+    std::fs::remove_file(deep_dir.join("pre_moved.md"))?;
+    wait_until(index_dir.path(), "moved_in_deep_preexisting_771", |n| {
+        n == 0
+    })
+    .expect("移入目录的深层子目录后续删除文件事件也必须被准确捕获");
+
+    assert_eq!(
+        count_hits(index_dir.path(), "junction_outside_forbidden_leak_999"),
+        0,
+        "运行期动态创建的联接点同样不得泄露任何根外文档"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = watch_handle.join();
+    drop(updater);
+
+    // 先移除测试创建的联接点再清理沙箱目录。
+    let _ = std::fs::remove_dir(&pre_junc);
+    let _ = std::fs::remove_dir(&live_junc);
+    common::close_tempdir_retrying(index_dir);
+    common::close_tempdir_retrying(sandbox);
+    Ok(())
+}

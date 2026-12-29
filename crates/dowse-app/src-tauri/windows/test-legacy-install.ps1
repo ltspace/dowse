@@ -110,6 +110,17 @@ SectionEnd
 
     Run-Fixture 'success'
     Set-Content (Join-Path $legacyDir 'dowse.exe') 'locked or leftover CLI'
+    $lockedCli = [IO.File]::Open((Join-Path $legacyDir 'dowse.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        Run-Fixture 'migrate' 2
+        if (!(Test-Path $registryPath) -or !(Test-Path "$legacyDir\dowse-app.exe") -or !(Test-Path "$legacyDir\uninstall.exe")) {
+            throw 'Locked CLI precheck ran uninstaller and corrupted legacy registration'
+        }
+    } finally {
+        $lockedCli.Dispose()
+    }
+    Write-Host 'PASS: locked CLI aborts before running legacy uninstaller'
+
     Run-Fixture 'migrate' 2
     if (!(Test-Path "$legacyDir\dowse.exe")) { throw 'Migration deleted the leftover CLI' }
     Remove-Item -LiteralPath "$legacyDir\dowse.exe"

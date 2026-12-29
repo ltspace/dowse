@@ -365,3 +365,106 @@ fn secret_firewall_cannot_be_overridden_by_extra_text_exts_and_indexes_safe_file
 
     Ok(())
 }
+
+#[test]
+fn xlsx_multi_column_cells_numeric_values_and_single_pass_pdf_are_searchable() -> Result<()> {
+    force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let target = target_dir();
+
+    // 1) 3 列以上 .xlsx：验证 sharedStrings.xml 相邻 <si> 独立分词不粘连，且 sheet 内数值 <v>、
+    //    t="str" 公式字符串与 CDATA 内联字符串均可独立命中。
+    let shared_strings = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">
+  <si><t>order_id</t></si>
+  <si><t>alice</t></si>
+  <si><t>INV2026</t></si>
+</sst>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="s"><v>1</v></c>
+      <c r="C1" t="s"><v>2</v></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>2026041588</v></c>
+      <c r="B2" t="str"><f>UPPER("formulacachetoken")</f><v>FORMULACACHETOKEN</v></c>
+      <c r="C2" t="inlineStr"><is><t><![CDATA[cdatainlinetoken]]></t></is></c>
+      <c r="D2" t="e"><v>#N/A</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+    write_zip(
+        &target.path().join("ledger.xlsx"),
+        &[
+            ("xl/sharedStrings.xml", shared_strings),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ],
+    );
+
+    // 2) 多页合法文本 PDF：验证单趟 PagedPlainTextOutput 抽取后各页词条均入索引可搜。
+    let s1 = b"BT /F1 16 Tf 72 700 Td (pdfpageonetoken) Tj ET";
+    let s2 = b"BT /F1 16 Tf 72 700 Td (pdfpagetwotoken) Tj ET";
+    let mut p1 = format!("<< /Length {} >>\nstream\n", s1.len()).into_bytes();
+    p1.extend_from_slice(s1);
+    p1.extend_from_slice(b"\nendstream");
+    let mut p2 = format!("<< /Length {} >>\nstream\n", s2.len()).into_bytes();
+    p2.extend_from_slice(s2);
+    p2.extend_from_slice(b"\nendstream");
+    let objs: &[Vec<u8>] = &[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        p1,
+        p2,
+    ];
+    let mut pdf_bytes = Vec::from(&b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n"[..]);
+    let mut offsets = Vec::new();
+    for (idx, body) in objs.iter().enumerate() {
+        offsets.push(pdf_bytes.len());
+        pdf_bytes.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+        pdf_bytes.extend_from_slice(body);
+        pdf_bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_pos = pdf_bytes.len();
+    pdf_bytes
+        .extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in offsets {
+        pdf_bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf_bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    fs::write(target.path().join("handbook.pdf"), pdf_bytes)?;
+
+    let stats = rebuild_index(index_dir.path(), target.path())?;
+    assert_eq!(stats.indexed, 2);
+
+    for token in [
+        "order_id",
+        "alice",
+        "INV2026",
+        "2026041588",
+        "FORMULACACHETOKEN",
+        "cdatainlinetoken",
+        "pdfpageonetoken",
+        "pdfpagetwotoken",
+    ] {
+        assert_eq!(
+            count_hits(index_dir.path(), token),
+            1,
+            "词条 {token} 必须独立分词并精准命中 1 篇文档"
+        );
+    }
+
+    Ok(())
+}

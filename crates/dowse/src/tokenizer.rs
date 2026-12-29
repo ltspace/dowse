@@ -32,9 +32,17 @@ pub(crate) fn is_cjk(ch: char) -> bool {
     )
 }
 
-/// 主相关性字段仍只有 Han 交给 jieba；日文假名和韩文不改变原有分词路径。
+/// 主相关性字段只有 Han 交给 jieba；日文假名和韩文谚文在 `MixedTokenizer` 中按单字符切分，
+/// 与 `CjkCharTokenizer` 逐字口径保持一致，避免整句假名/谚文黏连成巨型单 token。
 fn is_jieba_han(ch: char) -> bool {
     ch.script() == Script::Han
+}
+
+fn is_non_han_cjk(ch: char) -> bool {
+    matches!(
+        ch.script(),
+        Script::Hiragana | Script::Katakana | Script::Hangul
+    )
 }
 
 /// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写归一。
@@ -88,7 +96,44 @@ impl<'a> MixedTokenStream<'a> {
         let slice = &self.text[cur..end];
         let mut span_start: Option<usize> = None;
         for (rel, ch) in slice.char_indices() {
-            if ch.is_alphanumeric() {
+            if is_non_han_cjk(ch) {
+                if let Some(start) = span_start.take() {
+                    // 先吐出紧邻在假名/谚文前的拉丁/数字词，游标停在当前假名/谚文字符处。
+                    let offset_from = cur + start;
+                    let offset_to = cur + rel;
+                    self.non_cjk_range = Some((offset_to, end));
+                    self.token.offset_from = offset_from;
+                    self.token.offset_to = offset_to;
+                    self.token.position = self.position;
+                    self.token.position_length = 1;
+                    self.token.text.clear();
+                    for lower in self.text[offset_from..offset_to]
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                    {
+                        self.token.text.push(lower);
+                    }
+                    self.position += 1;
+                    return true;
+                }
+                let offset_from = cur + rel;
+                let offset_to = offset_from + ch.len_utf8();
+                self.non_cjk_range = if offset_to < end {
+                    Some((offset_to, end))
+                } else {
+                    None
+                };
+                self.token.offset_from = offset_from;
+                self.token.offset_to = offset_to;
+                self.token.position = self.position;
+                self.token.position_length = 1;
+                self.token.text.clear();
+                for lower in ch.to_lowercase() {
+                    self.token.text.push(lower);
+                }
+                self.position += 1;
+                return true;
+            } else if ch.is_alphanumeric() {
                 span_start.get_or_insert(rel);
             } else if let Some(start) = span_start.take() {
                 let offset_from = cur + start;
@@ -153,16 +198,45 @@ impl<'a> MixedTokenStream<'a> {
         if is_han_run {
             let run = &self.text[run_start..run_end];
             let mut stream = self.jieba.token_stream(run);
+            let mut raw_tokens: Vec<(usize, usize, String)> = Vec::new();
             while stream.advance() {
                 let tok = stream.token();
-                self.cjk_queue.push_back(Token {
-                    offset_from: run_start + tok.offset_from,
-                    offset_to: run_start + tok.offset_to,
-                    position: self.position,
-                    text: tok.text.to_lowercase(),
-                    position_length: 1,
-                });
-                self.position += 1;
+                if tok.offset_from < tok.offset_to {
+                    raw_tokens.push((tok.offset_from, tok.offset_to, tok.text.to_lowercase()));
+                }
+            }
+            if !raw_tokens.is_empty() {
+                // 按 (offset_to 升序, offset_from 降序) 选取最大不重叠原子子词骨架槽位，
+                // 让 Jieba Search 模式额外产出的外包复合词（如 "北京"+"大学" 后的 "北京大学"，
+                // 或 "技术"+"术学"+"学校" 后的 "技术学校"）锚定在对应起始子词槽位并设置跨度，
+                // 不额外推高 run 末尾的下一个 self.position，确保跨边界短语如 `"大学 api"` 位置差严格为 1。
+                let mut intervals: Vec<(usize, usize)> =
+                    raw_tokens.iter().map(|&(from, to, _)| (from, to)).collect();
+                intervals.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)));
+                let mut slots: Vec<(usize, usize)> = Vec::with_capacity(intervals.len());
+                for (from, to) in intervals {
+                    if slots.last().is_none_or(|&(_, last_to)| from >= last_to) {
+                        slots.push((from, to));
+                    }
+                }
+
+                for (from, to, text) in raw_tokens {
+                    let start_slot = slots
+                        .partition_point(|&(_, s_to)| s_to <= from)
+                        .min(slots.len() - 1);
+                    let end_slot = slots
+                        .partition_point(|&(s_from, _)| s_from < to)
+                        .saturating_sub(1)
+                        .max(start_slot);
+                    self.cjk_queue.push_back(Token {
+                        offset_from: run_start + from,
+                        offset_to: run_start + to,
+                        position: self.position + start_slot,
+                        text,
+                        position_length: end_slot - start_slot + 1,
+                    });
+                }
+                self.position += slots.len();
             }
         } else {
             self.non_cjk_range = Some((run_start, run_end));
@@ -683,5 +757,53 @@ mod tests {
             mixed_count += 1;
         }
         assert!(mixed_count > reps * 6);
+    }
+
+    #[test]
+    fn jieba_compound_tokens_form_position_lattice_preserving_suffix_adjacency() {
+        for (sample, prefix_word, suffix_word, compound_word, trailing) in [
+            ("北京大学 api", "北京", "大学", "北京大学", "api"),
+            ("技术学校 report", "技术", "学校", "技术学校", "report"),
+        ] {
+            let tokens = collect(sample);
+            let p_tok = tokens.iter().find(|t| t.text == prefix_word).unwrap();
+            let s_tok = tokens.iter().find(|t| t.text == suffix_word).unwrap();
+            let c_tok = tokens.iter().find(|t| t.text == compound_word).unwrap();
+            let t_tok = tokens.iter().find(|t| t.text == trailing).unwrap();
+
+            assert_eq!(p_tok.position, 0, "{sample}: 前缀子词应在位置 0");
+            assert_eq!(s_tok.position, 1, "{sample}: 后缀子词应在位置 1");
+            assert_eq!(
+                c_tok.position, 0,
+                "{sample}: 外包复合词应锚定在起始位置 0: {tokens:?}"
+            );
+            assert_eq!(
+                c_tok.position_length, 2,
+                "{sample}: 外包复合词跨度应为 2: {tokens:?}"
+            );
+            assert_eq!(
+                t_tok.position,
+                s_tok.position + 1,
+                "{sample}: 后随拉丁词与后缀子词位置差必须严格为 1: {tokens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kana_and_hangul_split_per_character_and_separate_from_adjacent_latin() {
+        let jp = collect("v2テストapi");
+        let jp_texts: Vec<&str> = jp.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(jp_texts, vec!["v2", "テ", "ス", "ト", "api"]);
+        for (idx, tok) in jp.iter().enumerate() {
+            assert_eq!(tok.position, idx);
+            assert_eq!(&"v2テストapi"[tok.offset_from..tok.offset_to], tok.text);
+        }
+
+        let kr = collect("한국어api");
+        let kr_texts: Vec<&str> = kr.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(kr_texts, vec!["한", "국", "어", "api"]);
+        for (idx, tok) in kr.iter().enumerate() {
+            assert_eq!(tok.position, idx);
+        }
     }
 }

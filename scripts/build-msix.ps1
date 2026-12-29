@@ -4,8 +4,8 @@
 
 .DESCRIPTION
   Packages `dowse-app.exe` (Tauri 2 desktop overlay) and `dowse.exe` (CLI + read-only MCP server,
-  exposed via `uap3:AppExecutionAlias`) into a validated Windows x64 `.msix` archive using the
-  Windows 10/11 SDK (`makepri.exe` + `makeappx.exe`).
+  exposed via `uap3:AppExecutionAlias`) into a validated Windows x64 or arm64 `.msix` archive using
+  the Windows 10/11 SDK (`makepri.exe` + `makeappx.exe`).
 
   For Microsoft Partner Center uploads:
     Pass the exact values shown under Partner Center -> Product management -> Product identity:
@@ -153,20 +153,80 @@ $makeAppxExe = Find-WindowsSdkTool -ToolName "makeappx.exe"
 Write-Host "Using makepri : $makePriExe"
 Write-Host "Using makeappx: $makeAppxExe"
 
-$releaseDir = Join-Path $RepoRoot "target\release"
-$cliExe = Join-Path $releaseDir "dowse.exe"
-$guiExe = Join-Path $releaseDir "dowse-app.exe"
+function Get-HostWindowsArch {
+    $raw = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    switch -Regex ([string]$raw) {
+        '^ARM64$' { return "arm64" }
+        '^(AMD64|x64)$' { return "x64" }
+        default { return "" }
+    }
+}
+
+function Format-PeMachine {
+    param([Parameter(Mandatory = $true)][uint16]$Machine)
+    $hex = ("0x{0:X4}" -f [int]$Machine)
+    switch ([int]$Machine) {
+        0x8664 { return "$hex (x64)" }
+        0xAA64 { return "$hex (arm64)" }
+        0x014C { return "$hex (x86)" }
+        default { return $hex }
+    }
+}
+
+function Assert-PeArchitecture {
+    param(
+        [Parameter(Mandatory = $true)][string]$BinaryPath,
+        [Parameter(Mandatory = $true)][ValidateSet("x64", "arm64")][string]$ExpectedArch
+    )
+
+    $expectedMachine = [uint16]$(if ($ExpectedArch -eq "arm64") { 0xAA64 } else { 0x8664 })
+    $fs = [System.IO.File]::OpenRead($BinaryPath)
+    try {
+        if ($fs.Length -lt 0x40) {
+            throw "Invalid PE executable '$BinaryPath': file is too small ($($fs.Length) bytes)."
+        }
+        $dosBuf = New-Object byte[] 0x40
+        if ($fs.Read($dosBuf, 0, 0x40) -ne 0x40 -or [BitConverter]::ToUInt16($dosBuf, 0) -ne 0x5A4D) {
+            throw "Invalid PE executable '$BinaryPath': missing DOS 'MZ' header."
+        }
+        $peOffset = [BitConverter]::ToInt32($dosBuf, 0x3C)
+        if ($peOffset -lt 0x40 -or ($peOffset + 6) -gt $fs.Length) {
+            throw "Invalid PE executable '$BinaryPath': out-of-range PE header offset ($peOffset)."
+        }
+        [void]$fs.Seek($peOffset, [System.IO.SeekOrigin]::Begin)
+        $peBuf = New-Object byte[] 6
+        if ($fs.Read($peBuf, 0, 6) -ne 6 -or [BitConverter]::ToUInt32($peBuf, 0) -ne 0x00004550) {
+            throw "Invalid PE executable '$BinaryPath': missing 'PE\\0\\0' signature."
+        }
+        $actualMachine = [BitConverter]::ToUInt16($peBuf, 4)
+    } finally {
+        $fs.Dispose()
+    }
+
+    if ($actualMachine -ne $expectedMachine) {
+        $actualDesc = Format-PeMachine -Machine $actualMachine
+        $expectedDesc = Format-PeMachine -Machine $expectedMachine
+        throw "PE architecture mismatch for '$BinaryPath': binary Machine is $actualDesc, expected $expectedDesc for -Arch $ExpectedArch."
+    }
+}
+
+$triple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+$targetReleaseDir = Join-Path $RepoRoot "target\$triple\release"
+$hostReleaseDir = Join-Path $RepoRoot "target\release"
 
 if (-not $SkipBuild) {
+    $releaseDir = $targetReleaseDir
+    $cliExe = Join-Path $releaseDir "dowse.exe"
+    $guiExe = Join-Path $releaseDir "dowse-app.exe"
+
     Push-Location $RepoRoot
     try {
-        Write-Host "==> Building release CLI sidecar (dowse.exe)..."
-        & cargo build --release -p dowse
-        if ($LASTEXITCODE -ne 0) { throw "cargo build --release -p dowse failed ($LASTEXITCODE)" }
+        Write-Host "==> Building release CLI sidecar (dowse.exe) for $triple..."
+        & cargo build --release --target $triple -p dowse
+        if ($LASTEXITCODE -ne 0) { throw "cargo build --release --target $triple -p dowse failed ($LASTEXITCODE)" }
 
         $sidecarDir = Join-Path $TauriDir "binaries"
         New-Item -ItemType Directory -Force -Path $sidecarDir | Out-Null
-        $triple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
         Copy-Item -Force $cliExe (Join-Path $sidecarDir "dowse-$triple.exe")
 
         Write-Host "==> Building Svelte frontend..."
@@ -178,12 +238,25 @@ if (-not $SkipBuild) {
             Pop-Location
         }
 
-        Write-Host "==> Building release desktop app (dowse-app.exe)..."
-        & cargo build --release -p dowse-app
-        if ($LASTEXITCODE -ne 0) { throw "cargo build --release -p dowse-app failed ($LASTEXITCODE)" }
+        Write-Host "==> Building release desktop app (dowse-app.exe) for $triple..."
+        & cargo build --release --target $triple -p dowse-app
+        if ($LASTEXITCODE -ne 0) { throw "cargo build --release --target $triple -p dowse-app failed ($LASTEXITCODE)" }
     } finally {
         Pop-Location
     }
+} else {
+    $hasTargetBinaries = (Test-Path (Join-Path $targetReleaseDir "dowse.exe")) -or (Test-Path (Join-Path $targetReleaseDir "dowse-app.exe"))
+    $hostArch = Get-HostWindowsArch
+    if ($hasTargetBinaries) {
+        $releaseDir = $targetReleaseDir
+    } elseif ((-not (Test-Path $targetReleaseDir) -or -not $hasTargetBinaries) -and ($hostArch -eq $Arch) -and (Test-Path $hostReleaseDir)) {
+        Write-Host "Target directory '$targetReleaseDir' not found; falling back to host '$hostReleaseDir' (-Arch $Arch matches host)."
+        $releaseDir = $hostReleaseDir
+    } else {
+        $releaseDir = $targetReleaseDir
+    }
+    $cliExe = Join-Path $releaseDir "dowse.exe"
+    $guiExe = Join-Path $releaseDir "dowse-app.exe"
 }
 
 if (-not (Test-Path $cliExe)) {
@@ -192,6 +265,8 @@ if (-not (Test-Path $cliExe)) {
 if (-not (Test-Path $guiExe)) {
     throw "Missing desktop binary at $guiExe (run without -SkipBuild first)."
 }
+Assert-PeArchitecture -BinaryPath $cliExe -ExpectedArch $Arch
+Assert-PeArchitecture -BinaryPath $guiExe -ExpectedArch $Arch
 
 $msixRoot = Join-Path $releaseDir "bundle\msix"
 $stageDir = Join-Path $msixRoot "staging"

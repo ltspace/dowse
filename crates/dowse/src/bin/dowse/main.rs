@@ -227,6 +227,9 @@ enum PresetAction {
     },
 }
 
+/// CLI 遇到桌面端或 `dowse watch` 持有排他写入锁时的统一提示文案（绝不误导去跑 `dowse index`）。
+const WRITER_LOCK_BUSY_HINT: &str = "索引写入锁正被后台常驻 dowse-app 或 dowse watch 占用；请通过桌面端设置操作，或先关闭后台监听进程后重试";
+
 /// 默认数据目录 `%LOCALAPPDATA%\dowse\data`，存放 `config.json`（及未自定义存储目录时的
 /// 默认索引）。
 fn default_data_dir() -> Result<PathBuf> {
@@ -234,21 +237,87 @@ fn default_data_dir() -> Result<PathBuf> {
     Ok(dirs.data_local_dir().to_path_buf())
 }
 
+fn parse_non_empty_index_dir_env(raw: Option<&str>) -> Option<PathBuf> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+/// 读取非空白的 `DOWSE_INDEX_DIR` 环境变量；未设置或设为空串/纯空白时一律视作 `None`。
+fn non_empty_index_dir_env() -> Option<PathBuf> {
+    let raw = std::env::var("DOWSE_INDEX_DIR").ok();
+    parse_non_empty_index_dir_env(raw.as_deref())
+}
+
 /// 索引目录解析顺序：
-/// 1. `DOWSE_INDEX_DIR` 环境变量（测试/CI 逃生舱，刻意不写进 `--help`）；
+/// 1. 非空 `DOWSE_INDEX_DIR` 环境变量（测试/CI 逃生舱，刻意不写进 `--help`）；
 /// 2. `%LOCALAPPDATA%\dowse\data\config.json` 中桌面端配置的 `storage_dir`（`<storage_dir>\index`）；
 /// 3. 默认 `%LOCALAPPDATA%\dowse\data\index`。
 fn index_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("DOWSE_INDEX_DIR") {
-        return Ok(PathBuf::from(dir));
+    if let Some(dir) = non_empty_index_dir_env() {
+        return Ok(dir);
     }
-    Ok(dowse::resolve_index_dir(&default_data_dir()?))
+    dowse::try_resolve_index_dir(&default_data_dir()?)
 }
 
 fn has_index_dir_env_override() -> bool {
-    std::env::var("DOWSE_INDEX_DIR")
+    non_empty_index_dir_env().is_some()
+}
+
+fn is_effective_index_dir_override(
+    has_non_empty_env: bool,
+    resolved_idx: &Path,
+    configured_global_idx: Option<&Path>,
+) -> bool {
+    if !has_non_empty_env {
+        return false;
+    }
+    let Some(global_idx) = configured_global_idx else {
+        return false;
+    };
+    !dowse::same_root_path(resolved_idx, global_idx)
+}
+
+/// 判断当前是否通过 `DOWSE_INDEX_DIR` 真正隔离到了非本机全局索引的目录：
+/// - 未设置或设为空白 → `false`；
+/// - 虽设置了 `DOWSE_INDEX_DIR`，但目标路径与本机配置的全局默认索引目录相同 → `false`（仍执行全局保护）。
+fn has_effective_index_dir_override(resolved_idx: &Path) -> bool {
+    if !has_index_dir_env_override() {
+        return false;
+    }
+    let global_idx = default_data_dir()
         .ok()
-        .is_some_and(|v| !v.trim().is_empty())
+        .and_then(|data_dir| dowse::try_resolve_index_dir(&data_dir).ok());
+    is_effective_index_dir_override(true, resolved_idx, global_idx.as_deref())
+}
+
+fn is_lock_busy_error(err: &anyhow::Error) -> bool {
+    dowse::is_writer_lock_busy(err)
+        || err.chain().any(|cause| {
+            let msg = cause.to_string();
+            msg.contains("LockBusy") || msg.contains("Failed to acquire Lockfile")
+        })
+}
+
+fn annotate_if_writer_lock_busy(err: anyhow::Error) -> anyhow::Error {
+    if is_lock_busy_error(&err) {
+        err.context(WRITER_LOCK_BUSY_HINT)
+    } else {
+        err
+    }
+}
+
+fn open_cli_updater(index_dir: &Path) -> Result<IndexUpdater> {
+    IndexUpdater::open(index_dir).map_err(|err| {
+        if is_lock_busy_error(&err) {
+            err.context(WRITER_LOCK_BUSY_HINT)
+        } else {
+            err.context("打不开索引写入端，先跑 `dowse index <目录>` 建一次索引")
+        }
+    })
 }
 
 fn normalize_guard_path(path: &Path) -> String {
@@ -278,20 +347,26 @@ fn is_same_or_inside_path(target: &Path, base: &Path) -> bool {
     t.starts_with(&format!("{b}{sep}"))
 }
 
-/// 保护全局主力索引不被误覆盖：未设置 `DOWSE_INDEX_DIR` 且未显式传 `--force` 时，
+fn is_inside_temp_dir(target_dir: &Path, temp_dir: &Path) -> bool {
+    is_same_or_inside_path(target_dir, temp_dir)
+        || dowse::path_is_same_or_inside(target_dir, temp_dir)
+}
+
+/// 保护全局主力索引不被误覆盖：未通过有效 `DOWSE_INDEX_DIR` 隔离且未显式传 `--force` 时，
 /// 1) 拒绝把系统临时目录（`%TEMP%` / `temp_dir`）内的测试目录写进全局索引；
-/// 2) 当全局索引已注册 >= 2 个根目录时，拒绝用 `dowse index` 单目录重建清空其余根目录。
+/// 2) 当全局索引已注册 >= 2 个根目录时，拒绝用 `dowse index` 单目录重建清空其余根目录；
+/// 3) 当全局索引已注册 1 个根目录且与目标目录不同时，拒绝无提示覆盖原根目录。
 fn validate_global_index_overwrite(
-    has_env_override: bool,
+    has_effective_override: bool,
     force: bool,
     target_dir: &Path,
     existing_roots: &[PathBuf],
     temp_dir: &Path,
 ) -> Result<()> {
-    if has_env_override || force {
+    if has_effective_override || force {
         return Ok(());
     }
-    if is_same_or_inside_path(target_dir, temp_dir) {
+    if is_inside_temp_dir(target_dir, temp_dir) {
         anyhow::bail!(
             "拒绝将临时目录写入全局 Dowse 索引：{}\n\
              测试或沙箱请显式设置环境变量 DOWSE_INDEX_DIR=<隔离索引目录>；\n\
@@ -313,6 +388,79 @@ fn validate_global_index_overwrite(
             shown
         );
     }
+    if existing_roots.len() == 1 && !dowse::same_root_path(&existing_roots[0], target_dir) {
+        let existing_shown = display_path(&existing_roots[0].to_string_lossy());
+        let shown = display_path(&target_dir.to_string_lossy());
+        anyhow::bail!(
+            "拒绝覆盖全局索引已有根目录：当前全局索引已注册 `{existing_shown}`，\
+             执行 `dowse index` 会清空原目录并替换为 `{shown}`。\n\
+             新增目录请用：dowse add \"{shown}\"\n\
+             增量对账请用：dowse roots reconcile\n\
+             隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n\
+             如确实要覆盖并重建全局索引，请追加 --force。"
+        );
+    }
+    Ok(())
+}
+
+fn guard_global_index_command(
+    has_effective_override: bool,
+    force: bool,
+    idx_dir: &Path,
+    target_dir: &Path,
+    temp_dir: &Path,
+) -> Result<()> {
+    if has_effective_override || force {
+        return Ok(());
+    }
+    let existing_roots = dowse::recoverable_roots_from_meta(idx_dir)?.unwrap_or_default();
+    validate_global_index_overwrite(false, false, target_dir, &existing_roots, temp_dir)
+}
+
+fn validate_global_add_root(
+    has_effective_override: bool,
+    target_dir: &Path,
+    temp_dir: &Path,
+) -> Result<()> {
+    if has_effective_override {
+        return Ok(());
+    }
+    if is_inside_temp_dir(target_dir, temp_dir) {
+        anyhow::bail!(
+            "拒绝将临时目录写入全局 Dowse 索引：{}\n\
+             测试或沙箱请显式设置环境变量 DOWSE_INDEX_DIR=<隔离索引目录>。",
+            display_path(&target_dir.to_string_lossy())
+        );
+    }
+    Ok(())
+}
+
+fn validate_global_watch_target(
+    has_effective_override: bool,
+    idx_dir: &Path,
+    canon_target: &Path,
+) -> Result<()> {
+    if has_effective_override {
+        return Ok(());
+    }
+    if let Some(roots) = dowse::recoverable_roots_from_meta(idx_dir)?
+        && !roots.is_empty()
+        && !roots.iter().any(|r| dowse::same_root_path(r, canon_target))
+    {
+        let shown = display_path(&canon_target.to_string_lossy());
+        anyhow::bail!(
+            "拒绝在未设置隔离 DOWSE_INDEX_DIR 时对未注册目录启动全局 `dowse watch`：{shown}\n\
+             如需将其加入全局索引，请先执行：dowse add \"{shown}\"\n\
+             如为临时目录调试或隔离测试，请设置：DOWSE_INDEX_DIR=<隔离索引目录>"
+        );
+    }
+    Ok(())
+}
+
+fn validate_cli_search_limit(limit: usize) -> Result<()> {
+    if limit == 0 {
+        anyhow::bail!("limit (-n) 必须大于 0");
+    }
     Ok(())
 }
 
@@ -329,12 +477,11 @@ fn main() -> Result<()> {
         } => {
             let dir = dir.canonicalize().context("目标目录不存在")?;
             let idx_dir = index_dir()?;
-            let existing_roots = registered_roots(&idx_dir).unwrap_or_default();
-            validate_global_index_overwrite(
-                has_index_dir_env_override(),
+            guard_global_index_command(
+                has_effective_index_dir_override(&idx_dir),
                 force,
+                &idx_dir,
                 &dir,
-                &existing_roots,
                 &std::env::temp_dir(),
             )?;
             let root_opts = RootOptions {
@@ -365,7 +512,8 @@ fn main() -> Result<()> {
                             println!("  已处理 {} 个文件…", progress.processed);
                         }
                     }
-                })?;
+                })
+                .map_err(annotate_if_writer_lock_busy)?;
             if stats.skipped_oversize > 0 {
                 println!(
                     "完成: 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s",
@@ -382,7 +530,8 @@ fn main() -> Result<()> {
             // 命令，用户期望它退出时索引就是完整状态，而不是留一堆图片"回头再说"
             // （常驻的托盘程序不需要这一步，图片交给后台 worker 池慢慢消化）。
             if root_opts.effective_ocr_enabled() {
-                let ocr_stats = drain_ocr_queue(&idx_dir, DEFAULT_WORKERS)?;
+                let ocr_stats = drain_ocr_queue(&idx_dir, DEFAULT_WORKERS)
+                    .map_err(annotate_if_writer_lock_busy)?;
                 print_ocr_stats(ocr_stats);
             }
         }
@@ -397,6 +546,7 @@ fn main() -> Result<()> {
             if query_str.trim().is_empty() {
                 anyhow::bail!("查询词不能为空，用法：dowse search <词> [更多词…]");
             }
+            validate_cli_search_limit(limit)?;
             let searcher = Searcher::open(&index_dir()?)?;
             let sort_mode = SortMode::parse(sort.as_deref());
             // SortMode::parse 对未知值静默回退到相关性排序（其契约被浮窗等前端共用，
@@ -487,6 +637,11 @@ fn main() -> Result<()> {
 fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
     let index = index_dir()?;
     let dir = dir.canonicalize().context("目标目录不存在")?;
+    validate_global_add_root(
+        has_effective_index_dir_override(&index),
+        &dir,
+        &std::env::temp_dir(),
+    )?;
     println!("增量补扫新根: {}", display_path(&dir.to_string_lossy()));
     if let Some(opts) = root_opts {
         let rules = load_rules(&index);
@@ -499,8 +654,7 @@ fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
 
     // 补扫复用一个现开的写入端；下面 drain_ocr_queue 会自己开一个写入端，一个索引
     // 同一时刻只能有一个 IndexWriter，所以补扫用完必须先 drop 掉再去跑 OCR。
-    let mut updater = IndexUpdater::open(&index)
-        .context("打不开索引写入端，先跑 `dowse index <目录>` 建一次索引")?;
+    let mut updater = open_cli_updater(&index)?;
     // 核心层回调已降频到每 PROGRESS_INTERVAL(50) 个文件一次，这里再降到每千个
     // （50 的整数倍）打一行，跟 `dowse index` 一样避免大目录刷屏。
     let stats = index_root_incremental_with_options_and_progress(
@@ -540,7 +694,8 @@ fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
         .map(|o| o.effective_ocr_enabled())
         .unwrap_or(true);
     if effective_ocr {
-        let ocr_stats = drain_ocr_queue(&index, DEFAULT_WORKERS)?;
+        let ocr_stats =
+            drain_ocr_queue(&index, DEFAULT_WORKERS).map_err(annotate_if_writer_lock_busy)?;
         print_ocr_stats(ocr_stats);
     }
     Ok(())
@@ -573,8 +728,8 @@ fn run_mcp() -> Result<()> {
 }
 
 async fn run_mcp_async() -> Result<()> {
-    let server = if let Ok(dir) = std::env::var("DOWSE_INDEX_DIR") {
-        mcp::DowseMcpServer::new(PathBuf::from(dir))
+    let server = if let Some(dir) = non_empty_index_dir_env() {
+        mcp::DowseMcpServer::new(dir)
     } else {
         // 运行时按次读取 config.json 解析 storage_dir：用户通过桌面端迁移索引目录后，
         // 常驻的 MCP 进程无需重启即可自动切到新位置（Issue #71）。
@@ -810,7 +965,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 if let Some(o) = ocr {
                     opts.ocr_enabled = Some(o);
                 }
-                set_root_options(&dir, &matched, opts)?;
+                set_root_options(&dir, &matched, opts).map_err(annotate_if_writer_lock_busy)?;
             }
 
             let rules = load_rules(&dir);
@@ -822,7 +977,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 flag_cn(updated.effective_ocr_enabled())
             );
             if run_reconcile {
-                let mut updater = IndexUpdater::open(&dir)?;
+                let mut updater = open_cli_updater(&dir)?;
                 let stats = reconcile(&matched, &mut updater)?;
                 println!(
                     "对账完成: 新增 {} / 更新 {} / 清理 {}",
@@ -842,7 +997,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 .into_iter()
                 .find(|r| dowse::same_root_path(r, &target))
                 .with_context(|| format!("目录 {} 不是已注册的索引根", target.display()))?;
-            let mut updater = IndexUpdater::open(&dir)?;
+            let mut updater = open_cli_updater(&dir)?;
             let stats = remove_root(&dir, &matched, &mut updater)?;
             println!(
                 "已移除根目录: {}（清理文档 {} 篇）",
@@ -853,7 +1008,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
         RootsAction::Reconcile { dir: target } => {
             let roots = registered_roots(&dir)
                 .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
-            let mut updater = IndexUpdater::open(&dir)?;
+            let mut updater = open_cli_updater(&dir)?;
             if let Some(target) = target {
                 let matched = roots
                     .into_iter()
@@ -1145,10 +1300,15 @@ fn human_ago(d: std::time::Duration) -> String {
 /// 纯调试用途——托盘常驻程序才是监听的正式宿主。
 fn watch(dir: Option<PathBuf>) -> Result<()> {
     let index = index_dir()?;
+    let effective_override = has_effective_index_dir_override(&index);
 
-    // 监听哪些根：显式给了目录就用它，否则用索引里注册的根。
+    // 监听哪些根：显式给了目录就用它（未隔离全局索引时必须已是注册根），否则用索引里注册的根。
     let roots: Vec<PathBuf> = match dir {
-        Some(d) => vec![d.canonicalize().context("目标目录不存在")?],
+        Some(d) => {
+            let canon = d.canonicalize().context("目标目录不存在")?;
+            validate_global_watch_target(effective_override, &index, &canon)?;
+            vec![canon]
+        }
         None => {
             let roots = registered_roots(&index)
                 .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
@@ -1165,9 +1325,7 @@ fn watch(dir: Option<PathBuf>) -> Result<()> {
     }
     println!("按 Ctrl+C 退出。\n");
 
-    let updater = Arc::new(Mutex::new(
-        IndexUpdater::open(&index).context("打不开索引写入端，先建一次索引")?,
-    ));
+    let updater = Arc::new(Mutex::new(open_cli_updater(&index)?));
     let stop = Arc::new(AtomicBool::new(false));
 
     // Ctrl+C：置停止位，run_watch 下个窗口 tick（≤500ms）看到后干净退出。
@@ -1222,7 +1380,7 @@ where
 {
     tokens
         .into_iter()
-        .map(str::trim)
+        .map(|s| s.trim().trim_start_matches('.'))
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
         .collect()
@@ -1279,22 +1437,40 @@ mod tests {
     }
 
     #[test]
-    fn global_overwrite_guard_allows_zero_or_one_non_temp_root() {
+    fn global_overwrite_guard_allows_zero_or_same_single_root_and_rejects_different_single_root() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let normal_dir = PathBuf::from(r"C:\Users\demo\Documents");
         assert!(
             validate_global_index_overwrite(false, false, &normal_dir, &[], temp_dir.path())
                 .is_ok()
         );
+        // 相同单根重建（大小写/斜杠不同也视作同一根）放行
         assert!(
             validate_global_index_overwrite(
                 false,
                 false,
                 &normal_dir,
-                &[PathBuf::from(r"C:\Users\demo\Notes")],
+                &[PathBuf::from(r"c:/users/demo/documents")],
                 temp_dir.path()
             )
             .is_ok()
+        );
+        // 单根异目录无 --force 必须拦截，显式传 --force 放行
+        let other_root = [PathBuf::from(r"C:\Users\demo\Notes")];
+        let err = validate_global_index_overwrite(
+            false,
+            false,
+            &normal_dir,
+            &other_root,
+            temp_dir.path(),
+        )
+        .expect_err("expected single-root different directory overwrite to be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("dowse add"), "unexpected message: {msg}");
+        assert!(msg.contains("--force"), "unexpected message: {msg}");
+        assert!(
+            validate_global_index_overwrite(false, true, &normal_dir, &other_root, temp_dir.path())
+                .is_ok()
         );
     }
 
@@ -1315,6 +1491,10 @@ mod tests {
         )
         .expect_err("expected multi-root global overwrite to be rejected");
         let msg = err.to_string();
+        assert!(
+            msg.contains("拒绝覆盖全局多根目录索引"),
+            "unexpected message: {msg}"
+        );
         assert!(msg.contains("dowse add"), "unexpected message: {msg}");
         assert!(msg.contains("DOWSE_INDEX_DIR"), "unexpected message: {msg}");
         assert!(msg.contains("--force"), "unexpected message: {msg}");
@@ -1339,8 +1519,121 @@ mod tests {
             )
             .expect_err("expected temp target into global index to be rejected");
             let msg = err.to_string();
+            assert!(
+                msg.contains("拒绝将临时目录写入全局 Dowse 索引"),
+                "unexpected message: {msg}"
+            );
             assert!(msg.contains("DOWSE_INDEX_DIR"), "unexpected message: {msg}");
             assert!(msg.contains("--force"), "unexpected message: {msg}");
         }
+
+        // dowse add 对未隔离全局索引同样拦截临时目录
+        let add_err = validate_global_add_root(false, &nested_temp, temp_dir.path())
+            .expect_err("dowse add into global index must reject temp target");
+        assert!(
+            add_err
+                .to_string()
+                .contains("拒绝将临时目录写入全局 Dowse 索引")
+        );
+        assert!(validate_global_add_root(true, &nested_temp, temp_dir.path()).is_ok());
+    }
+
+    #[test]
+    fn env_override_helpers_reject_blank_and_self_pointing_global_index() {
+        assert_eq!(parse_non_empty_index_dir_env(None), None);
+        assert_eq!(parse_non_empty_index_dir_env(Some("")), None);
+        assert_eq!(parse_non_empty_index_dir_env(Some("   \t  ")), None);
+        assert_eq!(
+            parse_non_empty_index_dir_env(Some(r"  D:\tmp\dowse-idx  ")),
+            Some(PathBuf::from(r"D:\tmp\dowse-idx"))
+        );
+
+        let global_idx = PathBuf::from(r"C:\Users\demo\AppData\Local\dowse\data\index");
+        let isolated_idx = PathBuf::from(r"D:\sandbox\isolated-index");
+        assert!(!is_effective_index_dir_override(
+            false,
+            &isolated_idx,
+            Some(&global_idx)
+        ));
+        assert!(!is_effective_index_dir_override(
+            true,
+            Path::new(r"c:/users/demo/appdata/local/dowse/data/index"),
+            Some(&global_idx)
+        ));
+        assert!(is_effective_index_dir_override(
+            true,
+            &isolated_idx,
+            Some(&global_idx)
+        ));
+    }
+
+    #[test]
+    fn guard_global_index_command_aborts_on_corrupt_or_needs_rebuild_meta_and_watch_checks_roots() {
+        let storage = tempfile::tempdir().expect("storage");
+        let idx_dir = storage.path().join("index");
+        let meta_path = storage.path().join("index-meta.json");
+        let non_temp = PathBuf::from(r"C:\Users\demo\NewTarget");
+        let fake_temp = storage.path().join("custom-temp");
+        std::fs::create_dir_all(&fake_temp).unwrap();
+
+        // 1) meta.json 损坏时绝不能退化为空 roots 放行覆盖，必须报错中止
+        std::fs::write(&meta_path, b"{corrupt-json").unwrap();
+        assert!(
+            guard_global_index_command(false, false, &idx_dir, &non_temp, &fake_temp).is_err(),
+            "corrupt meta.json must abort unforced global rebuild"
+        );
+        // 显式 --force 允许修复重建
+        assert!(guard_global_index_command(false, true, &idx_dir, &non_temp, &fake_temp).is_ok());
+
+        // 2) NeedsRebuild 状态（旧 schema_version=1，registered_roots 会报错）仍可恢复历史 roots 并拦截覆盖
+        let legacy_meta = serde_json::json!({
+            "schema_version": 1,
+            "roots": [r"C:\Users\demo\RepoA", r"C:\Users\demo\RepoB"]
+        });
+        std::fs::write(&meta_path, serde_json::to_vec(&legacy_meta).unwrap()).unwrap();
+        let err = guard_global_index_command(false, false, &idx_dir, &non_temp, &fake_temp)
+            .expect_err("NeedsRebuild multi-root meta must still block unforced wipe");
+        assert!(err.to_string().contains("拒绝覆盖全局多根目录索引"));
+
+        // 3) dowse watch <dir> 未隔离全局索引时拒绝未注册目录，已注册目录或有效隔离放行
+        let watch_err = validate_global_watch_target(false, &idx_dir, &non_temp)
+            .expect_err("unregistered watch target without DOWSE_INDEX_DIR must be rejected");
+        assert!(watch_err.to_string().contains("dowse add"));
+        assert!(watch_err.to_string().contains("DOWSE_INDEX_DIR"));
+        assert!(
+            validate_global_watch_target(false, &idx_dir, Path::new(r"C:\Users\demo\RepoA"))
+                .is_ok()
+        );
+        assert!(validate_global_watch_target(true, &idx_dir, &non_temp).is_ok());
+    }
+
+    #[test]
+    fn writer_lock_conflict_reports_accurate_mutex_hint_and_cli_search_rejects_zero_limit() {
+        let err = validate_cli_search_limit(0).expect_err("limit=0 must fail");
+        assert_eq!(err.to_string(), "limit (-n) 必须大于 0");
+        assert!(validate_cli_search_limit(1).is_ok());
+
+        let idx_tmp = tempfile::tempdir().unwrap();
+        let docs_tmp = tempfile::Builder::new()
+            .prefix("dowse-cli-lock-")
+            .tempdir()
+            .unwrap();
+        std::fs::write(docs_tmp.path().join("a.md"), "hello").unwrap();
+        dowse::rebuild_index(idx_tmp.path(), docs_tmp.path()).unwrap();
+
+        let _held_updater = IndexUpdater::open(idx_tmp.path()).unwrap();
+        let lock_err = match open_cli_updater(idx_tmp.path()) {
+            Ok(_) => panic!("second IndexUpdater must fail with writer lock conflict"),
+            Err(err) => err,
+        };
+        let rendered = format!("{lock_err:#}");
+        assert!(
+            rendered.contains("索引写入锁正被后台常驻 dowse-app 或 dowse watch 占用"),
+            "expected accurate writer lock hint, got: {rendered}"
+        );
+        assert!(
+            !rendered.contains("dowse index"),
+            "writer lock busy error must never mislead user to run `dowse index`: {rendered}"
+        );
     }
 }

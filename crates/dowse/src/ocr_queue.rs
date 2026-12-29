@@ -4,19 +4,70 @@
 //! worker 池共享同一份内存状态——各自独立开一份会导致后写的覆盖先写的进度。
 //! 已处理的识别结果连同内容一起缓存，避免全量重建时把所有图片重新 OCR 一遍。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// 一条待处理记录：入队时的 (mtime, size)。worker 处理完之后拿当时的三元组去核对——
-/// 如果文件在排队期间又变了，仍然按最新状态重新识别（见 OcrQueue::enqueue 的覆盖语义）。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+/// 同一文件在相同 `(mtime, size)` 下允许的最大连续非正常在途崩溃次数：
+/// 前 2 次硬崩溃（未走优雅取消也未完成落库）后，第 3 次准备出队时自动隔离为 `OcrOutcome::Failed`，
+/// 彻底阻断引发原生 WIC/PDF 驱动段错误的毒丸文件自启死循环。
+const MAX_OCR_CRASH_ATTEMPTS: u8 = 2;
+
+/// 一条待处理记录：入队时的 `(mtime, size)` 与在途崩溃计数。worker 处理完之后拿当时的三元组去核对——
+/// 如果文件在排队期间又变了，仍然按最新状态重新识别（见 `OcrQueue::enqueue` 的覆盖语义）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Stat {
     mtime: i64,
     size: u64,
+    /// 进程在 WinRT 解码/识别该文件途中非正常终止遗留的累计次数（优雅 `stop` 退回时不递增）。
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    in_flight_attempts: u8,
+}
+
+/// 内存中尚未最终提交到 Tantivy 的在途任务快照：
+/// - `in_winrt == true`：worker 正处于底层 WinRT 解码/渲染/OCR 阶段，同步镜像到轻量级
+///   `<stem>-ocr-inflight.json`（仅数条路径，~200B），一旦该调用期间发生进程硬崩，下次启动会精确对该项累加
+///   `in_flight_attempts`（绝不误伤已完成 WinRT 识别、正在内存批次等待 commit 的相邻文件）；
+/// - `in_winrt == false`：WinRT 识别已成功返回，结果暂存于 `SharedOcrBatch` 等待批量 commit，
+///   此时从 `<stem>-ocr-inflight.json` 立即移除，`save()` 仍会把它一并写回磁盘 `pending` 防丢。
+#[derive(Debug, Clone, Copy)]
+struct InFlightEntry {
+    stat: Stat,
+    in_winrt: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct InflightRecord {
+    mtime: i64,
+    size: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct InflightSidecar {
+    #[serde(default)]
+    entries: HashMap<String, InflightRecord>,
+}
+
+/// `OcrQueue::pop_next` 的出队结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PopOutcome {
+    Job {
+        path: PathBuf,
+        mtime: i64,
+        size: u64,
+        prior_crashes: u8,
+    },
+    Quarantined {
+        path: PathBuf,
+    },
+    Empty,
 }
 
 /// OCR 队列缓存格式版本：
@@ -67,6 +118,8 @@ struct QueueState {
     pending: HashMap<String, Stat>,
     #[serde(default)]
     processed: HashMap<String, Processed>,
+    #[serde(skip)]
+    in_flight: HashMap<String, InFlightEntry>,
 }
 
 impl Default for QueueState {
@@ -75,18 +128,56 @@ impl Default for QueueState {
             cache_version: OCR_CACHE_VERSION,
             pending: HashMap::new(),
             processed: HashMap::new(),
+            in_flight: HashMap::new(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct DiskQueueState<'a> {
+    cache_version: u32,
+    pending: std::borrow::Cow<'a, HashMap<String, Stat>>,
+    processed: &'a HashMap<String, Processed>,
+}
+
+fn serialize_queue_state(state: &QueueState) -> Result<Vec<u8>> {
+    let pending_cow = if state.in_flight.is_empty() {
+        std::borrow::Cow::Borrowed(&state.pending)
+    } else {
+        let mut merged = state.pending.clone();
+        for (k, entry) in &state.in_flight {
+            let superseded_by_pending = merged
+                .keys()
+                .any(|pk| crate::meta::lexical_same_path(Path::new(pk), Path::new(k)));
+            if !superseded_by_pending {
+                merged.insert(
+                    k.clone(),
+                    Stat {
+                        mtime: entry.stat.mtime,
+                        size: entry.stat.size,
+                        in_flight_attempts: entry.stat.in_flight_attempts,
+                    },
+                );
+            }
+        }
+        std::borrow::Cow::Owned(merged)
+    };
+    let disk_view = DiskQueueState {
+        cache_version: state.cache_version,
+        pending: pending_cow,
+        processed: &state.processed,
+    };
+    Ok(serde_json::to_vec(&disk_view)?)
 }
 
 fn key_of(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// 单例注册表的查找 key：规范化掉 `\\?\`/`\\?\UNC\` 前缀，让不同写法的
-/// 同一个索引目录路径落到同一个单例上（见 `for_index_dir` 的不变量说明）。
+/// 单例注册表的查找 key：规范化掉 `\\?\`/`\\?\UNC\` 前缀并在 Windows 下统一转小写，
+/// 让不同写法或大小写的同一个索引目录路径落到同一个单例上（见 `for_index_dir` 的不变量说明）。
 fn registry_key(index_dir: &Path) -> PathBuf {
-    PathBuf::from(crate::display_path(&index_dir.to_string_lossy()))
+    PathBuf::from(crate::meta::normalize_path_key(index_dir))
 }
 
 /// OCR 队列：图片的 (path,mtime,size) 待处理表 + 已处理结果缓存，随索引目录持久化
@@ -119,7 +210,7 @@ impl OcrQueue {
     pub fn for_index_dir(index_dir: &Path) -> Arc<OcrQueue> {
         let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
         let key = registry_key(index_dir);
-        let mut map = registry.lock().expect("ocr queue registry mutex poisoned");
+        let mut map = registry.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = map.get(&key) {
             return existing.clone();
         }
@@ -141,7 +232,7 @@ impl OcrQueue {
             let key = registry_key(index_dir);
             registry
                 .lock()
-                .expect("ocr queue registry mutex poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
         }
     }
@@ -152,10 +243,17 @@ impl OcrQueue {
     /// 上次出错记为 `OcrOutcome::Failed` 的条目**不会**命中缓存，保证文件恢复可读
     /// 或程序升级后重建/补扫能自动重试。
     pub(crate) fn cached_content(&self, path: &Path, mtime: i64, size: u64) -> Option<String> {
-        let state = self.state.lock().expect("ocr queue mutex poisoned");
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let exact = key_of(path);
+        if let Some(p) = state.processed.get(&exact) {
+            return (p.outcome == OcrOutcome::Ok && p.mtime == mtime && p.size == size)
+                .then(|| p.content.clone());
+        }
         state
             .processed
-            .get(&key_of(path))
+            .iter()
+            .find(|(k, _)| crate::meta::lexical_same_path(Path::new(k), path))
+            .map(|(_, p)| p)
             .filter(|p| p.outcome == OcrOutcome::Ok && p.mtime == mtime && p.size == size)
             .map(|p| p.content.clone())
     }
@@ -164,66 +262,329 @@ impl OcrQueue {
     /// 会被新的 (mtime,size) 覆盖——文件在排队等待期间又变了，以最新状态为准。
     /// 若该路径之前记过 `Failed`，一并清掉旧失败记录，等待本次重新识别覆盖。
     pub(crate) fn enqueue(&self, path: PathBuf, mtime: i64, size: u64) {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let key = key_of(&path);
-        if state
-            .processed
-            .get(&key)
-            .is_some_and(|p| p.outcome == OcrOutcome::Failed)
-        {
-            state.processed.remove(&key);
-        }
-        state.pending.insert(key, Stat { mtime, size });
-    }
-
-    /// 判断给定路径在相同 `(mtime, size)` 下是否已处于待处理队列中。
-    pub(crate) fn is_pending(&self, path: &Path, mtime: i64, size: u64) -> bool {
-        let state = self.state.lock().expect("ocr queue mutex poisoned");
+        let winrt_before = count_active_winrt(&state);
+        state.processed.retain(|k, p| {
+            !(p.outcome == OcrOutcome::Failed
+                && crate::meta::lexical_same_path(Path::new(k), &path))
+        });
+        state
+            .in_flight
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), &path));
         state
             .pending
-            .get(&key_of(path))
-            .is_some_and(|s| s.mtime == mtime && s.size == size)
+            .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
+        state.pending.insert(
+            key,
+            Stat {
+                mtime,
+                size,
+                in_flight_attempts: 0,
+            },
+        );
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+    }
+
+    /// 判断给定路径在相同 `(mtime, size)` 下是否已处于待处理或在途识别队列中。
+    pub(crate) fn is_pending(&self, path: &Path, mtime: i64, size: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let exact = key_of(path);
+        if let Some(s) = state.pending.get(&exact) {
+            return s.mtime == mtime && s.size == size;
+        }
+        if let Some(f) = state.in_flight.get(&exact) {
+            return f.stat.mtime == mtime && f.stat.size == size;
+        }
+        state.pending.iter().any(|(k, s)| {
+            s.mtime == mtime && s.size == size && crate::meta::lexical_same_path(Path::new(k), path)
+        }) || state.in_flight.iter().any(|(k, f)| {
+            f.stat.mtime == mtime
+                && f.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), path)
+        })
     }
 
     /// 判断给定路径在相同 `(mtime, size)` 下是否已记录为识别失败（避免 `reconcile`
     /// 每次启动都无限重排同一个损坏/不可读文件；文件变更或主动重建仍会重试）。
     pub(crate) fn is_failed(&self, path: &Path, mtime: i64, size: u64) -> bool {
-        let state = self.state.lock().expect("ocr queue mutex poisoned");
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let exact = key_of(path);
+        if let Some(p) = state.processed.get(&exact) {
+            return p.outcome == OcrOutcome::Failed && p.mtime == mtime && p.size == size;
+        }
+        state.processed.iter().any(|(k, p)| {
+            p.outcome == OcrOutcome::Failed
+                && p.mtime == mtime
+                && p.size == size
+                && crate::meta::lexical_same_path(Path::new(k), path)
+        })
+    }
+
+    /// 若给定路径当前还在 `pending` 或 `in_flight` 中，将其移除（大小写与 `\\?\` 无关）。
+    pub(crate) fn cancel_pending(&self, path: &Path) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before_p = state.pending.len();
+        let before_f = state.in_flight.len();
+        let winrt_before = count_active_winrt(&state);
+        state
+            .pending
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+        state
+            .in_flight
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+        state.pending.len() != before_p || state.in_flight.len() != before_f
+    }
+
+    /// 按目录前缀取消 `dir` 子树内所有仍在排队或在途的 `pending`/`in_flight` 项（保留 `processed` 已识别缓存）。
+    pub fn cancel_pending_prefix(&self, dir: &Path) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before_p = state.pending.len();
+        let before_f = state.in_flight.len();
+        let winrt_before = count_active_winrt(&state);
+        state
+            .pending
+            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        state
+            .in_flight
+            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+        state.pending.len() != before_p || state.in_flight.len() != before_f
+    }
+
+    /// 彻底移除单个路径在 `pending`、`in_flight` 与 `processed` 中的所有条目（文件删除时同步回收缓存，大小写与 `\\?\` 无关）。
+    pub fn remove_path(&self, path: &Path) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before_p = state.pending.len();
+        let before_f = state.in_flight.len();
+        let before_c = state.processed.len();
+        let winrt_before = count_active_winrt(&state);
+        state
+            .pending
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+        state
+            .in_flight
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
         state
             .processed
-            .get(&key_of(path))
-            .is_some_and(|p| p.outcome == OcrOutcome::Failed && p.mtime == mtime && p.size == size)
+            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+        state.pending.len() != before_p
+            || state.in_flight.len() != before_f
+            || state.processed.len() != before_c
     }
 
-    /// 若给定路径当前还在 `pending` 中，将其移除（例如文件被删除，或扫描件 PDF 被覆盖为带原生文本层的 PDF）。
-    pub(crate) fn cancel_pending(&self, path: &Path) -> bool {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
-        state.pending.remove(&key_of(path)).is_some()
+    /// 按目录前缀彻底移除 `dir` 子树在 `pending`、`in_flight` 与 `processed` 中的所有条目（目录删除时同步回收缓存，大小写与 `\\?\` 无关）。
+    pub fn remove_prefix(&self, dir: &Path) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before_p = state.pending.len();
+        let before_f = state.in_flight.len();
+        let before_c = state.processed.len();
+        let winrt_before = count_active_winrt(&state);
+        state
+            .pending
+            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        state
+            .in_flight
+            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        state
+            .processed
+            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+        state.pending.len() != before_p
+            || state.in_flight.len() != before_f
+            || state.processed.len() != before_c
     }
 
-    /// worker 取一项待处理。空队列返回 None，调用方自己决定要不要小睡。
+    /// worker 取下一项待处理任务并将其移入内存 `in_flight` 表：
+    /// - 在最终 `mark_processed` / `mark_failed` 前，任何 `save()` 调用都会把 `in_flight`
+    ///   一并持久化回磁盘 JSON 的 `pending` 列表，消除 USN 快车道提前出队造成的永久丢任务；
+    /// - 若该文件此前已连续 `>= MAX_OCR_CRASH_ATTEMPTS` 次在识别途中触发进程硬崩溃，
+    ///   自动隔离标记为 `OcrOutcome::Failed` 并落盘跳过，阻断毒丸崩溃自启死循环。
+    pub(crate) fn pop_next(&self) -> PopOutcome {
+        let outcome = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(key) = state.pending.keys().next().cloned() else {
+                return PopOutcome::Empty;
+            };
+            let Some(stat) = state.pending.remove(&key) else {
+                return PopOutcome::Empty;
+            };
+            let path = PathBuf::from(&key);
+            if stat.in_flight_attempts >= MAX_OCR_CRASH_ATTEMPTS {
+                let winrt_before = count_active_winrt(&state);
+                state
+                    .in_flight
+                    .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), &path));
+                state.processed.retain(|k, _| {
+                    k == &key || !crate::meta::lexical_same_path(Path::new(k), &path)
+                });
+                state.processed.insert(
+                    key,
+                    Processed {
+                        mtime: stat.mtime,
+                        size: stat.size,
+                        content: String::new(),
+                        outcome: OcrOutcome::Failed,
+                    },
+                );
+                if count_active_winrt(&state) != winrt_before {
+                    sync_inflight_sidecar(&self.index_dir, &state);
+                }
+                PopOutcome::Quarantined { path }
+            } else {
+                state.in_flight.retain(|k, _| {
+                    k == &key || !crate::meta::lexical_same_path(Path::new(k), &path)
+                });
+                state.in_flight.insert(
+                    key,
+                    InFlightEntry {
+                        stat,
+                        in_winrt: true,
+                    },
+                );
+                sync_inflight_sidecar(&self.index_dir, &state);
+                PopOutcome::Job {
+                    path,
+                    mtime: stat.mtime,
+                    size: stat.size,
+                    prior_crashes: stat.in_flight_attempts,
+                }
+            }
+        };
+        if matches!(outcome, PopOutcome::Quarantined { .. }) {
+            let _ = self.save();
+        }
+        outcome
+    }
+
+    /// worker 取一项待处理（遇到已达崩溃阈值的毒丸项时自动隔离跳过并继续取下一项）。
+    #[cfg(test)]
     pub(crate) fn pop_pending(&self) -> Option<(PathBuf, i64, u64)> {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
-        let key = state.pending.keys().next().cloned()?;
-        let stat = state.pending.remove(&key)?;
-        Some((PathBuf::from(key), stat.mtime, stat.size))
+        loop {
+            match self.pop_next() {
+                PopOutcome::Job {
+                    path, mtime, size, ..
+                } => return Some((path, mtime, size)),
+                PopOutcome::Quarantined { path } => {
+                    crate::diag::log_warn(
+                        "ocr",
+                        format!(
+                            "检测到文件连续 {} 次在 OCR 识别途中非正常中断，自动隔离标记为失败: {}",
+                            MAX_OCR_CRASH_ATTEMPTS,
+                            crate::display_path(&path.to_string_lossy())
+                        ),
+                    );
+                }
+                PopOutcome::Empty => return None,
+            }
+        }
+    }
+
+    /// 标记在途任务已安全完成 WinRT 解码/识别，正在内存批次中等待 Tantivy 提交：
+    /// 立即将其从 `<stem>-ocr-inflight.json` 移除，后续落盘仍将其写回 `pending` 防丢，但绝不误累加崩溃计数。
+    pub(crate) fn finish_winrt_stage(&self, path: &Path, mtime: i64, size: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for (k, entry) in &mut state.in_flight {
+            if entry.in_winrt
+                && entry.stat.mtime == mtime
+                && entry.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), path)
+            {
+                entry.in_winrt = false;
+                changed = true;
+            }
+        }
+        if changed {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+    }
+
+    /// 丢弃不再需要写回或重排的在途占位记录（如云端占位跳过、或写回前文件已被删除/覆盖）。
+    pub(crate) fn discard_in_flight(&self, path: &Path, mtime: i64, size: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let winrt_before = count_active_winrt(&state);
+        state.in_flight.retain(|k, entry| {
+            !(entry.stat.mtime == mtime
+                && entry.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), path))
+        });
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
+    }
+
+    /// 因优雅停止（`OcrPipeline::stop` 取消）或瞬时写索引失败将在途任务原样退回 `pending`：
+    /// 保留原有 `in_flight_attempts`（**不**递增崩溃计数），且不覆盖排队期间新入队的更新版本。
+    pub(crate) fn requeue_cancelled(&self, path: PathBuf, mtime: i64, size: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let winrt_before = count_active_winrt(&state);
+        let mut prior_crashes = 0u8;
+        state.in_flight.retain(|k, entry| {
+            let matched = entry.stat.mtime == mtime
+                && entry.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), &path);
+            if matched {
+                prior_crashes = entry.stat.in_flight_attempts;
+            }
+            !matched
+        });
+        let has_pending = state
+            .pending
+            .keys()
+            .any(|k| crate::meta::lexical_same_path(Path::new(k), &path));
+        if !has_pending {
+            state.pending.insert(
+                key_of(&path),
+                Stat {
+                    mtime,
+                    size,
+                    in_flight_attempts: prior_crashes,
+                },
+            );
+        }
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
     }
 
     /// 待处理项数，给 CLI 的 drain_ocr_queue 判断"清空了没"用。
     pub fn pending_len(&self) -> usize {
         self.state
             .lock()
-            .expect("ocr queue mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .pending
             .len()
     }
 
-    /// worker **成功**识别完一张图片后回填：写进 processed 缓存（空字符串代表
-    /// "识别成功但确实无文字"，同样不再重复 OCR）。
+    /// worker **成功**识别完一张图片并落进 Tantivy 后回填：清理同版本在途记录并写进 `processed` 缓存
+    /// （空字符串代表"识别成功但确实无文字"，同样不再重复 OCR）。
     pub(crate) fn mark_processed(&self, path: PathBuf, mtime: i64, size: u64, content: String) {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let winrt_before = count_active_winrt(&state);
+        let key = key_of(&path);
+        state.in_flight.retain(|k, entry| {
+            !(entry.stat.mtime == mtime
+                && entry.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), &path))
+        });
+        state
+            .processed
+            .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
         state.processed.insert(
-            key_of(&path),
+            key,
             Processed {
                 mtime,
                 size,
@@ -231,55 +592,170 @@ impl OcrQueue {
                 outcome: OcrOutcome::Ok,
             },
         );
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
     }
 
     /// worker 打开/解码/识别出错时记录失败态：不会立即重新入队（防损坏图片死循环），
     /// 但 `cached_content` 不会命中它，下次重建或重新补扫会自动重试（Issue #72）。
     pub(crate) fn mark_failed(&self, path: PathBuf, mtime: i64, size: u64) {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
-        state.processed.insert(
-            key_of(&path),
-            Processed {
-                mtime,
-                size,
-                content: String::new(),
-                outcome: OcrOutcome::Failed,
-            },
-        );
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let winrt_before = count_active_winrt(&state);
+        let key = key_of(&path);
+        state.in_flight.retain(|k, entry| {
+            !(entry.stat.mtime == mtime
+                && entry.stat.size == size
+                && crate::meta::lexical_same_path(Path::new(k), &path))
+        });
+        let has_newer_pending = state.pending.iter().any(|(k, s)| {
+            (s.mtime != mtime || s.size != size)
+                && crate::meta::lexical_same_path(Path::new(k), &path)
+        });
+        if !has_newer_pending {
+            state
+                .processed
+                .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
+            state.processed.insert(
+                key,
+                Processed {
+                    mtime,
+                    size,
+                    content: String::new(),
+                    outcome: OcrOutcome::Failed,
+                },
+            );
+        }
+        if count_active_winrt(&state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, &state);
+        }
     }
 
-    /// 落盘。rebuild_index/reconcile 批量入队后各调一次；IndexUpdater::apply 在
-    /// 一批增量里确实碰到过图片时也调一次；worker 每处理完一张图也调一次——
-    /// 一次 JSON 序列化的代价远小于一次 OCR 识别（百毫秒级），可以接受。
+    /// 原子落盘 OCR 队列状态（未完成落库的 `in_flight` 条目会一并写回磁盘 `pending`，避免异常中断丢失）。
     pub fn save(&self) -> Result<()> {
-        let state = self.state.lock().expect("ocr queue mutex poisoned");
-        save_state(&self.index_dir, &state)
+        let bytes = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            sync_inflight_sidecar(&self.index_dir, &state);
+            serialize_queue_state(&state)?
+        };
+        let path = queue_path(&self.index_dir);
+        crate::meta::atomic_write_file(&path, &bytes).context("写 OCR 队列状态失败")
     }
 
-    /// 按当前扫描根裁剪队列：不落在 `roots` 任一根之下、或者对应文件已经不在
-    /// 磁盘上的 pending/processed 条目一律丢弃。
-    ///
-    /// 这个队列是进程级单例（见 [`Self::for_index_dir`]），rebuild_index 每次
-    /// 全量重建时会把内存里已有的历史条目原样存回——如果目标目录换过、或者
-    /// 有文件在两次重建之间被删掉，这些条目没有任何清理路径，只增不减、永久
-    /// 堆积。rebuild_index 在最终落盘前调用这个方法压实一次。
+    /// 按当前已注册根目录裁剪队列：
+    /// - 不落在任何已注册根之下的条目一律淘汰；
+    /// - 所属注册根当前离线（外接盘未挂载）的条目**完整保留**（跳过逐文件磁盘探测，保护昂贵 OCR 缓存）；
+    /// - 所属注册根在线但文件已从磁盘删除的条目予以淘汰。
     pub fn compact(&self, roots: &[PathBuf]) {
-        let mut state = self.state.lock().expect("ocr queue mutex poisoned");
-        let keep = |key: &String| -> bool {
-            let path = Path::new(key);
-            roots.iter().any(|r| path.starts_with(r)) && crate::cloud::path_exists_no_follow(path)
+        if roots.is_empty() {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let winrt_before = count_active_winrt(&state);
+            state.pending.clear();
+            state.in_flight.clear();
+            state.processed.clear();
+            if winrt_before > 0 {
+                sync_inflight_sidecar(&self.index_dir, &state);
+            }
+            return;
+        }
+
+        let root_online: Vec<(&Path, bool)> = roots
+            .iter()
+            .map(|r| (r.as_path(), crate::cloud::path_exists_no_follow(r)))
+            .collect();
+
+        let (mut to_evict, to_stat) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut evict = HashSet::new();
+            let mut need_stat = HashSet::new();
+            for key in state
+                .pending
+                .keys()
+                .chain(state.in_flight.keys())
+                .chain(state.processed.keys())
+            {
+                let path = Path::new(key);
+                match root_online
+                    .iter()
+                    .find(|(r, _)| crate::meta::path_is_same_or_inside(path, r))
+                {
+                    None => {
+                        evict.insert(key.clone());
+                    }
+                    Some((_, false)) => {
+                        // 所属注册根当前离线不可达：保留该缓存，不触发逐文件 stat。
+                    }
+                    Some((_, true)) => {
+                        need_stat.insert(key.clone());
+                    }
+                }
+            }
+            (evict, need_stat)
         };
-        state.pending.retain(|key, _| keep(key));
-        state.processed.retain(|key, _| keep(key));
+
+        // 在锁外执行在线根的磁盘存在性探测，避免大量 Win32 文件属性查询阻塞并发读取。
+        for key in to_stat {
+            if !crate::cloud::path_exists_no_follow(Path::new(&key)) {
+                to_evict.insert(key);
+            }
+        }
+
+        if !to_evict.is_empty() {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let winrt_before = count_active_winrt(&state);
+            state.pending.retain(|key, _| !to_evict.contains(key));
+            state.in_flight.retain(|key, _| !to_evict.contains(key));
+            state.processed.retain(|key, _| !to_evict.contains(key));
+            if count_active_winrt(&state) != winrt_before {
+                sync_inflight_sidecar(&self.index_dir, &state);
+            }
+        }
     }
 }
 
 fn queue_path(index_dir: &Path) -> PathBuf {
-    let stem = index_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("dowse-index");
-    index_dir.with_file_name(format!("{stem}-ocr-queue.json"))
+    crate::storage::ocr_queue_sibling_path(index_dir)
+}
+
+fn inflight_path(index_dir: &Path) -> PathBuf {
+    crate::storage::ocr_inflight_sibling_path(index_dir)
+}
+
+fn count_active_winrt(state: &QueueState) -> usize {
+    state.in_flight.values().filter(|e| e.in_winrt).count()
+}
+
+fn sync_inflight_sidecar(index_dir: &Path, state: &QueueState) {
+    let sidecar_path = inflight_path(index_dir);
+    let entries: HashMap<String, InflightRecord> = state
+        .in_flight
+        .iter()
+        .filter(|(_, entry)| entry.in_winrt)
+        .map(|(k, entry)| {
+            (
+                k.clone(),
+                InflightRecord {
+                    mtime: entry.stat.mtime,
+                    size: entry.stat.size,
+                },
+            )
+        })
+        .collect();
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(&sidecar_path);
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(&InflightSidecar { entries })
+        && let Err(err) = crate::meta::atomic_write_file(&sidecar_path, &bytes)
+    {
+        crate::diag::log_warn(
+            "ocr",
+            format!(
+                "写入 OCR 在途崩溃账本失败 {}: {err}",
+                crate::display_path(&sidecar_path.to_string_lossy())
+            ),
+        );
+    }
 }
 
 /// 升级旧版（`cache_version < OCR_CACHE_VERSION`）OCR 缓存：
@@ -306,6 +782,7 @@ fn migrate_legacy_state(state: &mut QueueState) {
                         Stat {
                             mtime: entry.mtime,
                             size: entry.size,
+                            in_flight_attempts: 0,
                         },
                     ));
                 }
@@ -324,6 +801,7 @@ fn migrate_legacy_state(state: &mut QueueState) {
                         Stat {
                             mtime: entry.mtime,
                             size: entry.size,
+                            in_flight_attempts: 0,
                         },
                     ));
                 }
@@ -343,7 +821,7 @@ fn migrate_legacy_state(state: &mut QueueState) {
 /// 只是个"能省则省"的进度缓存，丢了大不了重新识别一遍，不该拖累索引整体可用性。
 fn load_state(index_dir: &Path) -> QueueState {
     let path = queue_path(index_dir);
-    match std::fs::read(&path) {
+    let mut state = match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<QueueState>(&bytes) {
             Ok(mut state) => {
                 migrate_legacy_state(&mut state);
@@ -361,17 +839,75 @@ fn load_state(index_dir: &Path) -> QueueState {
             }
         },
         Err(_) => QueueState::default(),
+    };
+
+    // 吸收上次进程在 WinRT 解码/识别途中硬崩溃遗留的 `<stem>-ocr-inflight.json` 账本：
+    // 仅对崩溃瞬间真正处于 `in_winrt == true` 的条目递增 `in_flight_attempts`，
+    // 并先将更新后的崩溃计数原子写回 `<stem>-ocr-queue.json`，再移除 sidecar。
+    let sidecar_path = inflight_path(index_dir);
+    if let Ok(sidecar_bytes) = std::fs::read(&sidecar_path) {
+        let mut mutated = false;
+        if let Ok(sidecar) = serde_json::from_slice::<InflightSidecar>(&sidecar_bytes) {
+            for (crash_key, rec) in sidecar.entries {
+                let crash_path = Path::new(&crash_key);
+                let already_processed = state.processed.iter().any(|(k, p)| {
+                    p.mtime == rec.mtime
+                        && p.size == rec.size
+                        && (k == &crash_key
+                            || crate::meta::lexical_same_path(Path::new(k), crash_path))
+                });
+                if already_processed {
+                    continue;
+                }
+                if let Some(stat) = state.pending.get_mut(&crash_key) {
+                    if stat.mtime == rec.mtime && stat.size == rec.size {
+                        stat.in_flight_attempts = stat.in_flight_attempts.saturating_add(1);
+                        mutated = true;
+                    }
+                    continue;
+                }
+                if let Some((_, stat)) = state
+                    .pending
+                    .iter_mut()
+                    .find(|(k, _)| crate::meta::lexical_same_path(Path::new(k), crash_path))
+                {
+                    if stat.mtime == rec.mtime && stat.size == rec.size {
+                        stat.in_flight_attempts = stat.in_flight_attempts.saturating_add(1);
+                        mutated = true;
+                    }
+                    continue;
+                }
+                if crate::cloud::path_exists_no_follow(crash_path) {
+                    state.pending.insert(
+                        crash_key,
+                        Stat {
+                            mtime: rec.mtime,
+                            size: rec.size,
+                            in_flight_attempts: 1,
+                        },
+                    );
+                    mutated = true;
+                }
+            }
+        }
+        if mutated
+            && let Ok(bytes) = serialize_queue_state(&state)
+            && crate::meta::atomic_write_file(&path, &bytes).is_ok()
+        {
+            let _ = std::fs::remove_file(&sidecar_path);
+        } else if !mutated {
+            let _ = std::fs::remove_file(&sidecar_path);
+        }
     }
+
+    state
 }
 
+#[cfg(test)]
 fn save_state(index_dir: &Path, state: &QueueState) -> Result<()> {
     let path = queue_path(index_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec(state)?;
-    std::fs::write(&path, bytes).context("写 OCR 队列状态失败")?;
-    Ok(())
+    let bytes = serialize_queue_state(state)?;
+    crate::meta::atomic_write_file(&path, &bytes).context("写 OCR 队列状态失败")
 }
 
 #[cfg(test)]
@@ -384,9 +920,14 @@ mod tests {
         let index_dir = dir.path().join("index");
 
         let mut state = QueueState::default();
-        state
-            .pending
-            .insert("C:\\shots\\a.png".to_string(), Stat { mtime: 1, size: 2 });
+        state.pending.insert(
+            "C:\\shots\\a.png".to_string(),
+            Stat {
+                mtime: 1,
+                size: 2,
+                in_flight_attempts: 0,
+            },
+        );
         state.processed.insert(
             "C:\\shots\\b.png".to_string(),
             Processed {
@@ -693,5 +1234,284 @@ mod tests {
         assert!(q.is_failed(&failed_img, 100, 3));
         assert!(!q.is_failed(&failed_img, 101, 3));
         assert!(!q.is_failed(&ok_img, 200, 3));
+    }
+
+    #[test]
+    fn compact_preserves_offline_registered_root_cache_and_singleton_folds_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("IndexDir");
+        if cfg!(windows) {
+            let lower = dir.path().join("indexdir");
+            let a = OcrQueue::for_index_dir(&index_dir);
+            let b = OcrQueue::for_index_dir(&lower);
+            assert!(
+                Arc::ptr_eq(&a, &b),
+                "Windows 下不同大小写的 index_dir 必须命中同一个 OcrQueue 单例"
+            );
+        }
+
+        let online_root = dir.path().join("online_root");
+        std::fs::create_dir_all(&online_root).unwrap();
+        let online_kept = online_root.join("kept.png");
+        let online_deleted = online_root.join("deleted.png");
+        std::fs::write(&online_kept, b"img").unwrap();
+        std::fs::write(&online_deleted, b"img").unwrap();
+
+        // 模拟当前已拔出的外接盘注册根（目录在磁盘不存在，但仍在 registered_roots 中）。
+        let offline_root = dir.path().join("offline_external_drive_root");
+        let offline_img = offline_root.join("trip_photo.png");
+        let unregistered_img = dir.path().join("unregistered").join("orphan.png");
+
+        let queue = OcrQueue::for_index_dir(&index_dir);
+        queue.mark_processed(online_kept.clone(), 1, 3, "在线保留".to_string());
+        queue.mark_processed(online_deleted.clone(), 1, 3, "在线已删".to_string());
+        queue.mark_processed(offline_img.clone(), 2, 5, "离线盘宝贵缓存".to_string());
+        queue.mark_processed(unregistered_img.clone(), 3, 7, "未注册根缓存".to_string());
+
+        std::fs::remove_file(&online_deleted).unwrap();
+        queue.compact(&[online_root.clone(), offline_root.clone()]);
+
+        assert_eq!(
+            queue.cached_content(&online_kept, 1, 3).as_deref(),
+            Some("在线保留")
+        );
+        assert!(
+            queue.cached_content(&online_deleted, 1, 3).is_none(),
+            "在线根下已删除文件的缓存应被淘汰"
+        );
+        assert_eq!(
+            queue.cached_content(&offline_img, 2, 5).as_deref(),
+            Some("离线盘宝贵缓存"),
+            "离线已注册根下的 OCR 缓存必须完整保留"
+        );
+        assert!(
+            queue.cached_content(&unregistered_img, 3, 7).is_none(),
+            "不属于任何已注册根的缓存应被淘汰"
+        );
+
+        // remove_path / remove_prefix / cancel_pending_prefix 回归验证
+        let sub_dir = online_root.join("SubAlbum");
+        let sub_img = sub_dir.join("pic.png");
+        queue.enqueue(sub_img.clone(), 10, 20);
+        queue.mark_processed(sub_img.clone(), 10, 20, "相册文字".to_string());
+        assert!(queue.cancel_pending_prefix(&sub_dir));
+        assert_eq!(queue.pending_len(), 0);
+        assert!(
+            queue.cached_content(&sub_img, 10, 20).is_some(),
+            "cancel_pending_prefix 只取消待处理项，不删已识别缓存"
+        );
+        assert!(queue.remove_prefix(&sub_dir));
+        assert!(
+            queue.cached_content(&sub_img, 10, 20).is_none(),
+            "remove_prefix 应彻底清理子树缓存"
+        );
+        assert!(queue.remove_path(&online_kept));
+        assert!(queue.cached_content(&online_kept, 1, 3).is_none());
+    }
+
+    #[test]
+    fn in_flight_items_persist_across_save_and_poison_pills_quarantine_without_false_positive_on_stop()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("index");
+        let poison = dir.path().join("poison.png");
+        let healthy = dir.path().join("healthy.png");
+
+        // 第 1 轮：pop_next 取出 poison 与 healthy，poison 处于 WinRT 途中发生硬崩溃（未 mark_processed/requeue），
+        // healthy 则是收到优雅 stop 调用了 requeue_cancelled。
+        {
+            let q1 = OcrQueue::for_index_dir(&index_dir);
+            q1.enqueue(poison.clone(), 10, 100);
+            q1.enqueue(healthy.clone(), 20, 200);
+            assert!(q1.is_pending(&poison, 10, 100));
+
+            let mut popped = Vec::new();
+            while let PopOutcome::Job {
+                path,
+                mtime,
+                size,
+                prior_crashes,
+            } = q1.pop_next()
+            {
+                assert_eq!(prior_crashes, 0);
+                // 出队在途期间 is_pending 仍应返回 true，防止 reconcile 重复入队
+                assert!(q1.is_pending(&path, mtime, size));
+                popped.push((path, mtime, size));
+            }
+            assert_eq!(popped.len(), 2);
+            for (path, mtime, size) in popped {
+                if path == healthy {
+                    q1.requeue_cancelled(path, mtime, size);
+                }
+            }
+            // 落盘：在途未完成的 poison 也必须写回磁盘 pending（避免 USN 快车道永久丢任务），且记 1 次在途中断；
+            // 优雅取消退回的 healthy 则保持 in_flight_attempts == 0。
+            q1.save().unwrap();
+        }
+        OcrQueue::evict(&index_dir);
+
+        // 第 2 轮重启：poison 已累计 1 次硬崩（仍允许再试 1 次），healthy 为 0 次。
+        {
+            let loaded1 = load_state(&index_dir);
+            assert_eq!(
+                loaded1.pending.len(),
+                2,
+                "在途未落库任务必须在磁盘 JSON pending 中完整保留"
+            );
+            assert_eq!(loaded1.pending[&key_of(&poison)].in_flight_attempts, 1);
+            assert_eq!(loaded1.pending[&key_of(&healthy)].in_flight_attempts, 0);
+
+            let q2 = OcrQueue::for_index_dir(&index_dir);
+            // 模拟 poison 第 2 次进入 WinRT 再次硬崩溃，healthy 再次被优雅 stop 取消
+            let mut popped2 = Vec::new();
+            while let PopOutcome::Job {
+                path,
+                mtime,
+                size,
+                prior_crashes,
+            } = q2.pop_next()
+            {
+                popped2.push((path, mtime, size, prior_crashes));
+            }
+            let mut saw_poison = false;
+            for (path, mtime, size, prior_crashes) in popped2 {
+                if path == poison {
+                    assert_eq!(prior_crashes, 1);
+                    saw_poison = true;
+                } else if path == healthy {
+                    assert_eq!(prior_crashes, 0);
+                    q2.requeue_cancelled(path, mtime, size);
+                }
+            }
+            assert!(saw_poison);
+            q2.save().unwrap();
+        }
+        OcrQueue::evict(&index_dir);
+
+        // 第 3 轮重启：poison 已连续 2 次硬崩溃达到阈值，出队时必须直接自动隔离为 Failed，不再进入 WinRT；
+        // 而经历了 2 次正常优雅退出的 healthy 毫发无损正常出队处理！
+        {
+            let q3 = OcrQueue::for_index_dir(&index_dir);
+            let mut jobs = Vec::new();
+            let mut quarantined = Vec::new();
+            loop {
+                match q3.pop_next() {
+                    PopOutcome::Job {
+                        path,
+                        mtime,
+                        size,
+                        prior_crashes,
+                    } => {
+                        jobs.push((path.clone(), prior_crashes));
+                        q3.mark_processed(path, mtime, size, "healthy_text".to_string());
+                    }
+                    PopOutcome::Quarantined { path } => quarantined.push(path),
+                    PopOutcome::Empty => break,
+                }
+            }
+            assert_eq!(
+                quarantined,
+                vec![poison.clone()],
+                "毒丸文件必须在第 3 次尝试前自动熔断隔离"
+            );
+            assert_eq!(
+                jobs,
+                vec![(healthy.clone(), 0)],
+                "优雅重启过的文件不得被误杀"
+            );
+            assert!(
+                q3.is_failed(&poison, 10, 100),
+                "毒丸文件必须落盘为 Failed 状态"
+            );
+            assert_eq!(
+                q3.cached_content(&healthy, 20, 200).as_deref(),
+                Some("healthy_text")
+            );
+        }
+    }
+
+    #[test]
+    fn multi_worker_rapid_good_then_poison_crash_never_misattributes_to_good_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join("index");
+        let good = dir.path().join("good.png");
+        let poison = dir.path().join("poison.png");
+        std::fs::write(&good, b"good").unwrap();
+        std::fs::write(&poison, b"poison").unwrap();
+
+        // 初始入队落盘（模拟 rebuild_index / reconcile 已保存初始 pending）
+        {
+            let q0 = OcrQueue::for_index_dir(&index_dir);
+            q0.enqueue(good.clone(), 100, 4);
+            q0.enqueue(poison.clone(), 200, 6);
+            q0.save().unwrap();
+        }
+        OcrQueue::evict(&index_dir);
+
+        // 连续模拟 2 次多 worker 毫秒级并发：
+        // Worker 1 取出 good.png 并迅速完成 WinRT 阶段（finish_winrt_stage，尚在内存批次等待 commit，未调 queue.save()）；
+        // <1ms 后 Worker 2 取出 poison.png 进入 WinRT 并立即触发原生段错误硬崩（同样未调 queue.save()）。
+        for expected_prior in [0u8, 1u8] {
+            let q = OcrQueue::for_index_dir(&index_dir);
+            let mut saw_good = false;
+            let mut saw_poison = false;
+            while let PopOutcome::Job {
+                path,
+                mtime,
+                size,
+                prior_crashes,
+            } = q.pop_next()
+            {
+                if path == good {
+                    assert_eq!(
+                        prior_crashes, 0,
+                        "已完成 WinRT 阶段的正常图片绝不能被栽赃累加崩溃计数"
+                    );
+                    q.finish_winrt_stage(&path, mtime, size);
+                    saw_good = true;
+                } else if path == poison {
+                    assert_eq!(prior_crashes, expected_prior);
+                    saw_poison = true;
+                }
+            }
+            assert!(saw_good && saw_poison);
+            // 注意：此处故意不调用 q.save()，直接模拟进程在 poison.png 的 WinRT 调用中瞬间硬崩溃！
+            OcrQueue::evict(&index_dir);
+        }
+
+        // 第 3 次重启：poison.png 必须已累计 2 次硬崩溃并自动熔断隔离为 Failed；
+        // good.png 必须保持 prior_crashes == 0 正常出队完成处理！
+        let q_final = OcrQueue::for_index_dir(&index_dir);
+        let mut jobs = Vec::new();
+        let mut quarantined = Vec::new();
+        loop {
+            match q_final.pop_next() {
+                PopOutcome::Job {
+                    path,
+                    mtime,
+                    size,
+                    prior_crashes,
+                } => {
+                    jobs.push((path.clone(), prior_crashes));
+                    q_final.finish_winrt_stage(&path, mtime, size);
+                    q_final.mark_processed(path, mtime, size, "good_ocr".to_string());
+                }
+                PopOutcome::Quarantined { path } => quarantined.push(path),
+                PopOutcome::Empty => break,
+            }
+        }
+        q_final.save().unwrap();
+
+        assert_eq!(quarantined, vec![poison.clone()]);
+        assert_eq!(jobs, vec![(good.clone(), 0)]);
+        assert!(q_final.is_failed(&poison, 200, 6));
+        assert_eq!(
+            q_final.cached_content(&good, 100, 4).as_deref(),
+            Some("good_ocr")
+        );
+        assert!(
+            !inflight_path(&index_dir).exists(),
+            "全部 WinRT 在途任务结束后不应残留 -ocr-inflight.json"
+        );
     }
 }

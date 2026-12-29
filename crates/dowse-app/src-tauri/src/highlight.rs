@@ -60,33 +60,147 @@ pub fn segments_from_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<TextSegm
     segments
 }
 
-/// 文件名高亮：对查询词做大小写不敏感的子串匹配。
-///
-/// 这是展示层的轻量匹配，不是 dowse 的搜索相关性逻辑——文件名字段
-/// 走的是 jieba 分词索引，但索引不回传"这个词命中了文件名的哪里"，
-/// 而浮窗结果行必须让文件名里的命中词跟内容摘要一样高亮（验收清单第 2 条），
-/// 所以在 UI 层用查询词直接对文件名做子串定位，够用且实现成本低。
-pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
-    let terms: Vec<String> = query_str
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，'))
-        .filter_map(|raw| {
-            let raw = raw.trim();
-            if raw.is_empty() || raw == "OR" || raw == "NOT" || raw.starts_with('-') {
-                return None;
+/// 引号感知的顶层查询切词：引号外的空白与逗号（`,` / `，`）作为分隔符，
+/// 成对双引号内部的空格和逗号保持在同一个 token 内（例如 `text:"dark mode"`、`-"draft v2"`）。
+fn tokenize_query_quote_aware(query_str: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    let mut has = false;
+    for ch in query_str.chars() {
+        if ch == '"' {
+            in_quote = !in_quote;
+            cur.push(ch);
+            has = true;
+        } else if !in_quote && (ch.is_whitespace() || matches!(ch, ',' | '，')) {
+            if has {
+                out.push(std::mem::take(&mut cur));
+                has = false;
             }
-            if let Some((field, _)) = raw.split_once(':')
-                && matches!(
-                    field.to_ascii_lowercase().as_str(),
-                    "text" | "content" | "mtime" | "size" | "path" | "ext"
-                )
-            {
-                return None;
-            }
-            let cleaned = raw.trim_matches('"').to_lowercase();
-            (!cleaned.is_empty()).then_some(cleaned)
-        })
-        .collect();
+        } else {
+            cur.push(ch);
+            has = true;
+        }
+    }
+    if has {
+        out.push(cur);
+    }
+    out
+}
 
+fn is_dash_exclusion_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix('-') else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('-') {
+        return false;
+    }
+    let bytes = rest.as_bytes();
+    !(bytes[0].is_ascii_digit()
+        || (bytes[0] == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit)))
+}
+
+fn is_sql_not_follower(next_token: &str) -> bool {
+    let cleaned = next_token.trim_matches(|c: char| matches!(c, '(' | ')' | ';' | ',' | '"'));
+    matches!(cleaned.to_ascii_uppercase().as_str(), "NULL" | "EXISTS")
+}
+
+fn is_non_name_field_operator(token: &str) -> bool {
+    let Some((field, _)) = token.split_once(':') else {
+        return false;
+    };
+    !field.is_empty()
+        && field.bytes().all(|b| b.is_ascii_alphabetic())
+        && matches!(
+            field.to_ascii_lowercase().as_str(),
+            "text" | "content" | "mtime" | "size" | "path" | "ext"
+        )
+}
+
+fn extract_highlight_terms(query_str: &str) -> Vec<String> {
+    let tokens = tokenize_query_quote_aware(query_str);
+    let mut terms = Vec::with_capacity(tokens.len());
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let raw = tokens[idx].trim();
+        idx += 1;
+        if raw.is_empty() || raw == "OR" {
+            continue;
+        }
+        if raw == "NOT" {
+            if let Some(next) = tokens.get(idx)
+                && !is_sql_not_follower(next)
+            {
+                idx += 1;
+            }
+            continue;
+        }
+        if is_dash_exclusion_token(raw) || is_non_name_field_operator(raw) {
+            continue;
+        }
+        let cleaned = raw.trim_matches('"').trim().to_lowercase();
+        if !cleaned.is_empty() {
+            terms.push(cleaned);
+        }
+    }
+    terms
+}
+
+struct LowercaseMapping {
+    lower: String,
+    /// `lower` 中每个 UTF-8 字节对应的原串字符起始字节偏移。
+    byte_to_orig_start: Vec<usize>,
+    /// `lower` 中每个 UTF-8 字节对应的原串字符结束字节偏移。
+    byte_to_orig_end: Vec<usize>,
+    /// 该 `lower` 字节是否恰为某个原串字符展开后的首字节（防止命中 `'İ'` 展开出的孤立组合点符）。
+    is_orig_char_start: Vec<bool>,
+}
+
+impl LowercaseMapping {
+    fn build(text: &str) -> Self {
+        let mut lower = String::with_capacity(text.len());
+        let mut byte_to_orig_start = Vec::with_capacity(text.len());
+        let mut byte_to_orig_end = Vec::with_capacity(text.len());
+        let mut is_orig_char_start = Vec::with_capacity(text.len());
+
+        for (orig_start, ch) in text.char_indices() {
+            let orig_end = orig_start + ch.len_utf8();
+            let lower_start = lower.len();
+            for lc in ch.to_lowercase() {
+                lower.push(lc);
+            }
+            let added = lower.len() - lower_start;
+            for offset in 0..added {
+                byte_to_orig_start.push(orig_start);
+                byte_to_orig_end.push(orig_end);
+                is_orig_char_start.push(offset == 0);
+            }
+        }
+
+        Self {
+            lower,
+            byte_to_orig_start,
+            byte_to_orig_end,
+            is_orig_char_start,
+        }
+    }
+
+    fn map_range(&self, lower_start: usize, lower_end: usize) -> Option<Range<usize>> {
+        if lower_start >= lower_end || lower_end > self.lower.len() {
+            return None;
+        }
+        if !self.is_orig_char_start[lower_start] {
+            return None;
+        }
+        let orig_start = self.byte_to_orig_start[lower_start];
+        let orig_end = self.byte_to_orig_end[lower_end - 1];
+        (orig_start < orig_end).then_some(orig_start..orig_end)
+    }
+}
+
+/// 文件名高亮：对查询词做大小写不敏感的子串匹配（精确维护 Unicode 大小写折叠字节映射）。
+pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
+    let terms = extract_highlight_terms(query_str);
     if terms.is_empty() {
         return vec![TextSegment {
             text: name.to_string(),
@@ -94,7 +208,7 @@ pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
         }];
     }
 
-    let lower = name.to_lowercase();
+    let mapped = LowercaseMapping::build(name);
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for term in &terms {
         if term.is_empty() {
@@ -102,14 +216,22 @@ pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
         }
         let before_len = ranges.len();
         let mut cursor = 0usize;
-        while cursor < lower.len() {
-            let Some(pos) = lower[cursor..].find(term.as_str()) else {
+        while cursor < mapped.lower.len() {
+            let Some(pos) = mapped.lower[cursor..].find(term.as_str()) else {
                 break;
             };
             let start = cursor + pos;
             let end = start + term.len();
-            ranges.push(start..end);
-            cursor = end.max(start + 1);
+            if let Some(orig_range) = mapped.map_range(start, end) {
+                ranges.push(orig_range);
+                cursor = end;
+            } else {
+                let step = mapped.lower[start..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+                cursor = start + step;
+            }
         }
         // 字面优先：仅当纯 ASCII 字母查询词未命中字面字符时，回退检查文件名汉字拼音区间。
         if ranges.len() == before_len && term.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -217,6 +339,68 @@ mod tests {
 
         let body_only = highlight_name("dog_and_cat.png", "text:dog, content:cat");
         assert!(body_only.iter().all(|s| !s.highlighted));
+    }
+
+    #[test]
+    fn highlight_name_skips_quoted_operators_and_exclusions_without_tail_leak() {
+        // RED-SRCH-07: 带空格的引号操作符与排除短语绝不能把后半截词泄漏到文件名高亮。
+        let segs = highlight_name(
+            "dark_mode_draft_v2_docs.md",
+            r#"text:"dark mode" -"draft v2" path:"my docs" NOT "mode""#,
+        );
+        assert!(
+            segs.iter().all(|s| !s.highlighted),
+            "quoted operator/exclusion tails leaked into highlight: {segs:?}"
+        );
+
+        let mixed = highlight_name(
+            "dark_mode_draft_v2_plan.md",
+            r#"text:"dark mode" -"draft v2" plan"#,
+        );
+        let hl: Vec<&str> = mixed
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl, vec!["plan"]);
+    }
+
+    #[test]
+    fn highlight_name_preserves_exact_utf8_offsets_under_unicode_case_folding() {
+        // 1) 'İ' (U+0130, 2B -> "i\u{307}" 3B)
+        let turkish = highlight_name("İİİ_限流方案.md", "限流");
+        let hl_turkish: Vec<&str> = turkish
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_turkish, vec!["限流"]);
+
+        let single_i_dot = highlight_name("İ_限流.md", "限流");
+        let hl_single: Vec<&str> = single_i_dot
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_single, vec!["限流"]);
+
+        // 2) 'K' (U+212A Kelvin Sign, 3B -> 'k' 1B)
+        let kelvin = highlight_name("Kelvin_限流方案.md", "kelvin 限流");
+        let hl_kelvin: Vec<&str> = kelvin
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_kelvin, vec!["Kelvin", "限流"]);
+
+        // 3) 'ẞ' (U+1E9E Capital Sharp S, 3B -> "ß" 2B)
+        let sharp_s = highlight_name("GROẞE_限流方案.md", "große 方案");
+        let hl_sharp_s: Vec<&str> = sharp_s
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(hl_sharp_s, vec!["GROẞE", "方案"]);
     }
 
     #[test]

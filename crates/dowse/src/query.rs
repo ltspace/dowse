@@ -200,24 +200,62 @@ fn split_field(token: &str) -> Option<(String, &str)> {
     Some((field.to_ascii_lowercase(), &token[colon + 1..]))
 }
 
-/// 一个 token 是不是操作符（用来判断整串要不要走结构化解析）。
+/// 判定一个以 `-` 开头的词项是否为排除操作符，若是则返回剥去前导 `-` 后的被排除内容。
 ///
-/// 注意大小写规则：`OR` / `NOT` **只有大写**才算操作符，小写 `or` / `not` 当普通词
-/// （英文文本里 or/not 太常见，大写才当连接词最不容易误伤）。`-词` 的前导减号、
-/// 以及 `path:` / `mtime:` / `size:` 三个已知字段前缀也都算操作符。
-fn is_operator_token(token: &str) -> bool {
-    if token == "OR" || token == "NOT" {
-        return true;
+/// 豁免两类常见代码/命令行字面量，不误判为反选排除：
+/// - 单独 `-` 或 CLI 双连字符参数（如 `--goto`、`--no-bundle`、`---`）；
+/// - 负数字面量（`-` 后紧跟 ASCII 数字或 `.数字`，如 `-1`、`-42.5`、`-.5`）。
+pub(crate) fn as_dash_exclusion(token: &str) -> Option<&str> {
+    let rest = token.strip_prefix('-')?;
+    if rest.is_empty() || rest.starts_with('-') {
+        return None;
     }
-    // 前导 `-` 且后面还有内容 → 排除操作符（单独一个 `-` 不算）。
-    if token.strip_prefix('-').is_some_and(|rest| !rest.is_empty()) {
-        return true;
+    let bytes = rest.as_bytes();
+    if bytes[0].is_ascii_digit()
+        || (bytes[0] == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit))
+    {
+        return None;
     }
-    matches!(
-        split_field(token),
-        Some((ref f, _))
-            if f == "path" || f == "mtime" || f == "size" || f == "text" || f == "content"
-    )
+    Some(rest)
+}
+
+/// 判断紧跟在大写 `NOT` 后面的词项是否属于 SQL / 代码固定搭配（如 `NOT NULL`、`NOT EXISTS`），
+/// 避免搜 `CREATE TABLE users NOT NULL` 时把包含 `NULL` 的文档反选排除。
+pub(crate) fn is_sql_not_follower(next_token: &str) -> bool {
+    let cleaned = next_token.trim_matches(|c: char| matches!(c, '(' | ')' | ';' | ','));
+    matches!(cleaned.to_ascii_uppercase().as_str(), "NULL" | "EXISTS")
+}
+
+/// 判断整串 token 序列里是否确实包含需要启用结构化解析的操作符。
+///
+/// 注意大小写规则：`OR` / `NOT` **只有大写**才算操作符，小写 `or` / `not` 当普通词；
+/// 但 `NOT NULL` / `NOT EXISTS` 豁免为普通内容词；`--flag` 与 `-1` 负数同样不算排除操作符。
+fn has_any_operator(tokens: &[String]) -> bool {
+    for (idx, token) in tokens.iter().enumerate() {
+        if token == "OR" {
+            return true;
+        }
+        if token == "NOT" {
+            if tokens
+                .get(idx + 1)
+                .is_some_and(|next| is_sql_not_follower(next))
+            {
+                continue;
+            }
+            return true;
+        }
+        if as_dash_exclusion(token).is_some() {
+            return true;
+        }
+        if matches!(
+            split_field(token),
+            Some((ref f, _))
+                if f == "path" || f == "mtime" || f == "size" || f == "text" || f == "content"
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 剥掉操作数两端配对的双引号，返回（内层文本, 是否原本带引号）。
@@ -232,7 +270,7 @@ fn unquote(s: &str) -> (String, bool) {
 /// 解析查询串里的内联操作符。无操作符时返回 `has_operators: false`，让调用方走老路径。
 pub(crate) fn parse(query: &str) -> Result<Parsed> {
     let tokens = tokenize(query);
-    if !tokens.iter().any(|t| is_operator_token(t)) {
+    if !has_any_operator(&tokens) {
         // 没有任何操作符：不做结构化拆分，交回调用方按老逻辑整串解析，保证向后兼容。
         return Ok(Parsed {
             has_operators: false,
@@ -281,9 +319,13 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
         let tok = tokens[i];
         i += 1;
 
-        // NOT 词：吃掉后面一个 token 作为排除项（保留引号交给 QueryParser 处理短语）。
+        // NOT 词：吃掉后面一个 token 作为排除项（保留引号交给上层处理短语）；
+        // 若后面紧跟 SQL `NULL` / `EXISTS`（如 `NOT NULL`），豁免为正向普通内容词。
         if tok == "NOT" {
             match tokens.get(i) {
+                Some(next) if is_sql_not_follower(next) => {
+                    g.content.push(tok.to_string());
+                }
                 Some(next) => {
                     g.excluded.push((*next).to_string());
                     i += 1;
@@ -293,19 +335,22 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
             continue;
         }
 
-        // -词：前导减号排除。单独一个 `-` 不是操作数，忽略。
-        if let Some(rest) = tok.strip_prefix('-')
-            && !rest.is_empty()
-        {
+        // -词：前导减号排除（排除单独 `-`、`--flag` 双连字符参数与 `-1` 负数）。
+        if let Some(rest) = as_dash_exclusion(tok) {
             g.excluded.push(rest.to_string());
             continue;
         }
 
-        // 已知字段前缀。ext: 等未知字段一律落回内容词，原样交给 QueryParser
-        // （tantivy 本来就支持 `字段:词`，`ext:md` 这类既有写法保持不变）。
+        // 已知字段前缀。当同组包含其它词项且冒号右侧为空（即代码字面量 `size: u64`、
+        // `mtime: i64`、`path: &Path`、`text: &str`、`content: String`）时，剥掉冒号当作普通词；
+        // 孤立无参的 `path:` / `text:` 或显式非法参数（如 `size:>10xyz`、`path:""`）继续报错。
         if let Some((field, rest)) = split_field(tok) {
             match field.as_str() {
                 "path" => {
+                    if rest.is_empty() && tokens.len() >= 2 {
+                        g.content.push(field);
+                        continue;
+                    }
                     let (operand, phrase) = unquote(rest);
                     if operand.trim().is_empty() {
                         bail!("path: 后面要跟路径关键词，例如 `path:报告` 或 `path:\"我的 文档\"`");
@@ -314,6 +359,10 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                     continue;
                 }
                 "text" | "content" => {
+                    if rest.is_empty() && tokens.len() >= 2 {
+                        g.content.push(field);
+                        continue;
+                    }
                     let (operand, phrase) = unquote(rest);
                     if operand.trim().is_empty() {
                         bail!(
@@ -324,10 +373,18 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                     continue;
                 }
                 "mtime" => {
+                    if rest.is_empty() && tokens.len() >= 2 {
+                        g.content.push(field);
+                        continue;
+                    }
                     g.mtimes.push(parse_date_bound(rest)?);
                     continue;
                 }
                 "size" => {
+                    if rest.is_empty() && tokens.len() >= 2 {
+                        g.content.push(field);
+                        continue;
+                    }
                     g.sizes.push(parse_size_bound(rest)?);
                     continue;
                 }
@@ -374,6 +431,9 @@ fn parse_date_bound(operand: &str) -> Result<DateBound> {
         [y, m] => (parse_num(y)?, parse_num(m)?, 1, false),
         _ => bail!(bad()),
     };
+    if !(1..=9999).contains(&year) {
+        bail!("日期 \"{date_str}\" 的年份要在 1..=9999 之间");
+    }
     if !(1..=12).contains(&month) {
         bail!("日期 \"{date_str}\" 的月份要在 1..=12 之间");
     }
@@ -382,18 +442,19 @@ fn parse_date_bound(operand: &str) -> Result<DateBound> {
         bail!("日期 \"{date_str}\" 的日要在 1..={dim} 之间");
     }
 
-    let start_ms = date_to_ms(year, month as u32, day as u32);
+    let overflow_err = || anyhow::anyhow!("日期 \"{date_str}\" 超出有效时间戳范围");
+    let start_ms = checked_date_to_ms(year, month as u32, day as u32).ok_or_else(overflow_err)?;
     // 同一天/同一月的"下一格"起点：有日就 +1 天（UTC 下一天恒为 86_400_000 毫秒，
     // 没有夏令时/闰秒的坑），没日就跳到次月 1 号。
     let next_ms = if has_day {
-        start_ms + MS_PER_DAY
+        start_ms.checked_add(MS_PER_DAY).ok_or_else(overflow_err)?
     } else {
         let (ny, nm) = if month == 12 {
-            (year + 1, 1)
+            (year.checked_add(1).ok_or_else(overflow_err)?, 1)
         } else {
             (year, month as u32 + 1)
         };
-        date_to_ms(ny, nm, 1)
+        checked_date_to_ms(ny, nm, 1).ok_or_else(overflow_err)?
     };
     Ok(DateBound {
         cmp,
@@ -468,17 +529,29 @@ fn is_leap(year: i64) -> bool {
 /// 的口径一致。用 Howard Hinnant 的 days_from_civil 算法直接算"距纪元的天数"，
 /// 不引入 chrono/time 依赖——只做日期到时间戳的定点换算，一个纯算术函数足够，
 /// 没必要为此多背一个日期库。
-fn date_to_ms(year: i64, month: u32, day: u32) -> i64 {
+fn checked_date_to_ms(year: i64, month: u32, day: u32) -> Option<i64> {
     let m = month as i64;
     let d = day as i64;
     // 把 1、2 月算作上一年的 13、14 月，好让 2 月的闰日落在"年末"，公式更规整。
-    let y = if m <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400; // [0, 399]
+    let y = if m <= 2 { year.checked_sub(1)? } else { year };
+    let era = (if y >= 0 { y } else { y.checked_sub(399)? }) / 400;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?; // [0, 399]
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // [0, 365]
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
-    let days = era * 146097 + doe - 719468; // 距 1970-01-01 的天数
-    days * MS_PER_DAY
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe / 4)?
+        .checked_sub(yoe / 100)?
+        .checked_add(doy)?; // [0, 146096]
+    let days = era
+        .checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)?; // 距 1970-01-01 的天数
+    days.checked_mul(MS_PER_DAY)
+}
+
+#[cfg(test)]
+fn date_to_ms(year: i64, month: u32, day: u32) -> i64 {
+    checked_date_to_ms(year, month, day).expect("valid test date")
 }
 
 #[cfg(test)]
@@ -671,5 +744,54 @@ mod tests {
     fn only_connectives_errors() {
         // 只有 NOT 缺被排除词、或只有 OR，都不是有效查询。
         assert!(parse("NOT").is_err());
+    }
+
+    #[test]
+    fn colon_space_code_literals_cli_flags_negative_numbers_sql_not_null_and_year_overflow() {
+        for (q, expected_words) in [
+            ("size: u64", vec!["size", "u64"]),
+            ("mtime: i64", vec!["mtime", "i64"]),
+            ("path: &Path", vec!["path", "&Path"]),
+            ("text: &str", vec!["text", "&str"]),
+            ("content: String", vec!["content", "String"]),
+        ] {
+            let parsed = parse(q).unwrap();
+            assert!(parsed.has_operators);
+            assert_eq!(parsed.groups.len(), 1);
+            assert_eq!(parsed.groups[0].content, expected_words, "query={q}");
+        }
+
+        // CLI 双连字符、负数字面量、SQL NOT NULL / NOT EXISTS 不应误识别为反选排除
+        for plain in [
+            "code --goto",
+            "build --no-bundle",
+            "return -1",
+            "delta -42.5",
+            "CREATE TABLE users NOT NULL",
+            "CREATE TABLE IF NOT EXISTS users",
+            "col NOT null",
+        ] {
+            let parsed = parse(plain).unwrap();
+            assert!(
+                !parsed.has_operators,
+                "查询 {plain:?} 不应被误判为排除操作符"
+            );
+        }
+
+        // 与其它操作符同组时，--goto / -1 / NOT NULL 同样进入正向 content 而非 excluded
+        let mixed = parse("CREATE TABLE users NOT NULL --strict -1 -废弃").unwrap();
+        assert!(mixed.has_operators);
+        assert_eq!(
+            mixed.groups[0].content,
+            vec!["CREATE", "TABLE", "users", "NOT", "NULL", "--strict", "-1"]
+        );
+        assert_eq!(mixed.groups[0].excluded, vec!["废弃"]);
+
+        // 显式非法参数与极端年份溢出均安全返回 Err，绝不 panic
+        assert!(parse("size:>10xyz").is_err());
+        assert!(parse_date_bound(">300000000-01-01").is_err());
+        assert!(parse_date_bound(">9223372036854775807-12").is_err());
+        assert!(parse_date_bound("<0000-01-01").is_err());
+        assert!(parse_date_bound(">10000-01-01").is_err());
     }
 }

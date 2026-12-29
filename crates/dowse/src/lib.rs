@@ -121,8 +121,9 @@ pub use inspect::{
 };
 pub use meta::{
     IndexMetaState, RootOptions, active_tantivy_dir, all_root_options, assert_no_root_nesting,
-    cleanup_stale_generations, inspect_index_meta, registered_roots, root_options_for,
-    same_root_path, set_root_options,
+    cleanup_stale_generations, inspect_index_meta, is_writer_lock_busy, path_is_same_or_inside,
+    recoverable_roots_from_meta, registered_roots, root_options_for, same_root_path,
+    set_root_options,
 };
 pub use multi_search::{
     MAX_MULTI_SEARCH_QUERIES, MultiSearchHit, MultiSearchResult, QueryHitStat, RRF_K,
@@ -151,7 +152,8 @@ pub use status::{IndexStatus, index_status};
 pub use storage::{
     MigrationOutcome, StorageUsage, available_disk_bytes, cleanup_old_storage, is_storage_artifact,
     is_storage_location_available, measure_storage_usage, migrate_storage_files,
-    read_configured_storage_dir, resolve_index_dir,
+    read_configured_storage_dir, resolve_index_dir, try_read_configured_storage_dir,
+    try_resolve_index_dir,
 };
 pub use timeline::{RecentFileHit, RecentFilesOptions, RecentFilesPage};
 pub use updater::{BatchOutcome, IndexUpdater};

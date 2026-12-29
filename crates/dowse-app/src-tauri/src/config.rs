@@ -1,8 +1,15 @@
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const CONFIG_READ_RETRIES: usize = 4;
+const CONFIG_READ_RETRY_DELAY: Duration = Duration::from_millis(15);
 
 /// 落盘在 `%LOCALAPPDATA%\dowse\data\config.json`，独立于索引目录。
 /// 设计文档明确本里程碑不做设置界面——所有配置走托盘菜单和这个文件。
@@ -152,93 +159,290 @@ fn config_path() -> Result<PathBuf> {
 /// 因自定义盘符暂时断开而静默回退到系统盘；未配置时返回默认数据目录。
 pub fn current_storage_dir() -> Result<PathBuf> {
     let default_dir = default_storage_dir()?;
-    Ok(load()
-        .storage_dir
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(default_dir))
+    let cfg_path = default_dir.join("config.json");
+    Ok(dowse::try_read_configured_storage_dir(&cfg_path)?.unwrap_or(default_dir))
 }
 
 /// 当前生效的索引目录（`<storage_dir>\index`），跟 CLI / MCP 共享同一套
-/// `config.json` 解析口径。
+/// `config.json` 严格防静默回退解析口径。
 pub fn index_dir() -> Result<PathBuf> {
-    Ok(dowse::resolve_index_dir(&default_storage_dir()?))
+    dowse::try_resolve_index_dir(&default_storage_dir()?)
+}
+
+/// 严格从指定路径加载并解析 `AppConfig`：
+/// - 文件不存在（`NotFound`）→ `Ok(None)`；
+/// - 遇到瞬时共享读锁或并发半截读取时，做 `4 × 15ms` 短退避重试；
+/// - 重试后仍失败 → 返回 `Err`。
+fn try_load_from_path(path: &Path) -> Result<Option<AppConfig>> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..=CONFIG_READ_RETRIES {
+        match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<AppConfig>(&bytes) {
+                Ok(mut cfg) => {
+                    cfg.ui_scale = normalize_ui_scale(cfg.ui_scale);
+                    return Ok(Some(cfg));
+                }
+                Err(err) => {
+                    last_err = Some(
+                        anyhow::Error::new(err)
+                            .context(format!("解析配置文件 JSON 失败: {}", path.display())),
+                    );
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                last_err = Some(
+                    anyhow::Error::new(err)
+                        .context(format!("读取配置文件失败: {}", path.display())),
+                );
+            }
+        }
+        if attempt < CONFIG_READ_RETRIES {
+            std::thread::sleep(CONFIG_READ_RETRY_DELAY);
+        }
+    }
+    Err(last_err.expect("重试循环至少记录一次错误"))
+}
+
+/// 当完整 `AppConfig` 反序列化失败（例如用户手改某个非关键字段类型写错）但 JSON 对象仍合法时，
+/// 尽力抢救其中已配置的 `storage_dir`，防止自定义索引路径退回系统盘。
+fn salvage_storage_dir_from_path(path: &Path) -> Option<PathBuf> {
+    dowse::try_read_configured_storage_dir(path).ok().flatten()
+}
+
+/// 加载指定路径的配置并返回 `(cfg, load_failed_existing)`：
+/// 当文件存在但重试后仍读取/解析失败时，`load_failed_existing` 为 `true`，提醒 `ConfigState`
+/// 在后续窗口移动/搜索历史等自动落盘前先复核原文件，绝不盲目用空默认配置覆盖抹掉 `storage_dir`。
+fn load_with_status_from_path(path: &Path) -> (AppConfig, bool) {
+    match try_load_from_path(path) {
+        Ok(Some(cfg)) => (cfg, false),
+        Ok(None) => (AppConfig::default(), false),
+        Err(err) => {
+            crate::logging::log_warn(
+                "config",
+                &format!(
+                    "读取配置文件 {} 失败（已重试 {}×{}ms），暂用默认配置并保护磁盘已有 storage_dir: {err:#}",
+                    path.display(),
+                    CONFIG_READ_RETRIES,
+                    CONFIG_READ_RETRY_DELAY.as_millis()
+                ),
+            );
+            let fallback = AppConfig {
+                storage_dir: salvage_storage_dir_from_path(path),
+                ..AppConfig::default()
+            };
+            (fallback, true)
+        }
+    }
 }
 
 pub fn load() -> AppConfig {
     let Ok(path) = config_path() else {
         return AppConfig::default();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return AppConfig::default();
-    };
-    let mut cfg: AppConfig = serde_json::from_slice(&bytes).unwrap_or_default();
-    cfg.ui_scale = normalize_ui_scale(cfg.ui_scale);
-    cfg
+    load_with_status_from_path(&path).0
+}
+
+/// 严格原子写配置：同目录唯一临时文件 `.config.json.tmp.<pid>.<seq>` + `write_all` +
+/// `sync_all()` + 指数退避重试 `rename`。失败时清理临时文件并返回 `Err`，**绝不**回退到
+/// 原地截断 `std::fs::write`（防止进程崩溃或锁冲突截断出 0 字节配置丢失 `storage_dir`）。
+fn save_to_path(path: &Path, cfg: &AppConfig) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(cfg)?;
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    {
+        let mut file = std::fs::File::create(&tmp)
+            .with_context(|| format!("创建配置临时文件失败: {}", tmp.display()))?;
+        file.write_all(&bytes)
+            .with_context(|| format!("写入配置临时文件失败: {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("刷新配置临时文件失败: {}", tmp.display()))?;
+    }
+
+    let mut delay = Duration::from_millis(25);
+    let mut last_err = None;
+    for _ in 0..5 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
+                ) || matches!(err.raw_os_error(), Some(5 | 32)) =>
+            {
+                last_err = Some(err);
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err)
+                    .with_context(|| format!("原子替换配置文件失败: {}", path.display()));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.expect("重试循环至少记录一次错误"))
+        .with_context(|| format!("原子替换配置文件失败: {}", path.display()))
 }
 
 pub fn save(cfg: &AppConfig) -> Result<()> {
     let path = config_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(cfg)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &bytes).context("写配置临时文件失败")?;
-    std::fs::rename(&tmp, &path)
-        .or_else(|_| {
-            let _ = std::fs::remove_file(&tmp);
-            std::fs::write(&path, &bytes)
-        })
-        .context("写配置文件失败")?;
-    Ok(())
+    save_to_path(&path, cfg)
+}
+
+struct ConfigInner {
+    cfg: AppConfig,
+    /// 启动时配置文件存在但读取/解析失败；落盘前必须先重读恢复或拒绝盲目覆盖 `storage_dir`。
+    load_failed_existing: bool,
 }
 
 /// 进程内的配置缓存，避免每次读写都打开文件。
-pub struct ConfigState(pub Mutex<AppConfig>);
+pub struct ConfigState {
+    inner: Mutex<ConfigInner>,
+    custom_config_path: Option<PathBuf>,
+}
+
+impl Default for ConfigState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl ConfigState {
     pub fn new() -> Self {
-        Self(Mutex::new(load()))
+        let (cfg, load_failed_existing) = match config_path() {
+            Ok(path) => load_with_status_from_path(&path),
+            Err(_) => (AppConfig::default(), false),
+        };
+        Self {
+            inner: Mutex::new(ConfigInner {
+                cfg,
+                load_failed_existing,
+            }),
+            custom_config_path: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_path_for_test(path: PathBuf) -> Self {
+        let (cfg, load_failed_existing) = load_with_status_from_path(&path);
+        Self {
+            inner: Mutex::new(ConfigInner {
+                cfg,
+                load_failed_existing,
+            }),
+            custom_config_path: Some(path),
+        }
+    }
+
+    fn effective_path(&self) -> Result<PathBuf> {
+        match &self.custom_config_path {
+            Some(p) => Ok(p.clone()),
+            None => config_path(),
+        }
+    }
+
+    fn persist_locked(
+        &self,
+        guard: &mut ConfigInner,
+        explicit_storage_override: bool,
+    ) -> Result<()> {
+        let path = self.effective_path()?;
+        if guard.load_failed_existing {
+            match try_load_from_path(&path) {
+                Ok(Some(disk_cfg)) => {
+                    if !explicit_storage_override && guard.cfg.storage_dir.is_none() {
+                        guard.cfg.storage_dir = disk_cfg.storage_dir;
+                    }
+                    if guard.cfg.target_dir.is_none() {
+                        guard.cfg.target_dir = disk_cfg.target_dir;
+                    }
+                    guard.load_failed_existing = false;
+                }
+                Ok(None) => {
+                    guard.load_failed_existing = false;
+                }
+                Err(err) => {
+                    if !explicit_storage_override {
+                        if guard.cfg.storage_dir.is_none() {
+                            guard.cfg.storage_dir = salvage_storage_dir_from_path(&path);
+                        }
+                        crate::logging::log_warn(
+                            "config",
+                            &format!(
+                                "配置文件 {} 仍无法正常读取，拒绝用空默认配置覆盖写盘以保护已有 storage_dir: {err:#}",
+                                path.display()
+                            ),
+                        );
+                        bail!(
+                            "配置文件 {} 读取失败，已中止覆盖写入以保护已有 storage_dir: {err}",
+                            path.display()
+                        );
+                    }
+                    guard.load_failed_existing = false;
+                }
+            }
+        }
+        if self.custom_config_path.is_some() {
+            save_to_path(&path, &guard.cfg)
+        } else {
+            save(&guard.cfg)
+        }
     }
 
     pub fn get(&self) -> AppConfig {
-        self.0.lock().expect("config mutex poisoned").clone()
+        self.inner
+            .lock()
+            .expect("config mutex poisoned")
+            .cfg
+            .clone()
     }
 
     pub fn set_target_dir(&self, dir: PathBuf) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.target_dir = Some(dir);
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.target_dir = Some(dir);
+        self.persist_locked(&mut guard, false)
     }
 
     pub fn set_autostart_user_disabled(&self, disabled: bool) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.autostart_user_disabled = disabled;
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.autostart_user_disabled = disabled;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 设置面板"改键"落盘：传入的是已经被 `Shortcut::from_str` 验证过能解析
     /// 的字符串（见 `commands::set_hotkey` 里先解析、注册成功才写这里），
     /// 所以这层不再重复校验格式。
     pub fn set_hotkey(&self, hotkey: String) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.hotkey = hotkey;
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.hotkey = hotkey;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 设置面板"界面语言"落盘。取值合法性（auto/zh/en）由 `commands::set_lang`
     /// 把关，这层只管持久化。
     pub fn set_lang(&self, lang: String) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.lang = lang;
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.lang = lang;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 设置面板"外观主题"落盘（auto / light / dark），前端同时实时热切换。
     pub fn set_theme(&self, theme: String) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.theme = theme;
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.theme = theme;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 设置面板"自定义索引存储位置"落盘：`None` 或等于默认数据目录时统一存为
@@ -250,9 +454,9 @@ impl ConfigState {
                 .as_deref()
                 .is_some_and(|d| dowse::same_root_path(p, d))
         });
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.storage_dir = normalized;
-        save(&guard)
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.storage_dir = normalized;
+        self.persist_locked(&mut guard, true)
     }
 
     /// 持久化用户拖拽调整后的窗口逻辑尺寸（小于最小尺寸时拒绝写入，相同尺寸不重复落盘）。
@@ -261,66 +465,66 @@ impl ConfigState {
             width.max(crate::window_fx::MIN_WINDOW_WIDTH),
             height.max(crate::window_fx::MIN_WINDOW_HEIGHT),
         );
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        if guard.window_size == Some(clamped) {
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        if guard.cfg.window_size == Some(clamped) {
             return Ok(());
         }
-        guard.window_size = Some(clamped);
-        save(&guard)
+        guard.cfg.window_size = Some(clamped);
+        self.persist_locked(&mut guard, false)
     }
 
     /// 持久化用户拖动后的窗口物理像素坐标（`None` 表示重置回默认居中偏上位置）。
     pub fn set_window_position(&self, position: Option<(i32, i32)>) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        if guard.window_position == position {
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        if guard.cfg.window_position == position {
             return Ok(());
         }
-        guard.window_position = position;
-        save(&guard)
+        guard.cfg.window_position = position;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 持久化图钉常驻开关状态（相同值不重复落盘）。
     pub fn set_pinned(&self, pinned: bool) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        if guard.pinned == pinned {
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        if guard.cfg.pinned == pinned {
             return Ok(());
         }
-        guard.pinned = pinned;
-        save(&guard)
+        guard.cfg.pinned = pinned;
+        self.persist_locked(&mut guard, false)
     }
 
     /// 持久化规范化后的最近搜索历史（最新在前，相同列表不重复落盘）。
     pub fn set_search_history(&self, entries: Vec<String>) -> Result<Vec<String>> {
         let normalized = normalize_search_history(entries);
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        if guard.search_history == normalized {
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        if guard.cfg.search_history == normalized {
             return Ok(normalized);
         }
-        guard.search_history = normalized.clone();
-        save(&guard)?;
+        guard.cfg.search_history = normalized.clone();
+        self.persist_locked(&mut guard, false)?;
         Ok(normalized)
     }
 
     /// 持久化行号跳转编辑器选择；当显式传入 `custom_path` 时一并更新自定义程序路径，
     /// 切换回其它选项时不清空已记忆的 `custom_line_editor_path`。
     pub fn set_line_editor(&self, line_editor: String, custom_path: Option<PathBuf>) -> Result<()> {
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        guard.line_editor = line_editor;
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        guard.cfg.line_editor = line_editor;
         if let Some(path) = custom_path {
-            guard.custom_line_editor_path = (!path.as_os_str().is_empty()).then_some(path);
+            guard.cfg.custom_line_editor_path = (!path.as_os_str().is_empty()).then_some(path);
         }
-        save(&guard)
+        self.persist_locked(&mut guard, false)
     }
 
     /// 持久化界面缩放比例（Issue #120），规范化到 0.8–1.5，相同值不重复落盘。
     pub fn set_ui_scale(&self, scale: f64) -> Result<f64> {
         let normalized = normalize_ui_scale(scale);
-        let mut guard = self.0.lock().expect("config mutex poisoned");
-        if (guard.ui_scale - normalized).abs() < 1e-6 {
+        let mut guard = self.inner.lock().expect("config mutex poisoned");
+        if (guard.cfg.ui_scale - normalized).abs() < 1e-6 {
             return Ok(normalized);
         }
-        guard.ui_scale = normalized;
-        save(&guard)?;
+        guard.cfg.ui_scale = normalized;
+        self.persist_locked(&mut guard, false)?;
         Ok(normalized)
     }
 }
@@ -474,5 +678,87 @@ mod tests {
         assert!((normalize_ui_scale(2.0) - 1.5).abs() < 1e-9);
         assert!((normalize_ui_scale(1.2000000000000002) - 1.2).abs() < 1e-9);
         assert!((normalize_ui_scale(1.25) - 1.25).abs() < 1e-9);
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("dowse-cfg-test-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn atomic_save_cleans_up_temp_file_on_error_without_truncating_fallback() {
+        let tmp = TempDir::new("atomic-save");
+        let cfg_path = tmp.0.join("config.json");
+        let cfg = AppConfig {
+            storage_dir: Some(PathBuf::from(r"D:\DowseStorage")),
+            pinned: true,
+            ..AppConfig::default()
+        };
+        save_to_path(&cfg_path, &cfg).unwrap();
+
+        let loaded = try_load_from_path(&cfg_path).unwrap().unwrap();
+        assert_eq!(loaded.storage_dir, Some(PathBuf::from(r"D:\DowseStorage")));
+        assert!(loaded.pinned);
+
+        // 当目标路径被同名目录占用时，rename 必然失败：必须清理 `.config.json.tmp.*` 并返回 Err。
+        let blocked_dir = tmp.0.join("blocked-dir");
+        std::fs::create_dir_all(&blocked_dir).unwrap();
+        assert!(save_to_path(&blocked_dir, &cfg).is_err());
+
+        let leftovers: Vec<_> = std::fs::read_dir(&tmp.0)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary atomic files must be cleaned up: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn degraded_load_refuses_to_overwrite_existing_corrupt_config_and_recovers_storage_dir() {
+        let tmp = TempDir::new("protect-storage");
+        let cfg_path = tmp.0.join("config.json");
+
+        // 1) 文件损坏（半截 JSON）时：ConfigState 启动降级为内存默认态，且后续窗口移动等自动保存
+        //    必须拒绝把空默认配置覆盖写回磁盘。
+        let truncated_raw = b"{\"storage_dir\":\"D:\\\\CustomIndex\",\"hotkey\":";
+        std::fs::write(&cfg_path, truncated_raw).unwrap();
+
+        let state = ConfigState::from_path_for_test(cfg_path.clone());
+        assert!(state.set_pinned(true).is_err());
+        assert_eq!(
+            std::fs::read(&cfg_path).unwrap(),
+            truncated_raw,
+            "corrupted existing config.json must not be clobbered by empty defaults"
+        );
+
+        // 2) 若系瞬时写锁/半截写恢复为完整 JSON，后续保存应自动合并保留磁盘原有的 storage_dir。
+        let recovered = AppConfig {
+            storage_dir: Some(PathBuf::from(r"D:\CustomIndex")),
+            ..AppConfig::default()
+        };
+        save_to_path(&cfg_path, &recovered).unwrap();
+
+        state.set_window_position(Some((320, 180))).unwrap();
+        let after = try_load_from_path(&cfg_path).unwrap().unwrap();
+        assert_eq!(after.storage_dir, Some(PathBuf::from(r"D:\CustomIndex")));
+        assert_eq!(after.window_position, Some((320, 180)));
     }
 }

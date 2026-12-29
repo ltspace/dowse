@@ -36,24 +36,40 @@ pub(crate) fn volume_key(path: &Path) -> Option<VolumeKey> {
     }
 }
 
-/// 每卷的判定结果只探测一次、进程生命周期内复用。原因有两条：
+/// 把 `GetVolumePathNameW` 返回的卷根路径规范化为统一缓存键（剥除 `\\?\`、统一反斜杠、
+/// 小写并确保单个末尾反斜杠，如 `"c:\\"` 或子目录挂载点 `"c:\\mnt\\disk2\\"`）。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn normalize_volume_root_key(raw_vol_root: &str) -> String {
+    let clean = crate::display_path(raw_vol_root).replace('/', r"\");
+    let trimmed = clean.trim_end_matches('\\');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!(r"{}\", trimmed.to_lowercase())
+    }
+}
+
+/// 判断规范化后的卷根路径是否精确为标准盘符根 `x:\`（排除 `c:\mnt\disk2\` 等目录挂载卷与 UNC 路径）。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn is_standard_drive_root(normalized_vol_root: &str) -> bool {
+    let bytes = normalized_vol_root.as_bytes();
+    bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+}
+
+/// 每卷（按 `GetVolumePathNameW` 规范化卷根路径如 `"c:\\"` 或 `"c:\\mnt\\disk2\\"` 隔离，
+/// 而非裸盘符 `"C:"`）的判定结果只探测一次、进程生命周期内复用。原因有两条：
 ///
 /// 1. 语义上站得住：Windows 进程的权限令牌（是否管理员）在整个进程生命周期
 ///    内不会变——"以管理员身份运行"是启动时的选择，不是运行期可以切换的
-///    状态；卷的文件系统类型（NTFS/非 NTFS）就更不会在进程运行期间变化。
-///    重复探测同一个卷得到的结论必然一样，缓存不会让判定过期。
+///    状态；卷的文件系统类型（NTFS/ReFS/非 NTFS）和挂载点拓扑在运行期也稳定。
+///    按 `volume_root_path` 隔离缓存可确保挂载到 `C:\mnt\disk2` 的 ReFS Dev Drive
+///    或独立子卷绝不会与宿主 `C:\` 互相串扰缓存。
 /// 2. 实测发现的真实代价：非管理员权限下反复尝试开原始卷句柄
 ///    （`\\.\C:`，见 platform::open_volume_handle）虽然每次都会诚实失败、
 ///    正确降级，但在本机测试中观察到一个会重复触发的副作用——紧跟在失败的
 ///    探测调用之后，同一进程里对**无关文件**（tantivy 索引的临时分段文件）
-///    的写入偶发被拒绝访问（约 1/3 概率的瞬时 PermissionDenied，不是资源
-///    泄漏那种持续恶化的模式，也确认过 Windows Defender 实时防护在本机是
-///    关闭的，不是常见的"AV 扫描锁文件"那套解释）。集成测试里同一进程要跑
-///    几十个 `rebuild_index` 调用，探测次数被放大，才把这个概率问题变得
-///    容易复现；真实产品里一个进程生命周期内探测次数少得多，但既然行为 1
-///    已经保证缓存是安全的，干脆把探测次数降到每卷一次，从源头把这条不
-///    完全确定成因的副作用面降到最小，不需要先查清楚它的根因才能规避它。
-static CAPABILITY_CACHE: LazyLock<Mutex<HashMap<VolumeKey, RootCapability>>> =
+///    的写入偶发被拒绝访问。把探测次数降到每卷挂载根一次，从源头规避副作用。
+static CAPABILITY_CACHE: LazyLock<Mutex<HashMap<String, RootCapability>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 只给集成测试用的逃生舱：设了这个环境变量（任意非空值）就无条件判定
@@ -95,9 +111,9 @@ pub(crate) fn probe_root_capability(root: &Path) -> RootCapability {
         };
     }
 
-    let Some(vol) = volume_key(root) else {
-        // 连卷标识都解析不出来，没法缓存，也没必要——这种路径本来就走不到
-        // 探测这一步之后的任何缓存收益。
+    let Some(cache_key) = platform::volume_cache_key(root) else {
+        // 连卷根路径都解析不出来（如目标卷当前完全离线未挂载），不写入长生命周期缓存，
+        // 让移动盘稍后插入重建/重连时能重新探测真实卷能力。
         let capability = platform::probe(root);
         log_capability(root, &capability);
         return capability;
@@ -106,7 +122,7 @@ pub(crate) fn probe_root_capability(root: &Path) -> RootCapability {
     if let Some(cached) = CAPABILITY_CACHE
         .lock()
         .expect("capability cache mutex poisoned")
-        .get(&vol)
+        .get(&cache_key)
     {
         return cached.clone();
     }
@@ -116,7 +132,7 @@ pub(crate) fn probe_root_capability(root: &Path) -> RootCapability {
     CAPABILITY_CACHE
         .lock()
         .expect("capability cache mutex poisoned")
-        .insert(vol, capability.clone());
+        .insert(cache_key, capability.clone());
     capability
 }
 
@@ -181,10 +197,10 @@ mod platform {
     };
     use windows::core::PCWSTR;
 
-    use super::{RootCapability, volume_key};
+    use super::{RootCapability, is_standard_drive_root, normalize_volume_root_key, volume_key};
 
-    /// 把 root 归一到卷根路径（如 `C:\Users\foo\docs` -> `C:\`），
-    /// GetVolumeInformationW/CreateFileW 打开卷句柄都要这个形式。
+    /// 把 root 归一到卷根路径（如 `C:\Users\foo\docs` -> `C:\`，或子目录挂载点 `C:\mnt\disk2\a` -> `C:\mnt\disk2\`），
+    /// GetVolumeInformationW 查文件系统名与缓存键隔离均以此为准。
     fn volume_root_path(root: &Path) -> Option<Vec<u16>> {
         use std::os::windows::ffi::OsStrExt;
 
@@ -193,18 +209,27 @@ mod platform {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let mut buf = vec![0u16; 261]; // MAX_PATH + 1，卷根路径不会超
+        let mut buf = vec![0u16; 261];
         unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut buf) }.ok()?;
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         buf.truncate(len);
         Some(buf)
     }
 
-    fn is_ntfs(volume_root: &[u16]) -> bool {
+    pub(super) fn volume_cache_key(root: &Path) -> Option<String> {
+        let raw = String::from_utf16_lossy(&volume_root_path(root)?);
+        let key = normalize_volume_root_key(&raw);
+        (!key.is_empty()).then_some(key)
+    }
+
+    fn query_filesystem_name(volume_root: &[u16]) -> Option<String> {
+        let mut z_root = Vec::with_capacity(volume_root.len() + 1);
+        z_root.extend_from_slice(volume_root);
+        z_root.push(0);
         let mut fs_name = vec![0u16; 32];
-        let ok = unsafe {
+        unsafe {
             GetVolumeInformationW(
-                PCWSTR(volume_root.as_ptr()),
+                PCWSTR(z_root.as_ptr()),
                 None,
                 None,
                 None,
@@ -212,15 +237,12 @@ mod platform {
                 Some(&mut fs_name),
             )
         }
-        .is_ok();
-        if !ok {
-            return false;
-        }
+        .ok()?;
         let len = fs_name
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(fs_name.len());
-        String::from_utf16_lossy(&fs_name[..len]).eq_ignore_ascii_case("NTFS")
+        Some(String::from_utf16_lossy(&fs_name[..len]))
     }
 
     /// 试着开一个原始卷句柄（`\\.\C:` 形式）。开不开得下来就是"有没有管理员
@@ -284,16 +306,30 @@ mod platform {
                 reason: "解析不出卷根路径".to_string(),
             };
         };
-        if !is_ntfs(&volume_root) {
+        let raw_vol_root = String::from_utf16_lossy(&volume_root);
+        let norm_vol_root = normalize_volume_root_key(&raw_vol_root);
+        if !is_standard_drive_root(&norm_vol_root) {
             return RootCapability::Fallback {
-                reason: "非 NTFS 卷".to_string(),
+                reason: format!(
+                    "子目录挂载卷或非标准盘符根（{}），改用通用索引与监听路径",
+                    crate::display_path(&raw_vol_root)
+                ),
             };
         }
-        let Some(volume) = volume_key(root) else {
+        let Some(fs_name) = query_filesystem_name(&volume_root) else {
             return RootCapability::Fallback {
-                reason: "解析不出盘符".to_string(),
+                reason: "读取卷文件系统信息失败".to_string(),
             };
         };
+        if !fs_name.eq_ignore_ascii_case("NTFS") {
+            return RootCapability::Fallback {
+                reason: format!("非 NTFS 卷（{fs_name}）"),
+            };
+        }
+        let volume = format!(
+            "{}:",
+            (norm_vol_root.as_bytes()[0] as char).to_ascii_uppercase()
+        );
         match open_volume_handle(&volume) {
             Ok(handle) => {
                 unsafe {
@@ -313,6 +349,10 @@ mod platform {
     use std::path::Path;
 
     use super::RootCapability;
+
+    pub(super) fn volume_cache_key(_root: &Path) -> Option<String> {
+        None
+    }
 
     pub(super) fn drive_kind(_path: &Path) -> &'static str {
         "fixed"
@@ -366,5 +406,30 @@ mod tests {
     fn non_windows_always_falls_back() {
         let cap = probe_root_capability(&PathBuf::from("/tmp/watch"));
         assert!(matches!(cap, RootCapability::Fallback { .. }));
+    }
+
+    #[test]
+    fn volume_root_normalization_isolates_mounted_folders_from_drive_roots() {
+        let c_root = normalize_volume_root_key(r"C:\");
+        let c_verbatim = normalize_volume_root_key(r"\\?\c:\");
+        let mounted_devdrive = normalize_volume_root_key(r"C:\mnt\DevDrive\");
+        let mounted_no_slash = normalize_volume_root_key(r"\\?\C:\mnt\DevDrive");
+        let unc_share = normalize_volume_root_key(r"\\server\share\");
+
+        assert_eq!(c_root, r"c:\");
+        assert_eq!(c_verbatim, r"c:\");
+        assert!(is_standard_drive_root(&c_root));
+
+        assert_eq!(mounted_devdrive, r"c:\mnt\devdrive\");
+        assert_eq!(mounted_no_slash, r"c:\mnt\devdrive\");
+        assert_ne!(
+            c_root, mounted_devdrive,
+            "子目录挂载卷（如挂载到 C:\\mnt\\DevDrive 的 ReFS Dev Drive）绝不能与宿主 C:\\ 共用缓存键"
+        );
+        assert!(
+            !is_standard_drive_root(&mounted_devdrive),
+            "子目录挂载卷不是标准盘符根 X:\\，必须走 WalkDir + Notify 慢车道"
+        );
+        assert!(!is_standard_drive_root(&unc_share));
     }
 }

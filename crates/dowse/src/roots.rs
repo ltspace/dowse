@@ -77,14 +77,9 @@ pub fn add_root_with_progress(
     let existing = meta::registered_roots(index_dir)?;
     meta::assert_no_root_nesting(&existing, &root)?;
 
-    // 复用增量更新器的 UpsertTree 路径：跟监听侧"目录整体移入监听范围"走的
-    // 是完全同一段代码（先删后加、一次 commit），保证这里落进索引的字段
-    // 跟实时监听/全量重建完全一致。
-    let batch = [PendingChange {
-        path: root.clone(),
-        op: PendingOp::UpsertTree,
-    }];
-    let outcome = updater.apply_with_progress(&batch, on_progress)?;
+    // 复用增量更新器的授权新根 UpsertTree 路径（先删后加、一次 commit），保证这里落进索引的字段
+    // 跟实时监听/全量重建完全一致，同时在 append_root 落盘前仍严防联接点越界逃逸。
+    let outcome = updater.apply_for_adding_root_with_progress(&root, on_progress)?;
 
     meta::append_root(index_dir, &root)?;
 
@@ -281,9 +276,9 @@ pub fn remove_root(
     })
 }
 
-/// 重建单根 = 移除根 + 添加根的组合，全部复用上面两个操作（设计文档"核心
-/// 操作语义"一节）。给已经注册过的根一次干净的重新收录，而不用先手动移除
-/// 再手动添加。
+/// 原地重建单个已注册索引根：复用单事务幂等的增量重扫路径，完整保留该根的
+/// [`crate::RootOptions`] 与已识别 [`crate::OcrQueue`] 缓存，并在外接盘离线或中途失败时
+/// 绝不丢失已注册根与既有索引文档（RED-IDX-02 / RED-WATCH-04 / RED-OCR-08.1）。
 pub fn rebuild_root(
     index_dir: &Path,
     root: &Path,
@@ -292,15 +287,41 @@ pub fn rebuild_root(
     rebuild_root_with_progress(index_dir, root, updater, |_| {})
 }
 
-/// 同 `rebuild_root`，多一个进度回调，直播添加阶段的目录树 upsert 进度。
+/// 同 [`rebuild_root`]，多一个进度回调，直播单根重建过程。
 pub fn rebuild_root_with_progress(
     index_dir: &Path,
     root: &Path,
     updater: &mut IndexUpdater,
     on_progress: impl FnMut(IndexProgress),
 ) -> Result<AddRootStats> {
-    remove_root(index_dir, root, updater)?;
-    add_root_with_progress(index_dir, root, updater, on_progress)
+    let canonical = root
+        .canonicalize()
+        .with_context(|| format!("根目录不存在或当前离线不可达: {}", root.display()))?;
+
+    let existing = meta::registered_roots(index_dir)?;
+    if !meta::is_root_registered(&existing, &canonical) {
+        anyhow::bail!("目录 {} 不是已注册的索引根", root.display());
+    }
+    let saved_opts = meta::root_options_for(index_dir, &canonical)?;
+
+    let stats = index_root_incremental_with_options_and_progress(
+        index_dir,
+        &canonical,
+        Some(saved_opts),
+        updater,
+        on_progress,
+    )?;
+
+    // 重建提交成功后再基于完整注册根列表压实一次 OCR 队列（清理该根内已删文件的残留缓存，同时保留离线兄弟根缓存）。
+    let all_roots = meta::registered_roots(index_dir)?;
+    let queue = OcrQueue::for_index_dir(index_dir);
+    queue.compact(&all_roots);
+    queue.save().context("保存 OCR 队列状态失败")?;
+
+    Ok(AddRootStats {
+        indexed: stats.indexed,
+        skipped: stats.skipped,
+    })
 }
 
 #[cfg(test)]
@@ -548,6 +569,122 @@ mod tests {
 
         let roots = meta::registered_roots(index_dir.path())?;
         assert_eq!(roots.len(), 1, "重建单根不应该改变根的数量");
+        Ok(())
+    }
+
+    #[test]
+    fn rebuild_root_preserves_ocr_cache_root_options_and_aborts_safely_when_offline() -> Result<()>
+    {
+        let index_dir = tempfile::tempdir()?;
+        let a = tempfile::Builder::new().prefix("dowse-a-").tempdir()?;
+        write(a.path(), "a.md", "根 A apricot");
+        crate::rebuild_index(index_dir.path(), a.path())?;
+
+        let b = tempfile::Builder::new().prefix("dowse-b-").tempdir()?;
+        write(b.path(), ".gitignore", "ignored_note.md\n");
+        write(b.path(), "ignored_note.md", "gitignore_overridden_token");
+        let kept_img = b.path().join("kept.png");
+        let gone_img = b.path().join("gone.png");
+        std::fs::write(&kept_img, b"fake-kept-png")?;
+        std::fs::write(&gone_img, b"fake-gone-png")?;
+
+        let custom_opts = meta::RootOptions {
+            respect_gitignore: Some(false),
+            ocr_enabled: Some(true),
+        };
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        index_root_incremental_with_options_and_progress(
+            index_dir.path(),
+            b.path(),
+            Some(custom_opts),
+            &mut updater,
+            |_| {},
+        )?;
+
+        let b_canon = b.path().canonicalize()?;
+        let kept_canon = kept_img.canonicalize()?;
+        let gone_canon = gone_img.canonicalize()?;
+        let (kept_mtime, kept_size) = crate::indexer::file_stat(&kept_canon).unwrap();
+        let (gone_mtime, gone_size) = crate::indexer::file_stat(&gone_canon).unwrap();
+
+        // 模拟两张图片均已完成 OCR 识别并缓存在 OcrQueue::processed 中。
+        let queue = OcrQueue::for_index_dir(index_dir.path());
+        while queue.pop_pending().is_some() {}
+        queue.mark_processed(
+            kept_canon.clone(),
+            kept_mtime,
+            kept_size,
+            "precious_cached_ocr_text".to_string(),
+        );
+        queue.mark_processed(
+            gone_canon.clone(),
+            gone_mtime,
+            gone_size,
+            "deleted_cached_ocr_text".to_string(),
+        );
+        queue.save()?;
+
+        // 删掉 gone.png 后执行 rebuild_root：
+        // 1) kept.png 必须直接命中 OcrQueue::processed 缓存（正文立即可搜且 pending_len == 0）；
+        // 2) gone.png 的陈旧缓存应在提交后的 compact 中被清理；
+        // 3) RootOptions (respect_gitignore = Some(false)) 必须原样保留，ignored_note.md 照常可搜。
+        std::fs::remove_file(&gone_img)?;
+        let stats = rebuild_root(index_dir.path(), &b_canon, &mut updater)?;
+        assert_eq!(stats.indexed, 3); // .gitignore + ignored_note.md + kept.png
+        assert_eq!(
+            queue.pending_len(),
+            0,
+            "已缓存图片在 rebuild_root 时不得被清空重排"
+        );
+        assert!(
+            queue
+                .cached_content(&kept_canon, kept_mtime, kept_size)
+                .is_some()
+        );
+        assert!(
+            queue
+                .cached_content(&gone_canon, gone_mtime, gone_size)
+                .is_none()
+        );
+        assert_eq!(
+            meta::root_options_for(index_dir.path(), &b_canon)?,
+            custom_opts,
+            "rebuild_root 必须完整保留该根原有的 RootOptions"
+        );
+
+        // 模拟外接盘离线（删掉根 B 目录）：rebuild_root 必须直接返回 Err，且不丢根、不删既有索引文档、不抹 OCR 缓存！
+        let b_owned = b.keep();
+        crate::remove_dir_all_retrying(&b_owned)?;
+        assert!(
+            rebuild_root(index_dir.path(), &b_canon, &mut updater).is_err(),
+            "离线不可达的根调用 rebuild_root 应报错中止"
+        );
+        drop(updater);
+
+        let roots_after = meta::registered_roots(index_dir.path())?;
+        assert_eq!(
+            roots_after.len(),
+            2,
+            "外接盘离线时 rebuild_root 绝不能把根从 meta.json 抹掉"
+        );
+        assert_eq!(
+            meta::root_options_for(index_dir.path(), &b_canon)?,
+            custom_opts
+        );
+        assert_eq!(
+            queue
+                .cached_content(&kept_canon, kept_mtime, kept_size)
+                .as_deref(),
+            Some("precious_cached_ocr_text"),
+            "离线失败时该根的 OCR 缓存必须完好无损"
+        );
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(
+            searcher.search("precious_cached_ocr_text", 10)?.len(),
+            1,
+            "离线失败时既有索引文档不得被清空"
+        );
+        assert_eq!(searcher.search("gitignore_overridden_token", 10)?.len(), 1);
         Ok(())
     }
 }

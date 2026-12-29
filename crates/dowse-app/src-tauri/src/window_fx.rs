@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -10,17 +11,30 @@ use crate::config::{AppConfig, ConfigState};
 /// 与 `tauri.conf.json` 的 `minWidth` / `minHeight` 对齐的逻辑尺寸下限。
 pub const MIN_WINDOW_WIDTH: u32 = 640;
 pub const MIN_WINDOW_HEIGHT: u32 = 420;
+const MOVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
-/// 跟踪窗口移动来源与防抖持久化状态，避免把启动/呼出/最大化还原的程序定位误记成用户拖拽。
+/// 跟踪窗口移动来源与单飞 OS 防抖线程持久化状态，避免把启动/呼出/最大化还原的程序定位
+/// 误记成用户拖拽，也绝不在高频 `WM_MOVE` 期间向 Tokio 异步池投递同步 `sleep` 任务。
 #[derive(Default)]
-pub struct WindowPositionTracker(Mutex<MoveTrackState>);
+pub struct WindowPositionTracker {
+    inner: Mutex<MoveTrackState>,
+    flusher_running: AtomicBool,
+}
 
 #[derive(Default)]
 struct MoveTrackState {
     ignore_target: Option<(PhysicalPosition<i32>, Instant)>,
     suppress_until: Option<Instant>,
     pending_pos: Option<(i32, i32)>,
+    last_moved_at: Option<Instant>,
     generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DebouncePoll {
+    Wait(Duration),
+    Ready((i32, i32)),
+    Idle,
 }
 
 impl WindowPositionTracker {
@@ -29,17 +43,17 @@ impl WindowPositionTracker {
     }
 
     fn mark_programmatic_target(&self, target: PhysicalPosition<i32>, now: Instant) {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         guard.ignore_target = Some((target, now));
     }
 
     fn suppress_for(&self, duration: Duration, now: Instant) {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         guard.suppress_until = Some(now + duration);
     }
 
     fn should_ignore_move(&self, pos: PhysicalPosition<i32>, now: Instant) -> bool {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         if let Some(until) = guard.suppress_until {
             if now < until {
                 return true;
@@ -58,16 +72,57 @@ impl WindowPositionTracker {
         false
     }
 
-    fn record_user_move(&self, pos: PhysicalPosition<i32>) -> u64 {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+    fn record_user_move(&self, pos: PhysicalPosition<i32>, now: Instant) -> u64 {
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         guard.generation = guard.generation.wrapping_add(1);
         guard.pending_pos = Some((pos.x, pos.y));
+        guard.last_moved_at = Some(now);
         guard.generation
     }
 
+    fn try_acquire_flusher(&self) -> bool {
+        self.flusher_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn release_flusher_or_reacquire_if_pending(&self) -> bool {
+        self.flusher_running.store(false, Ordering::Release);
+        let has_pending = self
+            .inner
+            .lock()
+            .expect("window position mutex poisoned")
+            .pending_pos
+            .is_some();
+        has_pending && self.try_acquire_flusher()
+    }
+
+    fn poll_debounce(&self, debounce: Duration, now: Instant) -> DebouncePoll {
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
+        match (guard.pending_pos, guard.last_moved_at) {
+            (Some(pos), Some(at)) => {
+                let elapsed = now.saturating_duration_since(at);
+                if elapsed >= debounce {
+                    guard.pending_pos = None;
+                    guard.last_moved_at = None;
+                    DebouncePoll::Ready(pos)
+                } else {
+                    DebouncePoll::Wait(debounce - elapsed)
+                }
+            }
+            _ => {
+                guard.pending_pos = None;
+                guard.last_moved_at = None;
+                DebouncePoll::Idle
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn take_pending_if_ticket(&self, ticket: u64) -> Option<(i32, i32)> {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         if guard.generation == ticket {
+            guard.last_moved_at = None;
             guard.pending_pos.take()
         } else {
             None
@@ -75,8 +130,9 @@ impl WindowPositionTracker {
     }
 
     fn take_any_pending(&self) -> Option<(i32, i32)> {
-        let mut guard = self.0.lock().expect("window position mutex poisoned");
+        let mut guard = self.inner.lock().expect("window position mutex poisoned");
         guard.generation = guard.generation.wrapping_add(1);
+        guard.last_moved_at = None;
         guard.pending_pos.take()
     }
 
@@ -365,7 +421,8 @@ pub fn flush_pending_window_position(app: &AppHandle) {
 }
 
 /// 处理 `WindowEvent::Moved`：仅在窗口可见、非最大化、非最小化且不属于程序自身定位时，
-/// 以 300ms 防抖把用户拖拽后的新坐标写入 `config.json`。
+/// 由单飞（`AtomicBool`）独立 OS 防抖线程等待最后一次移动静默满 300ms 后写入 `config.json`，
+/// 同一时刻最多运行 1 条防抖线程，100% 零占用 Tokio 异步工作池。
 pub fn handle_window_moved(window: &Window, pos: PhysicalPosition<i32>) {
     if window.label() != "main" {
         return;
@@ -379,30 +436,53 @@ pub fn handle_window_moved(window: &Window, pos: PhysicalPosition<i32>) {
     let Some(tracker) = window.try_state::<WindowPositionTracker>() else {
         return;
     };
-    if tracker.should_ignore_move(pos, Instant::now()) {
+    let now = Instant::now();
+    if tracker.should_ignore_move(pos, now) {
         return;
     }
-    let ticket = tracker.record_user_move(pos);
+    let _ = tracker.record_user_move(pos, now);
+    if !tracker.try_acquire_flusher() {
+        return;
+    }
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn(async move {
-        std::thread::sleep(Duration::from_millis(300));
-        let Some(tracker) = app.try_state::<WindowPositionTracker>() else {
-            return;
-        };
-        let Some(saved_pos) = tracker.take_pending_if_ticket(ticket) else {
-            return;
-        };
-        if let Some(win) = app.get_webview_window("main")
-            && (win.is_maximized().unwrap_or(false) || win.is_minimized().unwrap_or(false))
-        {
-            return;
-        }
-        if let Some(cfg) = app.try_state::<ConfigState>()
-            && let Err(err) = cfg.set_window_position(Some(saved_pos))
-        {
-            crate::logging::log_warn("window", &format!("防抖保存窗口位置失败: {err:#}"));
-        }
-    });
+    let spawn_res = std::thread::Builder::new()
+        .name("dowse-winpos-debounce".to_string())
+        .spawn(move || {
+            let Some(tracker) = app.try_state::<WindowPositionTracker>() else {
+                return;
+            };
+            loop {
+                match tracker.poll_debounce(MOVE_DEBOUNCE, Instant::now()) {
+                    DebouncePoll::Wait(rem) => {
+                        std::thread::sleep(rem);
+                        continue;
+                    }
+                    DebouncePoll::Ready(saved_pos) => {
+                        let skip = app.get_webview_window("main").is_some_and(|win| {
+                            win.is_maximized().unwrap_or(false)
+                                || win.is_minimized().unwrap_or(false)
+                        });
+                        if !skip
+                            && let Some(cfg) = app.try_state::<ConfigState>()
+                            && let Err(err) = cfg.set_window_position(Some(saved_pos))
+                        {
+                            crate::logging::log_warn(
+                                "window",
+                                &format!("防抖保存窗口位置失败: {err:#}"),
+                            );
+                        }
+                    }
+                    DebouncePoll::Idle => {}
+                }
+                if !tracker.release_flusher_or_reacquire_if_pending() {
+                    break;
+                }
+            }
+        });
+    if spawn_res.is_err() {
+        let _ = tracker.release_flusher_or_reacquire_if_pending();
+        tracker.flusher_running.store(false, Ordering::Release);
+    }
 }
 
 /// 切换最大化 / 还原，返回切换后的最大化状态。
@@ -540,7 +620,62 @@ mod tests {
             PhysicalPosition::new(620, 310),
             t0 + Duration::from_millis(150)
         ));
-        let ticket = tracker.record_user_move(PhysicalPosition::new(620, 310));
+        let ticket = tracker.record_user_move(
+            PhysicalPosition::new(620, 310),
+            t0 + Duration::from_millis(150),
+        );
         assert_eq!(tracker.take_pending_if_ticket(ticket), Some((620, 310)));
+    }
+
+    #[test]
+    fn single_flight_debouncer_spawns_once_and_flushes_only_final_position() {
+        use std::sync::{Arc, atomic::AtomicUsize};
+
+        let tracker = Arc::new(WindowPositionTracker::new());
+        let spawned_threads = Arc::new(AtomicUsize::new(0));
+        let flushed = Arc::new(Mutex::new(Vec::new()));
+        let debounce = Duration::from_millis(45);
+
+        for step in 1..=50 {
+            let _ = tracker.record_user_move(
+                PhysicalPosition::new(100 + step, 200 + step),
+                Instant::now(),
+            );
+            if tracker.try_acquire_flusher() {
+                spawned_threads.fetch_add(1, Ordering::SeqCst);
+                let t = Arc::clone(&tracker);
+                let out = Arc::clone(&flushed);
+                std::thread::spawn(move || {
+                    loop {
+                        match t.poll_debounce(debounce, Instant::now()) {
+                            DebouncePoll::Wait(rem) => {
+                                std::thread::sleep(rem);
+                                continue;
+                            }
+                            DebouncePoll::Ready(pos) => {
+                                out.lock().unwrap().push(pos);
+                            }
+                            DebouncePoll::Idle => {}
+                        }
+                        if !t.release_flusher_or_reacquire_if_pending() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while tracker.flusher_running.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "debouncer thread did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(
+            spawned_threads.load(Ordering::SeqCst),
+            1,
+            "rapid WM_MOVE storm must only spawn 1 single-flight OS thread"
+        );
+        assert_eq!(*flushed.lock().unwrap(), vec![(150, 250)]);
     }
 }

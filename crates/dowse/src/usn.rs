@@ -2,8 +2,8 @@
 //! 外加游标补账（第四节）。只在 Windows 上编译（`mod usn;` 本身已经
 //! `#[cfg(windows)]` 限定，理由同 mft.rs，这里不重复标注）。
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,11 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_NAME_NORMALIZED,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdType, GetFinalPathNameByHandleW,
+    OpenFileById,
+};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
     CREATE_USN_JOURNAL_DATA, FSCTL_CREATE_USN_JOURNAL, FSCTL_QUERY_USN_JOURNAL,
@@ -19,8 +24,7 @@ use windows::Win32::System::Ioctl::{
 
 use crate::cursor::{CursorSync, UsnCursor, VolumeKey};
 use crate::events::{Debouncer, WatchEvent};
-use crate::frn_table::FrnTable;
-use crate::indexer::walk_index_files;
+use crate::frn_table::{FrnEntry, FrnTable};
 use crate::updater::IndexUpdater;
 use crate::usn_translate::{UsnOutcome, UsnRecord, UsnTranslator, parse_usn_record_v2_bytes};
 use crate::volume;
@@ -188,16 +192,15 @@ fn read_journal_batch(
     Ok(JournalReadBatch { records, next_usn })
 }
 
-/// 把翻译层的结果展开成一批 [`WatchEvent`]。是不是目录记录里自带，不用像
-/// notify 那样临时 stat；但"目录整体移入监听范围"这种情形，子文件不会各自
-/// 产生 USN 记录（它们自己的父 FRN 没变），需要真的下钻一次磁盘——跟
-/// watch.rs::translate_rename 对目录改名的处理是同一套道理，行为对齐。
+/// 把翻译层的结果转换为 [`WatchEvent`]。目录新建与目录整体移入统一只发轻量级
+/// `WatchEvent::UpsertDir` 标记（交由消费侧 `PendingOp::UpsertTree` 按 `IndexRules`、
+/// `.gitignore`/`.dowseignore` 剪枝展开），绝不在 USN 读取线程同步全盘遍历（RED-WATCH-06a）。
 fn outcome_to_events(outcome: UsnOutcome) -> Vec<WatchEvent> {
     match outcome {
         UsnOutcome::None => Vec::new(),
         UsnOutcome::Upsert { path, is_dir } => {
             if is_dir {
-                walk_index_files(&path).map(WatchEvent::Upsert).collect()
+                vec![WatchEvent::UpsertDir(path)]
             } else {
                 vec![WatchEvent::Upsert(path)]
             }
@@ -215,14 +218,212 @@ fn outcome_to_events(outcome: UsnOutcome) -> Vec<WatchEvent> {
             to_is_dir,
         } => {
             if to_is_dir {
-                let mut events = vec![WatchEvent::RemoveDir(from)];
-                events.extend(walk_index_files(&to).map(WatchEvent::Upsert));
-                events
+                vec![WatchEvent::RemoveDir(from), WatchEvent::UpsertDir(to)]
             } else {
                 vec![WatchEvent::Rename { from, to }]
             }
         }
     }
+}
+
+/// 缓存已知不在任何监听根下的外部父目录 FRN 上限，避免整盘后台写入重复触发 `OpenFileById`。
+const MAX_OUT_OF_SCOPE_DIR_CACHE: usize = 65_536;
+
+/// 利用已打开的卷句柄按 64 位 FRN 打开目录句柄并反查其规范化磁盘路径（`OpenFileById` + `GetFinalPathNameByHandleW`）。
+fn open_dir_path_by_frn(volume_handle: HANDLE, frn: u64) -> Option<PathBuf> {
+    let desc = FILE_ID_DESCRIPTOR {
+        dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: FileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: frn as i64 },
+    };
+    let handle = unsafe {
+        OpenFileById(
+            volume_handle,
+            &desc,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+    }
+    .ok()?;
+    let _guard = scopeguard(handle);
+
+    let mut buf = vec![0u16; 512];
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) } as usize;
+    if len == 0 {
+        return None;
+    }
+    if len >= buf.len() {
+        buf.resize(len + 1, 0);
+        let len2 =
+            unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) } as usize;
+        if len2 == 0 || len2 >= buf.len() {
+            return None;
+        }
+        buf.truncate(len2);
+    } else {
+        buf.truncate(len);
+    }
+    let raw = String::from_utf16_lossy(&buf);
+    Some(PathBuf::from(crate::display_path(&raw)))
+}
+
+/// 当 USN 记录遇到 `FrnTable` 尚未收录的未知 `parent_frn`（例如目录从根外移入后其深层子目录首次变更）时，
+/// 通过 `OpenFileById` 反查该父目录真实路径：若确认落在某个监听根内部且沿途无符号链接/联接点，
+/// 则将从监听根到 `parent_frn` 的目录链完整回填进 `FrnTable`。
+fn backfill_parent_chain_by_id(
+    volume_handle: HANDLE,
+    parent_frn: u64,
+    roots: &[PathBuf],
+    table: &mut FrnTable,
+    out_of_scope_dirs: &mut HashSet<u64>,
+) {
+    if table.in_scope(parent_frn) || out_of_scope_dirs.contains(&parent_frn) {
+        return;
+    }
+    let Some(dir_path) = open_dir_path_by_frn(volume_handle, parent_frn) else {
+        return;
+    };
+
+    let matched = roots
+        .iter()
+        .find_map(|r| crate::meta::relative_components_inside(&dir_path, r).map(|rel| (r, rel)));
+    let Some((root, rel_components)) = matched else {
+        if out_of_scope_dirs.len() >= MAX_OUT_OF_SCOPE_DIR_CACHE {
+            out_of_scope_dirs.clear();
+        }
+        out_of_scope_dirs.insert(parent_frn);
+        return;
+    };
+
+    let Some(mut cur_parent_frn) = table.root_frn_for_path(root) else {
+        return;
+    };
+    if rel_components.is_empty() {
+        return;
+    }
+
+    let mut cur_path = root.clone();
+    for (idx, comp) in rel_components.iter().enumerate() {
+        cur_path.push(comp);
+        if crate::cloud::is_symlink_path(&cur_path) {
+            out_of_scope_dirs.insert(parent_frn);
+            return;
+        }
+        let this_frn = if idx + 1 == rel_components.len() {
+            parent_frn
+        } else {
+            let Ok(resolved) = crate::mft::resolve_frn(&cur_path) else {
+                return;
+            };
+            resolved
+        };
+        table.upsert(
+            this_frn,
+            FrnEntry {
+                parent_frn: cur_parent_frn,
+                name: comp.clone(),
+                is_dir: true,
+            },
+        );
+        cur_parent_frn = this_frn;
+    }
+}
+
+/// 当一个目录从监听根外（或跨目录）通过 `RENAME_NEW_NAME` 移入监听根内时，其内部原有的多级子目录不会各自产生
+/// USN 记录；这里轻量遍历其下非软链、非排除的子目录，将 `(child_frn, parent_frn, name)` 预先补登进 `FrnTable`，
+/// 确保即使子目录日后被直接删除（删除时无法再靠 `OpenFileById` 打开句柄），也能准确拼出路径完成清理。
+fn populate_moved_in_subdir_frns(dir_frn: u64, dir_path: &Path, table: &mut FrnTable) {
+    if crate::cloud::is_symlink_path(dir_path) || crate::secret_guard::is_sensitive_path(dir_path) {
+        return;
+    }
+    let rules = crate::rules::active_rules();
+    let mut stack = vec![(dir_frn, dir_path.to_path_buf())];
+    while let Some((parent_frn, parent_path)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&parent_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if rules.is_dir_excluded(&name) {
+                continue;
+            }
+            let child_path = entry.path();
+            if crate::cloud::is_symlink_path(&child_path)
+                || crate::secret_guard::is_sensitive_path(&child_path)
+                || crate::cloud::should_skip_path(&child_path, &rules)
+            {
+                continue;
+            }
+            if let Ok(child_frn) = crate::mft::resolve_frn(&child_path) {
+                table.upsert(
+                    child_frn,
+                    FrnEntry {
+                        parent_frn,
+                        name,
+                        is_dir: true,
+                    },
+                );
+                stack.push((child_frn, child_path));
+            }
+        }
+    }
+}
+
+fn translate_with_backfill(
+    volume_handle: HANDLE,
+    record: UsnRecord,
+    roots: &[PathBuf],
+    translator: &mut UsnTranslator,
+    out_of_scope_dirs: &mut HashSet<u64>,
+) -> UsnOutcome {
+    if record.is_dir && record.reason.rename_new_name {
+        // 目录移入可能将原本缓存在 out_of_scope_dirs 中的整棵外部目录子树带进监听根，清空负缓存以防陈旧跳过。
+        out_of_scope_dirs.clear();
+    } else if record.reason.file_create
+        || record.reason.rename_new_name
+        || record.reason.file_delete
+    {
+        out_of_scope_dirs.remove(&record.frn);
+    }
+
+    if !translator.in_scope(record.parent_frn) && !out_of_scope_dirs.contains(&record.parent_frn) {
+        backfill_parent_chain_by_id(
+            volume_handle,
+            record.parent_frn,
+            roots,
+            translator.table_mut(),
+            out_of_scope_dirs,
+        );
+    }
+
+    let is_dir_move_in = record.is_dir && record.reason.rename_new_name;
+    let record_frn = record.frn;
+    let outcome = translator.translate(record);
+    if is_dir_move_in {
+        match &outcome {
+            UsnOutcome::Upsert {
+                path: dir_path,
+                is_dir: true,
+            }
+            | UsnOutcome::Rename {
+                to: dir_path,
+                to_is_dir: true,
+                ..
+            } => {
+                populate_moved_in_subdir_frns(record_frn, dir_path, translator.table_mut());
+            }
+            _ => {}
+        }
+    }
+    outcome
 }
 
 /// 一次性游标补账的统计。
@@ -257,6 +458,7 @@ pub(crate) fn catchup(
     let target_usn = live.NextUsn;
 
     let mut translator = UsnTranslator::new(std::mem::take(table));
+    let mut out_of_scope_dirs: HashSet<u64> = HashSet::new();
     let mut debouncer = Debouncer::new(roots.to_vec());
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     let mut stats = CatchupStats::default();
@@ -269,7 +471,13 @@ pub(crate) fn catchup(
         }
         for record in batch.records {
             stats.records_read += 1;
-            let outcome = translator.translate(record);
+            let outcome = translate_with_backfill(
+                handle,
+                record,
+                roots,
+                &mut translator,
+                &mut out_of_scope_dirs,
+            );
             for event in outcome_to_events(outcome) {
                 debouncer.push(event);
             }
@@ -316,6 +524,7 @@ pub(crate) fn bootstrap_fast_roots(
     index_dir: &std::path::Path,
     fast_roots: &[PathBuf],
     updater: &Arc<Mutex<IndexUpdater>>,
+    stop: &AtomicBool,
 ) -> Result<HashMap<VolumeKey, VolumeStart>> {
     let mut by_volume: HashMap<VolumeKey, Vec<PathBuf>> = HashMap::new();
     for root in fast_roots {
@@ -324,10 +533,14 @@ pub(crate) fn bootstrap_fast_roots(
         }
     }
 
+    let expected_gen = crate::meta::active_generation_id(index_dir);
     let persisted = crate::meta::load_usn_cursors(index_dir);
     let mut starts = HashMap::new();
 
     for (vol, vol_roots) in by_volume {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(starts);
+        }
         let handle = volume::open_volume_handle(&vol)
             .map_err(|e| anyhow::anyhow!("打开卷句柄失败 {vol}: {e}"))?;
         let live = query_journal(handle).context("查询 USN Journal 失败")?;
@@ -364,7 +577,12 @@ pub(crate) fn bootstrap_fast_roots(
                         catchup_stats.skipped
                     ),
                 );
-                crate::meta::save_usn_cursor(index_dir, &vol, new_cursor);
+                crate::meta::save_usn_cursor_if_generation(
+                    index_dir,
+                    &vol,
+                    new_cursor,
+                    expected_gen.as_deref(),
+                );
                 VolumeStart {
                     table,
                     journal_id: new_cursor.journal_id,
@@ -377,6 +595,9 @@ pub(crate) fn bootstrap_fast_roots(
                     format!("{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账"),
                 );
                 for root in &vol_roots {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(starts);
+                    }
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
                         crate::diag::log_warn(
@@ -401,7 +622,12 @@ pub(crate) fn bootstrap_fast_roots(
                         stats.matched
                     ),
                 );
-                crate::meta::save_usn_cursor(index_dir, &vol, fresh_cursor);
+                crate::meta::save_usn_cursor_if_generation(
+                    index_dir,
+                    &vol,
+                    fresh_cursor,
+                    expected_gen.as_deref(),
+                );
                 VolumeStart {
                     table,
                     journal_id: fresh_cursor.journal_id,
@@ -432,23 +658,31 @@ pub(crate) fn run_fast_lane(
         .map(|(vol, start)| (vol.clone(), start.journal_id))
         .collect();
 
+    let expected_gen = crate::meta::active_generation_id(index_dir);
     let cursor_sync = Arc::new(CursorSync::new());
-    let source = UsnEventSource::new(volume_starts, cursor_sync.clone());
+    let fatal_error: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let source = UsnEventSource::new(
+        volume_starts,
+        cursor_sync.clone(),
+        fatal_error.clone(),
+        stop.clone(),
+    );
     let index_dir = index_dir.to_path_buf();
 
-    crate::watch::run_watch(source, fast_roots, updater, stop, move |progress| {
+    let watch_res = crate::watch::run_watch(source, fast_roots, updater, stop, move |progress| {
         match &progress {
             crate::watch::WatchProgress::Received(_) => cursor_sync.on_received(),
             crate::watch::WatchProgress::Committed { .. } => {
                 for (volume, next_usn) in cursor_sync.on_committed() {
                     if let Some(&journal_id) = journal_ids.get(&volume) {
-                        crate::meta::save_usn_cursor(
+                        crate::meta::save_usn_cursor_if_generation(
                             &index_dir,
                             &volume,
                             UsnCursor {
                                 journal_id,
                                 next_usn,
                             },
+                            expected_gen.as_deref(),
                         );
                     }
                 }
@@ -456,7 +690,12 @@ pub(crate) fn run_fast_lane(
             _ => {}
         }
         on_progress(progress);
-    })
+    });
+
+    if let Some(err) = fatal_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        return Err(err);
+    }
+    watch_res
 }
 
 /// 基于 USN Journal 的事件源：实现 [`EventSource`]/[`WatchGuard`]，接进现有
@@ -465,13 +704,22 @@ pub(crate) fn run_fast_lane(
 pub(crate) struct UsnEventSource {
     volumes: Mutex<HashMap<VolumeKey, VolumeStart>>,
     cursor_sync: Arc<CursorSync>,
+    fatal_error: Arc<Mutex<Option<anyhow::Error>>>,
+    external_stop: Arc<AtomicBool>,
 }
 
 impl UsnEventSource {
-    pub fn new(volumes: HashMap<VolumeKey, VolumeStart>, cursor_sync: Arc<CursorSync>) -> Self {
+    pub fn new(
+        volumes: HashMap<VolumeKey, VolumeStart>,
+        cursor_sync: Arc<CursorSync>,
+        fatal_error: Arc<Mutex<Option<anyhow::Error>>>,
+        external_stop: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             volumes: Mutex::new(volumes),
             cursor_sync,
+            fatal_error,
+            external_stop,
         }
     }
 }
@@ -485,7 +733,7 @@ impl EventSource for UsnEventSource {
             }
         }
 
-        let stop = Arc::new(AtomicBool::new(false));
+        let reader_stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
         let mut starts = self.volumes.lock().expect("usn volumes mutex poisoned");
 
@@ -504,55 +752,83 @@ impl EventSource for UsnEventSource {
                     .map_err(|e| anyhow::anyhow!("打开卷句柄失败 {vol}: {e}"))?,
             );
             let tx = tx.clone();
-            let stop = stop.clone();
+            let reader_stop = reader_stop.clone();
+            let external_stop = self.external_stop.clone();
+            let fatal_error = self.fatal_error.clone();
             let cursor_sync = self.cursor_sync.clone();
             let join = std::thread::spawn(move || {
-                run_reader_loop(vol, vol_roots, handle, start, tx, stop, cursor_sync);
+                run_reader_loop(
+                    vol,
+                    vol_roots,
+                    handle,
+                    start,
+                    tx,
+                    reader_stop,
+                    external_stop,
+                    fatal_error,
+                    cursor_sync,
+                );
             });
             handles.push(join);
         }
         drop(starts);
 
-        Ok(Box::new(UsnGuard { stop, handles }))
+        Ok(Box::new(UsnGuard {
+            stop: reader_stop,
+            handles,
+        }))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_reader_loop(
     vol: VolumeKey,
     roots: Vec<PathBuf>,
     handle: SendHandle,
     start: VolumeStart,
     tx: Sender<WatchEvent>,
-    stop: Arc<AtomicBool>,
+    reader_stop: Arc<AtomicBool>,
+    external_stop: Arc<AtomicBool>,
+    fatal_error: Arc<Mutex<Option<anyhow::Error>>>,
     cursor_sync: Arc<CursorSync>,
 ) {
     let handle = handle.0;
     let mut translator = UsnTranslator::new(start.table);
+    let mut out_of_scope_dirs: HashSet<u64> = HashSet::new();
     let mut current_usn = start.start_usn;
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
-    // roots 目前只用来在未来扩展根粒度的多卷路由时留个钩子；USN 记录本身
-    // 已经通过 FrnTable 的锚点判定了是否落在监听范围内，这里不需要再用
-    // roots 做二次过滤——保留字段是为了让读取线程知道自己服务于哪些根
-    // （调试日志用），避免看起来像"收了参数却不用"的死代码。
-    let _ = &roots;
 
-    while !stop.load(Ordering::Relaxed) {
+    while !reader_stop.load(Ordering::Relaxed) && !external_stop.load(Ordering::Relaxed) {
         let batch = match read_journal_batch(handle, start.journal_id, current_usn, true, &mut buf)
         {
             Ok(b) => b,
             Err(err) => {
+                if reader_stop.load(Ordering::Relaxed) || external_stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 crate::diag::log_warn(
                     "usn",
                     format!(
-                        "USN Journal 读取出错（{vol}）：{err:#}，该卷监听退出，靠下次启动补账/对账兜底"
+                        "USN Journal 读取出错（{vol}）：{err:#}，退出快车道并触发慢车道降级补账"
                     ),
                 );
+                let mut slot = fatal_error.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(err.context(format!("USN Journal 运行期读取失败 ({vol})")));
+                }
+                reader_stop.store(true, Ordering::Relaxed);
                 break;
             }
         };
         for record in batch.records {
             let record_usn = record.usn;
-            let outcome = translator.translate(record);
+            let outcome = translate_with_backfill(
+                handle,
+                record,
+                &roots,
+                &mut translator,
+                &mut out_of_scope_dirs,
+            );
             for event in outcome_to_events(outcome) {
                 if cursor_sync
                     .record_and_send(vol.clone(), record_usn, event, &tx)
@@ -587,5 +863,94 @@ impl Drop for UsnGuard {
         for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outcome_to_events_emits_upsert_dir_without_synchronous_disk_walk() {
+        let dir_path = PathBuf::from(r"C:\watch\big_moved_dir");
+        assert_eq!(
+            outcome_to_events(UsnOutcome::Upsert {
+                path: dir_path.clone(),
+                is_dir: true,
+            }),
+            vec![WatchEvent::UpsertDir(dir_path.clone())],
+            "目录新建/移入必须只发轻量 UpsertDir 标记，不得在 USN 读取线程同步遍历磁盘"
+        );
+
+        let old_dir = PathBuf::from(r"C:\watch\old_dir");
+        assert_eq!(
+            outcome_to_events(UsnOutcome::Rename {
+                from: old_dir.clone(),
+                to: dir_path.clone(),
+                to_is_dir: true,
+            }),
+            vec![
+                WatchEvent::RemoveDir(old_dir),
+                WatchEvent::UpsertDir(dir_path),
+            ]
+        );
+    }
+
+    #[test]
+    fn populate_moved_in_subdir_frns_registers_nested_dirs_and_skips_excluded_and_junctions()
+    -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let root = sandbox.path().join("root");
+        let outside = sandbox.path().join("outside");
+        let moved_dir = root.join("pkg");
+        let deep_dir = moved_dir.join("sub1").join("sub2");
+        let excluded_dir = moved_dir.join("node_modules").join("inner");
+        std::fs::create_dir_all(&deep_dir)?;
+        std::fs::create_dir_all(&excluded_dir)?;
+        std::fs::create_dir_all(outside.join("secret_sub"))?;
+
+        let junc = moved_dir.join("junc_out");
+        let mk = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()?;
+        assert!(mk.status.success());
+
+        let root_frn = crate::mft::resolve_frn(&root)?;
+        let pkg_frn = crate::mft::resolve_frn(&moved_dir)?;
+        let deep_frn = crate::mft::resolve_frn(&deep_dir)?;
+        let excluded_frn = crate::mft::resolve_frn(&excluded_dir)?;
+        let junc_frn = crate::mft::resolve_frn(&junc)?;
+
+        let mut table = FrnTable::new();
+        table.register_root(root_frn, root.clone());
+        table.upsert(
+            pkg_frn,
+            FrnEntry {
+                parent_frn: root_frn,
+                name: "pkg".to_string(),
+                is_dir: true,
+            },
+        );
+
+        populate_moved_in_subdir_frns(pkg_frn, &moved_dir, &mut table);
+
+        assert_eq!(
+            table.reconstruct_path(deep_frn),
+            Some(deep_dir),
+            "移入目录的多级嵌套子目录 FRN 应被自动补登到 FrnTable"
+        );
+        assert_eq!(
+            table.reconstruct_path(excluded_frn),
+            None,
+            "排除目录 node_modules 不应挂载进 FrnTable"
+        );
+        assert_eq!(
+            table.reconstruct_path(junc_frn),
+            None,
+            "目录联接点不应挂载进 FrnTable"
+        );
+        Ok(())
     }
 }

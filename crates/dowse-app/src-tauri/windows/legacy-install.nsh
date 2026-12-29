@@ -40,8 +40,30 @@ Var DowseLegacyResult
 
     ; Both generations have the same GUI executable name. Use Tauri's
     ; current-user process handling before the silent legacy uninstaller.
-    ; The CLI/MCP executable (dowse.exe) is deliberately left alone.
     !insertmacro CheckIfAppIsRunning "dowse-app.exe" "dowse"
+
+    ; Pre-check whether the legacy CLI/MCP binary (dowse.exe) is currently
+    ; running or locked (e.g. held by a resident MCP client such as Claude
+    ; Desktop, Cursor, Codex, or Antigravity) BEFORE running uninstall.exe.
+    ; Otherwise NSIS Delete inside uninstall.exe would fail silently on the
+    ; locked dowse.exe while still deleting the Uninstall registry key,
+    ; leaving a half-uninstalled directory with no Windows Settings entry.
+    dowse_legacy_check_cli:
+    ${If} ${FileExists} "$DowseLegacyDir\dowse.exe"
+      ClearErrors
+      FileOpen $0 "$DowseLegacyDir\dowse.exe" a
+      ${If} ${Errors}
+      ${OrIf} $0 == ""
+        DetailPrint "Previous dowse.exe is currently in use: $DowseLegacyDir\dowse.exe"
+        IfSilent dowse_legacy_cli_locked_abort
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "The previous dowse CLI / MCP executable ($\"$DowseLegacyDir\dowse.exe$\") is currently in use.$\r$\n$\r$\nPlease close any AI client (such as Claude Desktop, Cursor, Codex, or Antigravity) or terminal using dowse and click Retry, or click Cancel to abort installation." IDRETRY dowse_legacy_check_cli
+        dowse_legacy_cli_locked_abort:
+        SetErrorLevel 2
+        Abort
+      ${EndIf}
+      FileClose $0
+    ${EndIf}
+
     DetailPrint "Removing the previous dowse-app installation (keeping user data)"
     ClearErrors
     ; _?= keeps NSIS in this process so ExecWait waits for the real uninstall.

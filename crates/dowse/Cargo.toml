@@ -30,6 +30,7 @@ required-features = ["cli"]
 anyhow.workspace = true
 chardetng = "1.0.0"
 encoding_rs = "0.8.35"
+flate2 = "1.0"
 notify = "9.0.0"
 pdf-extract = "0.12.0"
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
@@ -40,6 +41,7 @@ tantivy = "0.27.0"
 tantivy-jieba = "0.21.0"
 unicode-script = "0.5.8"
 walkdir = "2.5.0"
+weezl = "0.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # 命令行 / MCP server 专属依赖：只有二进制入口用得到，门控在 `cli` feature 后面，

@@ -2,7 +2,8 @@
 //! 不碰索引写入端，秒级预估即将收录的文件/图片规模、大户子目录与超大文件，消除
 //! "往主工作区加根怕把索引搞爆"的黑盒恐惧。
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -147,9 +148,95 @@ struct BucketAcc {
     images: usize,
 }
 
+/// 用于固定容量 `top_n` 最大文件追踪的有界最小堆包装：
+/// 让"体积更小，或同体积但路径字典序更大（最终排序更靠后）"的元素浮在 `BinaryHeap` 堆顶，
+/// 从而 `peek()` / `pop()` 始终在 O(1) / O(log K) 时间内淘汰当前最差候选。
+#[derive(Debug, Eq, PartialEq)]
+struct MinHeapFileStat(FileSizeStat);
+
+impl Ord for MinHeapFileStat {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .bytes
+            .cmp(&self.0.bytes)
+            .then_with(|| self.0.path.cmp(&other.0.path))
+    }
+}
+
+impl PartialOrd for MinHeapFileStat {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[cfg(feature = "cli")]
+fn default_user_data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "dowse").map(|dirs| dirs.data_local_dir().to_path_buf())
+}
+
+#[cfg(not(feature = "cli"))]
+fn default_user_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join("dowse").join("data"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("dowse")
+            })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
+            .map(|base| base.join("dowse"))
+    }
+}
+
+fn default_index_dir_for_inspect() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("DOWSE_INDEX_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let data_dir = default_user_data_dir()?;
+    Some(crate::storage::resolve_index_dir(&data_dir))
+}
+
 /// 对 `target_dir` 执行零正文读取、零 OCR 的干跑体检，返回规模预估与大户明细。
+///
+/// 默认自动解析当前生效的索引目录（`DOWSE_INDEX_DIR` 或 `config.json` 配置的 `storage_dir`），
+/// 当索引存储目录恰好位于 `target_dir` 内部时通过 `StorageFilter` 自动排除自身存储产物。
 pub fn inspect_dir(
     target_dir: &Path,
+    rules: &IndexRules,
+    opts: &InspectOptions,
+) -> Result<InspectReport> {
+    let default_index = default_index_dir_for_inspect();
+    inspect_dir_with_index(target_dir, default_index.as_deref(), rules, opts)
+}
+
+/// 同 [`inspect_dir`]，允许显式指定当前索引目录 `index_dir` 以通过 `StorageFilter`
+/// 精确排除位于被体检目录内部的索引目录及兄弟元数据产物（`index-meta.json`、`index-ocr-queue.json` 等）。
+pub fn inspect_dir_with_index(
+    target_dir: &Path,
+    index_dir: Option<&Path>,
     rules: &IndexRules,
     opts: &InspectOptions,
 ) -> Result<InspectReport> {
@@ -159,7 +246,11 @@ pub fn inspect_dir(
         .with_context(|| format!("目标目录不存在: {}", target_dir.display()))?;
     let effective_respect_gitignore = opts.respect_gitignore.unwrap_or(rules.respect_gitignore);
     let effective_ocr_enabled = opts.ocr_enabled.unwrap_or(true);
-    let top_n = opts.top_n.max(1);
+    let top_n = opts.top_n;
+
+    let storage_filter = index_dir
+        .map(crate::storage::StorageFilter::new)
+        .filter(|sf| sf.overlaps_root(&root));
 
     let mut ignore = IgnoreMatcher::with_global_patterns(
         &root,
@@ -188,13 +279,27 @@ pub fn inspect_dir(
 
     let mut dir_buckets: HashMap<PathBuf, BucketAcc> = HashMap::new();
     let mut ext_buckets: HashMap<String, (usize, u64)> = HashMap::new();
-    let mut largest_files: Vec<FileSizeStat> = Vec::new();
+    let mut largest_heap: BinaryHeap<MinHeapFileStat> = if top_n == 0 {
+        BinaryHeap::new()
+    } else {
+        BinaryHeap::with_capacity(top_n)
+    };
 
     let mut it = WalkDir::new(&root).into_iter();
     while let Some(entry_res) = it.next() {
         let Ok(entry) = entry_res else {
             continue;
         };
+
+        let path = entry.path();
+        if entry.file_type().is_dir()
+            && storage_filter
+                .as_ref()
+                .is_some_and(|sf| sf.is_artifact(path))
+        {
+            it.skip_current_dir();
+            continue;
+        }
 
         if rules.skip_cloud_placeholders && crate::cloud::dir_entry_is_cloud_placeholder(&entry) {
             skipped_cloud += 1;
@@ -204,7 +309,6 @@ pub fn inspect_dir(
             continue;
         }
 
-        let path = entry.path();
         if entry.depth() > 0 && entry.file_type().is_dir() {
             let name = entry.file_name().to_string_lossy();
             if rules.is_dir_excluded(&name) {
@@ -221,6 +325,13 @@ pub fn inspect_dir(
         }
 
         if !entry.file_type().is_file() {
+            continue;
+        }
+
+        if storage_filter
+            .as_ref()
+            .is_some_and(|sf| sf.is_artifact(path))
+        {
             continue;
         }
 
@@ -292,21 +403,36 @@ pub fn inspect_dir(
             bucket.images += 1;
         }
 
+        let enters_heap = if top_n == 0 {
+            false
+        } else if largest_heap.len() < top_n {
+            true
+        } else {
+            let worst = &largest_heap.peek().expect("top_n > 0 且已满").0;
+            size > worst.bytes || (size == worst.bytes && path < worst.path.as_path())
+        };
+
+        let heap_ext = enters_heap.then(|| ext.clone());
         let ext_key = if ext.is_empty() {
             "(none)".to_string()
         } else {
-            ext.clone()
+            ext
         };
         let ext_entry = ext_buckets.entry(ext_key).or_insert((0, 0));
         ext_entry.0 += 1;
         ext_entry.1 = ext_entry.1.saturating_add(size);
 
-        largest_files.push(FileSizeStat {
-            path: path.to_path_buf(),
-            ext,
-            bytes: size,
-            mode: mode.to_string(),
-        });
+        if let Some(ext_for_stat) = heap_ext {
+            if largest_heap.len() == top_n {
+                largest_heap.pop();
+            }
+            largest_heap.push(MinHeapFileStat(FileSizeStat {
+                path: path.to_path_buf(),
+                ext: ext_for_stat,
+                bytes: size,
+                mode: mode.to_string(),
+            }));
+        }
     }
 
     let mut all_dirs: Vec<DirBucketStat> = dir_buckets
@@ -327,8 +453,8 @@ pub fn inspect_dir(
     image_dirs.sort_by(|a, b| b.images.cmp(&a.images).then_with(|| b.bytes.cmp(&a.bytes)));
     image_dirs.truncate(top_n);
 
+    let mut largest_files: Vec<FileSizeStat> = largest_heap.into_iter().map(|w| w.0).collect();
     largest_files.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
-    largest_files.truncate(top_n);
 
     let mut ext_breakdown: Vec<ExtBreakdownStat> = ext_buckets
         .into_iter()
@@ -477,6 +603,104 @@ mod tests {
         assert_eq!(no_ocr.image_files, 0);
         assert_eq!(no_ocr.skipped_ocr_disabled, 1);
         assert!(no_ocr.top_dirs_by_images.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_dir_with_index_excludes_nested_storage_artifacts_and_siblings() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("dowse-insp-sf-")
+            .tempdir()?;
+        let root = dir.path();
+
+        std::fs::create_dir_all(root.join("docs"))?;
+        std::fs::write(root.join("docs/guide.md"), "# User Guide")?;
+
+        // 模拟自定义 storage_dir 位于被体检目录内部（含 index/ 代际目录与 3 个兄弟 JSON + 原子写临时文件）
+        let storage_dir = root.join("dowse_storage");
+        let nested_index = storage_dir.join("index");
+        std::fs::create_dir_all(nested_index.join("generations/gen_001"))?;
+        std::fs::write(nested_index.join("generations/gen_001/meta.json"), "{}")?;
+        std::fs::write(
+            nested_index.join("generations/gen_001/segment.fast"),
+            b"bin",
+        )?;
+        std::fs::write(
+            storage_dir.join("index-meta.json"),
+            r#"{"schema_version":7,"roots":[]}"#,
+        )?;
+        std::fs::write(storage_dir.join("index-rules.json"), "{}")?;
+        std::fs::write(storage_dir.join("index-ocr-queue.json"), "[]")?;
+        std::fs::write(storage_dir.join(".index-meta.json.tmp.1234"), "{}")?;
+
+        let report = inspect_dir_with_index(
+            root,
+            Some(&nested_index),
+            &IndexRules::default(),
+            &InspectOptions::default(),
+        )?;
+        assert_eq!(
+            report.text_files, 1,
+            "仅应统计 docs/guide.md，不应混入 index-*.json: {report:#?}"
+        );
+        assert_eq!(report.skipped_unsupported, 0);
+        assert!(
+            report
+                .top_largest_files
+                .iter()
+                .all(|f| f.path.ends_with("guide.md")),
+            "最大文件列表不应出现索引自身产物: {:?}",
+            report.top_largest_files
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_dir_bounded_min_heap_respects_top_n_tie_breaks_and_zero_capacity() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("dowse-insp-heap-")
+            .tempdir()?;
+        let root = dir.path();
+
+        std::fs::write(root.join("tiny.txt"), "12")?; // 2B
+        std::fs::write(root.join("tie_c.txt"), "123456")?; // 6B
+        std::fs::write(root.join("tie_a.txt"), "abcdef")?; // 6B
+        std::fs::write(root.join("tie_b.txt"), "UVWXYZ")?; // 6B
+        std::fs::write(root.join("biggest.txt"), "0123456789")?; // 10B
+
+        let rules = IndexRules::default();
+
+        // top_n == 0 时零分配且返回空列表
+        let zero_report = inspect_dir_with_index(
+            root,
+            None,
+            &rules,
+            &InspectOptions {
+                top_n: 0,
+                ..InspectOptions::default()
+            },
+        )?;
+        assert_eq!(zero_report.text_files, 5);
+        assert!(zero_report.top_largest_files.is_empty());
+        assert_eq!(zero_report.top_largest_files.capacity(), 0);
+        assert!(zero_report.top_dirs_by_files.is_empty());
+
+        // top_n == 3 时：按字节数降序、同体积按路径字典序升序精确保留 [biggest(10B), tie_a(6B), tie_b(6B)]
+        let top3 = inspect_dir_with_index(
+            root,
+            None,
+            &rules,
+            &InspectOptions {
+                top_n: 3,
+                ..InspectOptions::default()
+            },
+        )?;
+        let names: Vec<String> = top3
+            .top_largest_files
+            .iter()
+            .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["biggest.txt", "tie_a.txt", "tie_b.txt"]);
         Ok(())
     }
 }

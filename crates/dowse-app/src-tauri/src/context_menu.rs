@@ -106,25 +106,33 @@ pub fn handle_context_menu_event(window: &tauri::Window, event: MenuEvent) {
 
     match id {
         ITEM_OPEN => {
-            if let Err(err) = crate::commands::open_file(app.clone(), path) {
-                crate::logging::log_warn("menu", &format!("右键菜单打开文件失败: {err}"));
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = crate::commands::open_file(app, path).await {
+                    crate::logging::log_warn("menu", &format!("右键菜单打开文件失败: {err}"));
+                }
+            });
         }
         ITEM_REVEAL => {
-            if let Err(err) = crate::commands::reveal_in_folder(path) {
-                crate::logging::log_warn("menu", &format!("右键菜单定位文件夹失败: {err}"));
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = crate::commands::reveal_in_folder(app, path).await {
+                    crate::logging::log_warn("menu", &format!("右键菜单定位文件夹失败: {err}"));
+                }
+            });
         }
         ITEM_COPY_PATH => {
-            if let Err(err) = app.clipboard().write_text(path) {
+            let clean = dowse::display_path(&path);
+            if let Err(err) = app.clipboard().write_text(clean) {
                 crate::logging::log_warn("menu", &format!("右键菜单复制路径失败: {err}"));
             }
         }
         ITEM_COPY_NAME => {
-            let name = std::path::Path::new(&path)
+            let clean = dowse::display_path(&path);
+            let name = std::path::Path::new(&clean)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(path);
+                .unwrap_or(clean);
             if let Err(err) = app.clipboard().write_text(name) {
                 crate::logging::log_warn("menu", &format!("右键菜单复制文件名失败: {err}"));
             }
