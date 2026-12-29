@@ -113,7 +113,7 @@ mod watch;
 pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};
-pub use fold::{fold_for_search, push_folded};
+pub use fold::{fold_for_search, for_each_folded_cluster};
 pub use indexer::{
     IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_options_and_progress,
     rebuild_index_with_progress, remove_dir_all_retrying,

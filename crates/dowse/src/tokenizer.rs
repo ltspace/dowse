@@ -1,6 +1,6 @@
 //! 内容分词器：把文本按"汉字 / 非汉字"切成一段段，汉字段交给 jieba 继续
 //! 按中文习惯切词，非汉字段（拉丁字母、数字、标点、空白等）按字母数字连续
-//! 段切成词；两侧产出的 token 一律小写归一，拉丁字母另去变音符号（见 `crate::fold`）。
+//! 段切成词；两侧产出的 token 一律小写归一，拉丁/希腊字母另去变音符号（见 `crate::fold`）。
 //!
 //! 为什么要在 jieba 外面套这层：`tantivy_jieba` 直接把整串喂给 jieba 的
 //! 中文 HMM 统计分词，遇到英文/连字符串（如 `glimmerfrost-9931-unique-marker`）
@@ -19,7 +19,7 @@ use std::collections::{HashSet, VecDeque};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_script::{Script, UnicodeScript};
 
-use crate::fold::{is_combining_accent, push_folded};
+use crate::fold::{cluster_len, is_combining_accent, is_word_char, push_folded};
 
 /// 索引期为普通字母数字词生成的最长前缀。更长的极端输入在查询侧改走
 /// Tantivy 的正则自动机，不让超长 URL/哈希制造二次方级别的索引膨胀。
@@ -47,7 +47,7 @@ fn is_non_han_cjk(ch: char) -> bool {
     )
 }
 
-/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写并去拉丁变音符号。
+/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写并去拉丁/希腊变音符号。
 #[derive(Clone)]
 pub(crate) struct MixedTokenizer {
     jieba: tantivy_jieba::JiebaTokenizer,
@@ -109,9 +109,7 @@ impl<'a> MixedTokenStream<'a> {
                     self.token.position = self.position;
                     self.token.position_length = 1;
                     self.token.text.clear();
-                    for ch in self.text[offset_from..offset_to].chars() {
-                        push_folded(ch, &mut self.token.text);
-                    }
+                    push_folded(&self.text[offset_from..offset_to], &mut self.token.text);
                     self.position += 1;
                     return true;
                 }
@@ -132,7 +130,7 @@ impl<'a> MixedTokenStream<'a> {
                 }
                 self.position += 1;
                 return true;
-            } else if ch.is_alphanumeric() {
+            } else if is_word_char(ch) {
                 span_start.get_or_insert(rel);
             } else if span_start.is_some() && is_combining_accent(ch) {
                 // NFD 变音符号属于当前词，不能把 `e` + U+0301 从中间切开。
@@ -146,9 +144,7 @@ impl<'a> MixedTokenStream<'a> {
                 self.token.position = self.position;
                 self.token.position_length = 1;
                 self.token.text.clear();
-                for ch in self.text[offset_from..offset_to].chars() {
-                    push_folded(ch, &mut self.token.text);
-                }
+                push_folded(&self.text[offset_from..offset_to], &mut self.token.text);
                 self.position += 1;
                 return true;
             }
@@ -161,9 +157,7 @@ impl<'a> MixedTokenStream<'a> {
             self.token.position = self.position;
             self.token.position_length = 1;
             self.token.text.clear();
-            for ch in self.text[offset_from..end].chars() {
-                push_folded(ch, &mut self.token.text);
-            }
+            push_folded(&self.text[offset_from..end], &mut self.token.text);
             self.position += 1;
             return true;
         }
@@ -365,7 +359,7 @@ impl<'a> AutocompletePrefixTokenStream<'a> {
         let slice = &self.text[self.scan_offset..];
         let mut start_rel: Option<usize> = None;
         for (rel, ch) in slice.char_indices() {
-            if ch.is_alphanumeric() && !is_cjk(ch) {
+            if is_word_char(ch) && !is_cjk(ch) {
                 start_rel.get_or_insert(rel);
             } else if start_rel.is_some() && is_combining_accent(ch) {
                 // NFD 变音符号属于当前词。
@@ -417,20 +411,18 @@ impl TokenStream for AutocompletePrefixTokenStream<'_> {
                 return true;
             }
             let pos = self.word_start + self.word_rel_byte;
-            let mut rest = self.text[pos..self.word_end].chars().peekable();
-            let Some(ch) = rest.next() else {
+            let rest = &self.text[pos..self.word_end];
+            if rest.is_empty() {
                 self.in_word = false;
                 continue;
-            };
-            self.word_rel_byte += ch.len_utf8();
-            // 紧随其后的 NFD 变音符号并入同一前缀，offset 覆盖完整字形。
-            while let Some(mark) = rest.next_if(|c| is_combining_accent(*c)) {
-                self.word_rel_byte += mark.len_utf8();
             }
+            // 基字与紧随其后的 NFD 变音符号作为一个字形归一，offset 覆盖完整字形。
+            let cluster = &rest[..cluster_len(rest)];
+            self.word_rel_byte += cluster.len();
             self.token.offset_to = self.word_start + self.word_rel_byte;
             self.folded.clear();
             self.folded_pos = 0;
-            push_folded(ch, &mut self.folded);
+            push_folded(cluster, &mut self.folded);
         }
     }
 

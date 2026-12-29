@@ -163,28 +163,14 @@ impl LowercaseMapping {
         let mut byte_to_orig_end = Vec::with_capacity(text.len());
         let mut is_orig_char_start = Vec::with_capacity(text.len());
 
-        for (orig_start, ch) in text.char_indices() {
-            let orig_end = orig_start + ch.len_utf8();
-            let lower_start = lower.len();
-            dowse::push_folded(ch, &mut lower);
-            let added = lower.len() - lower_start;
-            if added == 0 {
-                // NFD 变音符号不产出字符：并入前一个原串字符的区间，避免高亮把字形切开。
-                if let Some(&prev_end) = byte_to_orig_end.last() {
-                    for end in byte_to_orig_end.iter_mut().rev() {
-                        if *end != prev_end {
-                            break;
-                        }
-                        *end = orig_end;
-                    }
-                }
-            }
-            for offset in 0..added {
-                byte_to_orig_start.push(orig_start);
-                byte_to_orig_end.push(orig_end);
+        dowse::for_each_folded_cluster(text, |orig, folded| {
+            lower.push_str(folded);
+            for offset in 0..folded.len() {
+                byte_to_orig_start.push(orig.start);
+                byte_to_orig_end.push(orig.end);
                 is_orig_char_start.push(offset == 0);
             }
-        }
+        });
 
         Self {
             lower,
@@ -207,7 +193,7 @@ impl LowercaseMapping {
     }
 }
 
-/// 文件名高亮：对查询词做大小写与拉丁变音符号均不敏感的子串匹配（精确维护折叠前后的字节映射）。
+/// 文件名高亮：对查询词做大小写与拉丁/希腊变音符号均不敏感的子串匹配（精确维护折叠前后的字节映射）。
 pub fn highlight_name(name: &str, query_str: &str) -> Vec<TextSegment> {
     let terms = extract_highlight_terms(query_str);
     if terms.is_empty() {
