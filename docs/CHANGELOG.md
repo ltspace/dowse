@@ -10,9 +10,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Accent-insensitive search**: Latin and Greek diacritics, ligatures (`œ`, `æ`) and letters such as `ł`, `ø`, `đ`, `ß` are now folded in filenames, body text, `path:` / `text:` filters, quoted phrases and highlighting, so `resume` finds `résumé`, `coeur` finds `cœur`, and vice versa. Decomposed (NFD) names copied from macOS match too, Cyrillic included; Cyrillic letters such as `й` stay distinct from `и`.
 
+- **`dowse roots rebuild`**: Rebuilds every registered folder in one pass, keeping per-folder options. Use it after an index upgrade.
+
 ### Changed
 
-- The index schema is now version 7; existing indexes must be rebuilt once.
+- The index schema is now version 7; existing indexes must be rebuilt once, with **Rebuild all folders** in the app or `dowse roots rebuild`.
+
+### Fixed
+
+- **Upgrade rebuilds no longer lose folders**: All folders are now rebuilt into one new index that replaces the old one only when complete. Quitting midway keeps the full folder list, and folders on disconnected drives stay registered with their options.
 
 ## [1.5.2] - 2026-12-24
 

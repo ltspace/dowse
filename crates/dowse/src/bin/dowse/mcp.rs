@@ -1172,7 +1172,7 @@ fn index_unavailable_result(err: &anyhow::Error) -> CallToolResult {
     CallToolResult::structured_error(json!({
         "error": "index_unavailable",
         "message": format!("索引不可用：{err}"),
-        "hint": "先用 `dowse index <目录>` 建一次索引",
+        "hint": "先用 `dowse index <目录>` 建一次索引；若是升级后版本不符，用 `dowse roots rebuild` 重建全部已注册目录",
     }))
 }
 
