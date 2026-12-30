@@ -389,7 +389,12 @@ fn run_watch_loop_with_guard(
     offline_probe_interval: Duration,
     mut on_progress: impl FnMut(WatchProgress),
 ) -> Result<()> {
-    let mut debouncer = Debouncer::new(roots.to_vec());
+    let index_dir = updater
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .index_dir()
+        .to_path_buf();
+    let mut debouncer = Debouncer::new(roots.to_vec()).ignoring_storage_of(&index_dir);
     let window = Duration::from_millis(QUIET_WINDOW_MS);
     let probe_interval = offline_probe_interval.max(Duration::from_millis(1));
     let mut last_event_at: Option<Instant> = None;
@@ -421,7 +426,10 @@ fn run_watch_loop_with_guard(
         let mut disconnected = false;
         match rx.recv_timeout(wait) {
             Ok(event) => {
-                last_event_at = Some(Instant::now());
+                // OCR 期间索引自己的文件改个不停，不能让它们一直推迟真正的变更。
+                if !debouncer.is_own_change(&event) {
+                    last_event_at = Some(Instant::now());
+                }
                 on_progress(WatchProgress::Received(event.clone()));
                 let reached_water = debouncer.push(event);
                 // 水位到了且不在失败退避冷却期内，立刻排干积压并刷批

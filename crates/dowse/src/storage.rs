@@ -383,6 +383,18 @@ impl StorageFilter {
         false
     }
 
+    /// 只看路径文字判断是否为索引自己的文件，不访问磁盘（文件可能刚被删掉）。
+    pub(crate) fn is_own_file(&self, path: &Path) -> bool {
+        self.matches_normalized_target(path)
+    }
+
+    /// 索引所在的那一层目录。
+    pub(crate) fn is_storage_dir(&self, path: &Path) -> bool {
+        self.storage_parent_norm
+            .as_ref()
+            .is_some_and(|dir| lexical_same_path(path, dir))
+    }
+
     /// 判断路径是否为当前索引存储产物；若路径是符号链接，先 `canonicalize()` 展开后再比对，
     /// 防止攻击者用任意文件名的软链指向 `index-ocr-queue.json` 等兄弟文件绕过文件名短路。
     pub(crate) fn is_artifact(&self, path: &Path) -> bool {

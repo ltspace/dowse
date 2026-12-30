@@ -16,6 +16,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Rebuilding all folders no longer loses folders**: In the app and the CLI, all folders are now rebuilt into one new index that replaces the old one only when complete. Quitting midway keeps the full folder list, and folders on disconnected drives stay registered with their options.
 - **Memory use while adding or syncing a folder**: Every added or changed file or folder kept about 1 MB or more in memory until the index was saved, so a drive with tens of thousands of files could use 20 GB or more. Adding 1,000 small files now peaks at about 50 MB instead of 1.1 GB.
+- **No more endless updates when the index is on a watched drive**: Saving the index changed files that Dowse was watching, which made it save again, over and over. Dowse now ignores changes to its own index files.
 
 ## [1.5.2] - 2026-12-24
 
