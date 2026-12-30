@@ -2341,6 +2341,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_and_preview_round_trip_on_real_index() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let target_dir = tempfile::Builder::new()
             .prefix("dowse-mcp-test-")
@@ -2443,6 +2444,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_search_and_recent_files_and_prompts_work_end_to_end() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let target_dir = tempfile::Builder::new()
             .prefix("dowse-mcp-w2-")
@@ -2604,6 +2606,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_supports_sort_multi_ext_and_offset() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let target_dir = tempfile::Builder::new()
             .prefix("dowse-mcp-adv-")
@@ -2689,6 +2692,7 @@ mod tests {
 
     #[tokio::test]
     async fn from_data_dir_follows_live_storage_dir_migration() {
+        crate::enable_fast_test_walkdir();
         let data_dir = tempfile::tempdir().unwrap();
         let custom_storage = tempfile::tempdir().unwrap();
         let docs_a = tempfile::Builder::new()
@@ -2740,6 +2744,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_rejects_empty_path_prefix_and_scopes_directory_with_accurate_pagination() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let root = tempfile::Builder::new()
             .prefix("dowse-mcp-pfx-")
@@ -2809,6 +2814,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_and_multi_search_support_exclude_filters_and_first_line() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let root = tempfile::Builder::new()
             .prefix("dowse-mcp-excl-")
@@ -2899,6 +2905,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_searcher_cache_reloads_incremental_and_switches_generation() {
+        crate::enable_fast_test_walkdir();
         let index_dir = tempfile::tempdir().unwrap();
         let root = tempfile::Builder::new()
             .prefix("dowse-mcp-cache-")
@@ -3098,6 +3105,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_filters_unregistered_orphan_root_docs_and_adjusts_total_hits() {
+        crate::enable_fast_test_walkdir();
         let storage = tempfile::tempdir().unwrap();
         let index_dir = storage.path().join("index");
         let root_a = tempfile::Builder::new()
@@ -3217,6 +3225,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_from_data_dir_refuses_silent_fallback_when_config_json_is_corrupted() {
+        crate::enable_fast_test_walkdir();
         let default_data = tempfile::tempdir().unwrap();
         let custom_storage = tempfile::tempdir().unwrap();
         let root_default = tempfile::Builder::new()

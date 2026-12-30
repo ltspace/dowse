@@ -376,13 +376,16 @@ fn startup_offline_root_auto_hotplugs_reconciles_and_watches_when_remounted() ->
         "离线期间旧索引文档应保持可搜索"
     );
 
-    // 模拟运行期移动盘重新挂载上线（携带旧文件与离线期间新增文件，且旧文件 b_old.md 仍在）：
-    std::fs::create_dir_all(&root_b_path)?;
-    std::fs::write(root_b_path.join("b_old.md"), "hotplug_old_usb_doc_502")?;
+    // 模拟运行期移动盘重新挂载上线（先在兄弟暂存目录备齐文件再原子 rename，
+    // 避免 50ms 探测线程在目录半空状态时触发首次热补挂对账）：
+    let staging_b_path = sandbox_b.path().join("removable_usb_staging");
+    std::fs::create_dir_all(&staging_b_path)?;
+    std::fs::write(staging_b_path.join("b_old.md"), "hotplug_old_usb_doc_502")?;
     std::fs::write(
-        root_b_path.join("b_added_offline.md"),
+        staging_b_path.join("b_added_offline.md"),
         "hotplug_reconciled_offline_doc_503",
     )?;
+    std::fs::rename(&staging_b_path, &root_b_path)?;
 
     // 50ms 探测间隔下无需等待 15s，应自动补挂监听并完成 reconcile 补账！
     wait_until(
@@ -391,6 +394,12 @@ fn startup_offline_root_auto_hotplugs_reconciles_and_watches_when_remounted() ->
         |n| n == 1,
     )
     .expect("重新挂载的根目录应自动完成热补挂对账");
+    // Tantivy 在 writer.commit() 内先落盘 meta.json，之后 reconcile() 返回才触发 Committed 回调；
+    // 用有界轮询等待跨线程回调落地，避免微秒级竞态误判。
+    let commit_deadline = Instant::now() + Duration::from_secs(5);
+    while *commits.lock().unwrap() < 1 && Instant::now() < commit_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         *commits.lock().unwrap() >= 1,
         "热补挂对账完成后应触发 Committed 进度回调"

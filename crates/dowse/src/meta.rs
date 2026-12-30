@@ -887,6 +887,41 @@ pub(crate) fn lexical_same_path(a: &Path, b: &Path) -> bool {
     a_kind == b_kind && a_comps == b_comps
 }
 
+/// 判断两条路径在归一后是否指向同一本地文件或目录：
+/// 先走零 I/O 的字面规范化比对（剥除 `\\?\`、统一分隔符、Windows 大小写折叠）；
+/// 仅在 Windows 下字面不等、任一侧包含 `~`（疑似 8.3 短文件名，如 `RUNNER~1` vs `runneradmin`）
+/// 且两侧均非远程 UNC 路径时，回退 `best_effort_normalize` 展开后比对。
+pub(crate) fn path_is_same(a: &Path, b: &Path) -> bool {
+    if lexical_same_path(a, b) {
+        return true;
+    }
+    if cfg!(windows) {
+        let a_raw = a.to_string_lossy();
+        let b_raw = b.to_string_lossy();
+        if (a_raw.contains('~') || b_raw.contains('~'))
+            && !matches!(parse_normalized_path(&a_raw).0, NormalizedRootKind::Unc)
+            && !matches!(parse_normalized_path(&b_raw).0, NormalizedRootKind::Unc)
+        {
+            let a_norm = best_effort_normalize(a);
+            let b_norm = best_effort_normalize(b);
+            return lexical_same_path(&a_norm, &b_norm);
+        }
+    }
+    false
+}
+
+/// 生成本地存储目录的单例规范化键：正常无 `~` 路径零 I/O；Windows 下若含 `~`（且非 UNC）先展开 8.3 短名。
+pub(crate) fn normalize_local_storage_key(path: &Path) -> String {
+    if cfg!(windows) {
+        let raw = path.to_string_lossy();
+        if raw.contains('~') && !matches!(parse_normalized_path(&raw).0, NormalizedRootKind::Unc) {
+            let expanded = best_effort_normalize(path);
+            return normalize_path_key(&expanded);
+        }
+    }
+    normalize_path_key(path)
+}
+
 /// 生成用于内存映射表去重比对的统一规范化路径键（剥离 `\\?\` / `\\?\UNC\`，统一反斜杠，Windows 下转小写）。
 pub(crate) fn normalize_path_key(path: &Path) -> String {
     let (kind, comps, _) = parse_normalized_path(&path.to_string_lossy());

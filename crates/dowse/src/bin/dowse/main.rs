@@ -1415,6 +1415,17 @@ fn render_snippet(fragment: &str, ranges: &[std::ops::Range<usize>]) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn enable_fast_test_walkdir() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // 避免管理员环境下单元测试对单文件临时目录反复触发全卷 C:\ $MFT 扫描。
+        unsafe {
+            std::env::set_var("DOWSE_FORCE_SLOW_LANE", "1");
+        }
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1609,6 +1620,7 @@ mod tests {
 
     #[test]
     fn writer_lock_conflict_reports_accurate_mutex_hint_and_cli_search_rejects_zero_limit() {
+        enable_fast_test_walkdir();
         let err = validate_cli_search_limit(0).expect_err("limit=0 must fail");
         assert_eq!(err.to_string(), "limit (-n) 必须大于 0");
         assert!(validate_cli_search_limit(1).is_ok());

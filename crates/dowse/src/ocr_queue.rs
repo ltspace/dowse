@@ -148,7 +148,7 @@ fn serialize_queue_state(state: &QueueState) -> Result<Vec<u8>> {
         for (k, entry) in &state.in_flight {
             let superseded_by_pending = merged
                 .keys()
-                .any(|pk| crate::meta::lexical_same_path(Path::new(pk), Path::new(k)));
+                .any(|pk| crate::meta::path_is_same(Path::new(pk), Path::new(k)));
             if !superseded_by_pending {
                 merged.insert(
                     k.clone(),
@@ -177,7 +177,7 @@ fn key_of(path: &Path) -> String {
 /// 单例注册表的查找 key：规范化掉 `\\?\`/`\\?\UNC\` 前缀并在 Windows 下统一转小写，
 /// 让不同写法或大小写的同一个索引目录路径落到同一个单例上（见 `for_index_dir` 的不变量说明）。
 fn registry_key(index_dir: &Path) -> PathBuf {
-    PathBuf::from(crate::meta::normalize_path_key(index_dir))
+    PathBuf::from(crate::meta::normalize_local_storage_key(index_dir))
 }
 
 /// OCR 队列：图片的 (path,mtime,size) 待处理表 + 已处理结果缓存，随索引目录持久化
@@ -252,7 +252,7 @@ impl OcrQueue {
         state
             .processed
             .iter()
-            .find(|(k, _)| crate::meta::lexical_same_path(Path::new(k), path))
+            .find(|(k, _)| crate::meta::path_is_same(Path::new(k), path))
             .map(|(_, p)| p)
             .filter(|p| p.outcome == OcrOutcome::Ok && p.mtime == mtime && p.size == size)
             .map(|p| p.content.clone())
@@ -266,15 +266,14 @@ impl OcrQueue {
         let key = key_of(&path);
         let winrt_before = count_active_winrt(&state);
         state.processed.retain(|k, p| {
-            !(p.outcome == OcrOutcome::Failed
-                && crate::meta::lexical_same_path(Path::new(k), &path))
+            !(p.outcome == OcrOutcome::Failed && crate::meta::path_is_same(Path::new(k), &path))
         });
         state
             .in_flight
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), &path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), &path));
         state
             .pending
-            .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
+            .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
         state.pending.insert(
             key,
             Stat {
@@ -299,11 +298,11 @@ impl OcrQueue {
             return f.stat.mtime == mtime && f.stat.size == size;
         }
         state.pending.iter().any(|(k, s)| {
-            s.mtime == mtime && s.size == size && crate::meta::lexical_same_path(Path::new(k), path)
+            s.mtime == mtime && s.size == size && crate::meta::path_is_same(Path::new(k), path)
         }) || state.in_flight.iter().any(|(k, f)| {
             f.stat.mtime == mtime
                 && f.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), path)
+                && crate::meta::path_is_same(Path::new(k), path)
         })
     }
 
@@ -319,7 +318,7 @@ impl OcrQueue {
             p.outcome == OcrOutcome::Failed
                 && p.mtime == mtime
                 && p.size == size
-                && crate::meta::lexical_same_path(Path::new(k), path)
+                && crate::meta::path_is_same(Path::new(k), path)
         })
     }
 
@@ -331,10 +330,10 @@ impl OcrQueue {
         let winrt_before = count_active_winrt(&state);
         state
             .pending
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
         state
             .in_flight
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
@@ -368,13 +367,13 @@ impl OcrQueue {
         let winrt_before = count_active_winrt(&state);
         state
             .pending
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
         state
             .in_flight
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
         state
             .processed
-            .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), path));
+            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
@@ -426,10 +425,10 @@ impl OcrQueue {
                 let winrt_before = count_active_winrt(&state);
                 state
                     .in_flight
-                    .retain(|k, _| !crate::meta::lexical_same_path(Path::new(k), &path));
-                state.processed.retain(|k, _| {
-                    k == &key || !crate::meta::lexical_same_path(Path::new(k), &path)
-                });
+                    .retain(|k, _| !crate::meta::path_is_same(Path::new(k), &path));
+                state
+                    .processed
+                    .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
                 state.processed.insert(
                     key,
                     Processed {
@@ -444,9 +443,9 @@ impl OcrQueue {
                 }
                 PopOutcome::Quarantined { path }
             } else {
-                state.in_flight.retain(|k, _| {
-                    k == &key || !crate::meta::lexical_same_path(Path::new(k), &path)
-                });
+                state
+                    .in_flight
+                    .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
                 state.in_flight.insert(
                     key,
                     InFlightEntry {
@@ -501,7 +500,7 @@ impl OcrQueue {
             if entry.in_winrt
                 && entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), path)
+                && crate::meta::path_is_same(Path::new(k), path)
             {
                 entry.in_winrt = false;
                 changed = true;
@@ -519,7 +518,7 @@ impl OcrQueue {
         state.in_flight.retain(|k, entry| {
             !(entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), path))
+                && crate::meta::path_is_same(Path::new(k), path))
         });
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
@@ -535,7 +534,7 @@ impl OcrQueue {
         state.in_flight.retain(|k, entry| {
             let matched = entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), &path);
+                && crate::meta::path_is_same(Path::new(k), &path);
             if matched {
                 prior_crashes = entry.stat.in_flight_attempts;
             }
@@ -544,7 +543,7 @@ impl OcrQueue {
         let has_pending = state
             .pending
             .keys()
-            .any(|k| crate::meta::lexical_same_path(Path::new(k), &path));
+            .any(|k| crate::meta::path_is_same(Path::new(k), &path));
         if !has_pending {
             state.pending.insert(
                 key_of(&path),
@@ -578,11 +577,11 @@ impl OcrQueue {
         state.in_flight.retain(|k, entry| {
             !(entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), &path))
+                && crate::meta::path_is_same(Path::new(k), &path))
         });
         state
             .processed
-            .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
+            .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
         state.processed.insert(
             key,
             Processed {
@@ -606,16 +605,15 @@ impl OcrQueue {
         state.in_flight.retain(|k, entry| {
             !(entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::lexical_same_path(Path::new(k), &path))
+                && crate::meta::path_is_same(Path::new(k), &path))
         });
         let has_newer_pending = state.pending.iter().any(|(k, s)| {
-            (s.mtime != mtime || s.size != size)
-                && crate::meta::lexical_same_path(Path::new(k), &path)
+            (s.mtime != mtime || s.size != size) && crate::meta::path_is_same(Path::new(k), &path)
         });
         if !has_newer_pending {
             state
                 .processed
-                .retain(|k, _| k == &key || !crate::meta::lexical_same_path(Path::new(k), &path));
+                .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
             state.processed.insert(
                 key,
                 Processed {
@@ -853,8 +851,7 @@ fn load_state(index_dir: &Path) -> QueueState {
                 let already_processed = state.processed.iter().any(|(k, p)| {
                     p.mtime == rec.mtime
                         && p.size == rec.size
-                        && (k == &crash_key
-                            || crate::meta::lexical_same_path(Path::new(k), crash_path))
+                        && (k == &crash_key || crate::meta::path_is_same(Path::new(k), crash_path))
                 });
                 if already_processed {
                     continue;
@@ -869,7 +866,7 @@ fn load_state(index_dir: &Path) -> QueueState {
                 if let Some((_, stat)) = state
                     .pending
                     .iter_mut()
-                    .find(|(k, _)| crate::meta::lexical_same_path(Path::new(k), crash_path))
+                    .find(|(k, _)| crate::meta::path_is_same(Path::new(k), crash_path))
                 {
                     if stat.mtime == rec.mtime && stat.size == rec.size {
                         stat.in_flight_attempts = stat.in_flight_attempts.saturating_add(1);
@@ -1513,5 +1510,51 @@ mod tests {
             !inflight_path(&index_dir).exists(),
             "全部 WinRT 在途任务结束后不应残留 -ocr-inflight.json"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn short_8dot3_and_canonical_paths_deduplicate_in_ocr_queue() {
+        let short_root = Path::new(r"C:\PROGRA~1");
+        if !short_root.exists() {
+            return;
+        }
+        let expanded = short_root
+            .canonicalize()
+            .expect("C:\\PROGRA~1 exists so canonicalize must succeed");
+        let short_file = short_root.join(r"Common Files\dowse-8dot3-probe.png");
+        let long_file = expanded.join(r"Common Files\dowse-8dot3-probe.png");
+
+        assert!(crate::meta::path_is_same(&short_file, &long_file));
+        assert_eq!(
+            crate::meta::normalize_local_storage_key(&short_file),
+            crate::meta::normalize_local_storage_key(&long_file)
+        );
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let index_dir = sandbox.path().join("index");
+        let queue = OcrQueue::for_index_dir(&index_dir);
+        // 模拟 legacy 迁移按短路径入队后，rebuild_index 又按 canonicalize 长路径入队：
+        // pending 必须去重为 1 条，避免 drain_ocr_queue 对同一文件重复识别两次。
+        queue.enqueue(short_file.clone(), 111, 222);
+        queue.enqueue(long_file.clone(), 111, 222);
+        assert_eq!(queue.pending_len(), 1);
+        assert!(queue.is_pending(&short_file, 111, 222));
+        assert!(queue.is_pending(&long_file, 111, 222));
+
+        let PopOutcome::Job {
+            path, mtime, size, ..
+        } = queue.pop_next()
+        else {
+            panic!("expected single deduplicated OCR job");
+        };
+        assert_eq!(queue.pending_len(), 0);
+        queue.finish_winrt_stage(&path, mtime, size);
+        queue.mark_processed(path, mtime, size, "probe_ocr".to_string());
+        assert_eq!(
+            queue.cached_content(&short_file, 111, 222).as_deref(),
+            Some("probe_ocr")
+        );
+        OcrQueue::evict(&index_dir);
     }
 }

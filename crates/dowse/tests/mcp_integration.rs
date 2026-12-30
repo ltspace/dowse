@@ -19,8 +19,18 @@ fn mcp_binary() -> std::ffi::OsString {
         .unwrap_or_else(|| std::ffi::OsString::from(env!("CARGO_BIN_EXE_dowse")))
 }
 
+/// 避免管理员环境下测试对临时目录反复触发全卷 C:\ $MFT 扫描（与 `office_extract.rs` 同口径）。
+static FORCE_SLOW_LANE_INIT: std::sync::Once = std::sync::Once::new();
+
+fn force_slow_lane_for_tests() {
+    FORCE_SLOW_LANE_INIT.call_once(|| unsafe {
+        std::env::set_var("DOWSE_FORCE_SLOW_LANE", "1");
+    });
+}
+
 /// 建一个只有一篇文档的小索引，供子进程查询。
 fn build_test_index() -> (tempfile::TempDir, tempfile::TempDir) {
+    force_slow_lane_for_tests();
     let index_dir = tempfile::tempdir().expect("创建索引临时目录失败");
     let target_dir = tempfile::Builder::new()
         .prefix("dowse-mcp-it-")
@@ -273,6 +283,7 @@ async fn tools_call_index_status_on_missing_index_returns_tool_level_error_with_
 
 #[tokio::test]
 async fn stdio_search_path_prefix_isolates_sibling_dirs_and_paginates_accurately() {
+    force_slow_lane_for_tests();
     let index_dir = tempfile::tempdir().expect("创建索引临时目录失败");
     let target_dir = tempfile::Builder::new()
         .prefix("dowse-mcp-it-pfx-")
@@ -392,6 +403,7 @@ async fn stdio_search_path_prefix_isolates_sibling_dirs_and_paginates_accurately
 
 #[tokio::test]
 async fn stdio_multi_search_rrf_preview_char_offset_recent_files_and_prompts_e2e() {
+    force_slow_lane_for_tests();
     let index_dir = tempfile::tempdir().expect("创建索引临时目录失败");
     let target_dir = tempfile::Builder::new()
         .prefix("dowse-mcp-it-w2-")
@@ -802,6 +814,7 @@ async fn stdio_multi_search_rrf_preview_char_offset_recent_files_and_prompts_e2e
 
 #[tokio::test]
 async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
+    force_slow_lane_for_tests();
     let storage_dir = tempfile::tempdir().expect("创建隔离存储临时目录失败");
     let index_dir = storage_dir.path().join("index");
     let root_a = tempfile::Builder::new()
