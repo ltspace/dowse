@@ -18,6 +18,10 @@ on:
         description: "Microsoft Store PublisherDisplayName (defaults to vars.MSIX_PUBLISHER_DISPLAY_NAME or ltspace)"
         required: false
         type: string
+      msix_display_name:
+        description: "Microsoft Store Package/Properties/DisplayName (defaults to vars.MSIX_DISPLAY_NAME or Dowse)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -146,6 +150,7 @@ jobs:
           MSIX_IDENTITY_NAME: ${{ inputs.msix_identity_name || vars.MSIX_IDENTITY_NAME }}
           MSIX_PUBLISHER: ${{ inputs.msix_publisher || vars.MSIX_PUBLISHER }}
           MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.msix_publisher_display_name || vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_DISPLAY_NAME: ${{ inputs.msix_display_name || vars.MSIX_DISPLAY_NAME }}
         run: ./scripts/build-msix.ps1 -SkipBuild
 
       - name: Upload Microsoft Store MSIX package
