@@ -24,7 +24,7 @@ pub struct RecentFilesOptions<'a> {
     pub until_unix_ms: Option<i64>,
     /// 限定扩展名列表（不含点，大小写不敏感）；`None` 或空切片表示不按扩展名过滤。
     pub ext_group: Option<&'a [&'a str]>,
-    /// 限定索引文档种类：`"image"`（截图/图片）或 `"text"`（文档/代码/PDF/Office）；
+    /// 限定索引文档种类：`"image"`（截图/图片）、`"text"`（文档/代码/PDF/Office）、`"video"` 或 `"audio"`；
     /// `None` 或 `"all"` 表示不过滤种类。
     pub kind: Option<&'a str>,
     /// 限定在指定目录（含子目录）内部，严格遵守目录分隔符边界，防同前缀兄弟目录串味。
@@ -59,7 +59,7 @@ pub struct RecentFileHit {
     pub path: String,
     /// 文件扩展名（不含点，小写），无扩展名时为空串。
     pub ext: String,
-    /// 索引记录种类：`"text"` 或 `"image"`。
+    /// 索引记录种类：`"text"`、`"image"`、`"video"` 或 `"audio"`。
     pub kind: String,
     /// 文件最后修改时间（Unix 毫秒时间戳）。
     pub mtime: i64,
@@ -136,7 +136,7 @@ impl Searcher {
             let normalized = raw_kind.trim().to_ascii_lowercase();
             match normalized.as_str() {
                 "" | "all" => {}
-                "text" | "image" => {
+                "text" | "image" | "video" | "audio" => {
                     let term = Term::from_field_text(self.fields.kind, &normalized);
                     musts.push((
                         Occur::Must,
@@ -145,7 +145,7 @@ impl Searcher {
                 }
                 other => {
                     bail!(tr!(
-                        "未知的 kind 值 \"{other}\"，只支持 \"image\" / \"text\" / \"all\""
+                        "未知的 kind 值 \"{other}\"，只支持 \"image\" / \"text\" / \"video\" / \"audio\" / \"all\""
                     ))
                 }
             }
@@ -377,7 +377,7 @@ mod tests {
         assert!(
             searcher
                 .recent_files(&RecentFilesOptions {
-                    kind: Some("audio"),
+                    kind: Some("bogus"),
                     ..Default::default()
                 })
                 .is_err()

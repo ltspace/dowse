@@ -560,6 +560,7 @@
 										<span class="bd-chip">{t.fiCatText(textTotal.toLocaleString('en-US'))}</span>
 										<span class="bd-chip">{t.fiCatDoc(result.doc_files.toLocaleString('en-US'))}</span>
 										<span class="bd-chip">{t.fiCatImage(result.image_files.toLocaleString('en-US'))}</span>
+										<span class="bd-chip">{t.fiCatMedia(result.media_files.toLocaleString('en-US'))}</span>
 									</div>
 									<p class="detail-note">
 										{t.fiSkippedNote(result.skipped_total.toLocaleString('en-US'))}{#if result.skipped_secret > 0} {t.fiSkippedSecretNote(result.skipped_secret.toLocaleString('en-US'))}{/if}

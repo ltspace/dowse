@@ -92,6 +92,7 @@ mod ignore_rules;
 mod index_snapshot;
 mod indexer;
 mod inspect;
+mod media;
 mod meta;
 #[cfg(windows)]
 mod mft;

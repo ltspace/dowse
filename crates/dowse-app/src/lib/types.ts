@@ -118,7 +118,7 @@ export interface SyncProgress {
 }
 
 /// 类型筛选下拉的取值，跟 Rust 侧 dowse-core::ext_groups::by_name 认的字符串一一对应。
-export type ExtGroup = 'all' | 'doc' | 'code' | 'image';
+export type ExtGroup = 'all' | 'doc' | 'code' | 'image' | 'video' | 'audio';
 
 /// 排序下拉的取值，跟 Rust 侧 dowse-core::SortMode::parse 认的字符串一一对应。
 export type SortOption = 'relevance' | 'mtime_desc' | 'mtime_asc' | 'size_desc';
@@ -195,6 +195,7 @@ export interface InspectFolderResult {
 	image_files: number;
 	total_indexable_files: number;
 	total_source_bytes: number;
+	media_files: number;
 	skipped_total: number;
 	skipped_secret: number;
 	skipped_oversize: number;

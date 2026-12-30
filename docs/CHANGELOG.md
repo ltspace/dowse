@@ -9,6 +9,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **More programming languages**: Source files in Perl (`pl`, `pm`, `t`, `pod`, `xs`), Pascal, Visual Basic, F#, Haskell, OCaml, Elixir, Erlang, Clojure, Lisp, Julia, Fortran, Ada, COBOL, Tcl, assembly, Verilog and others are now indexed, along with more extensions for C++, Python, Ruby, PHP, shells, templates and project files. They appear under the **Code** filter. Folders already indexed are completed by the next full sync, which the app runs at startup; run `dowse roots reconcile` if dowse runs as administrator. To leave a language out, add its extensions to the excluded extensions.
+- **Video and audio files in search**: Videos (`mp4`, `mkv`, `webm`…) and audio files (`mp3`, `flac`, `opus`…) can now be found by file name and by the names of their two closest folders. Their contents are not read, so there is no size limit. The app has new **Videos** and **Audio** filters, and MCP `recent_files` accepts `kind="video"` / `"audio"`. No rebuild is needed: existing folders are completed by the next full sync, which the app runs at startup; run `dowse roots reconcile` if dowse runs as administrator. To leave these files out, add their extensions to the excluded extensions.
 
 ## [1.6.0] - 2027-01-02
 

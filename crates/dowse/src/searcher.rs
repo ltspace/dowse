@@ -3569,7 +3569,7 @@ fn snap_window_start_to_line(text: &str, raw_start: usize, must_not_pass: usize)
 }
 
 fn is_line_oriented_file(ext_lower: &str, kind: &str) -> bool {
-    kind != "image"
+    !matches!(kind, "image" | "video" | "audio")
         && !matches!(
             ext_lower,
             "pdf" | "docx" | "xlsx" | "pptx" | "ipynb" | "png" | "jpg" | "jpeg" | "webp" | "bmp"

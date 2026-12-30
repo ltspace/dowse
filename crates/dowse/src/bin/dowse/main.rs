@@ -943,6 +943,14 @@ fn inspect_cmd(
     println!(
         "{}",
         tr!(
+            "  视频/音频(仅名称): {} 个 ({})",
+            report.media_files,
+            human_bytes(report.media_bytes),
+        )
+    );
+    println!(
+        "{}",
+        tr!(
             "  粗估索引体积: ~{}  |  预估 OCR 耗时: ~{} s",
             human_bytes(report.estimated_index_bytes),
             report.estimated_ocr_seconds

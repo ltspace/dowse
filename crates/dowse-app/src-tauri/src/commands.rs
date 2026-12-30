@@ -668,6 +668,7 @@ pub struct InspectFolderDto {
     pub head_only_text_files: usize,
     pub doc_files: usize,
     pub image_files: usize,
+    pub media_files: usize,
     pub total_indexable_files: usize,
     pub total_source_bytes: u64,
     pub skipped_total: usize,
@@ -823,7 +824,8 @@ pub async fn inspect_folder(
             .text_files
             .saturating_add(report.head_only_text_files)
             .saturating_add(report.doc_files)
-            .saturating_add(report.image_files);
+            .saturating_add(report.image_files)
+            .saturating_add(report.media_files);
         let total_source_bytes = report
             .text_bytes
             .saturating_add(report.head_only_text_bytes)
@@ -849,6 +851,7 @@ pub async fn inspect_folder(
             head_only_text_files: report.head_only_text_files,
             doc_files: report.doc_files,
             image_files: report.image_files,
+            media_files: report.media_files,
             total_indexable_files,
             total_source_bytes,
             skipped_total,

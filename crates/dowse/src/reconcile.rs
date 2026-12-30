@@ -17,6 +17,7 @@ use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
 use crate::index_snapshot::{Comparison, IndexSnapshot};
 use crate::indexer::{IndexProgress, IndexStage, SCAN_PROGRESS_INTERVAL, file_stat};
+use crate::media::media_kind;
 use crate::no_text::NoTextFiles;
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
@@ -258,13 +259,17 @@ fn compare(
             let indexable = !(check_storage && storage_filter.is_artifact(&path))
                 && !crate::secret_guard::is_sensitive_path(&path)
                 && !rules.is_path_ext_excluded(&path)
-                && (is_extractable_with(&path, &rules) || (ocr_enabled && is_image(&path)));
+                && (is_extractable_with(&path, &rules)
+                    || (ocr_enabled && is_image(&path))
+                    || media_kind(&path, &rules).is_some());
             if !indexable {
                 return None;
             }
             let (mtime, size) = file_stat(&path)?;
             let max_bytes = if is_image(&path) {
                 crate::ocr::MAX_IMAGE_BYTES
+            } else if media_kind(&path, &rules).is_some() {
+                u64::MAX
             } else {
                 crate::extract::max_bytes_for_path(&path, &rules)
             };
