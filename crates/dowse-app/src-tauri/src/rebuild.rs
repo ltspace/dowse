@@ -613,7 +613,7 @@ pub(crate) fn recover_root_options_for(
         .map(|(_, opts)| opts)
 }
 
-/// 索引处于 `NeedsRebuild`（schema 升级或代际损坏）时恢复全部历史根，并可顺带加入新根
+/// 重建全部已注册根（含 schema 升级或代际损坏后的恢复），并可顺带加入新根
 /// `extra`。核心层在单个暂存代际里原子完成：中途退出不丢任何目录，离线根保留注册，
 /// 重新上线后由启动对账补齐。
 fn perform_recover_all_roots(
@@ -632,25 +632,13 @@ fn perform_recover_all_roots(
     });
     let recovered = match result {
         Ok(recovered) => recovered,
-        Err(err) => {
-            app.state::<IndexingStatus>().reset_idle();
-            emit_indexing_settled(app);
-            crate::tray::set_busy(app, false);
-            crate::tray::refresh_tooltip(app);
-            return Err(err.to_string());
-        }
+        Err(err) => return fail_root_op(app, index_dir, err.to_string()),
     };
 
     let ocr_pending = dowse::OcrQueue::for_index_dir(index_dir).pending_len();
     let new_searcher = match dowse::Searcher::open(index_dir) {
         Ok(searcher) => searcher,
-        Err(err) => {
-            app.state::<IndexingStatus>().reset_idle();
-            emit_indexing_settled(app);
-            crate::tray::set_busy(app, false);
-            crate::tray::refresh_tooltip(app);
-            return Err(err.to_string());
-        }
+        Err(err) => return fail_root_op(app, index_dir, err.to_string()),
     };
     app.state::<SearchState>().replace(index_dir, new_searcher);
     sync_asset_protocol_roots(app, index_dir);
@@ -678,91 +666,21 @@ fn perform_recover_all_roots(
     })
 }
 
-/// 重建全部已注册索引根（设置面板「保存并立即重建 / 立即重建」入口）：
-/// - 若索引处于 `NeedsRebuild`（代际目录丢失损坏或 schema 升级），自动从元数据恢复全部历史根及其独立策略（离线根保留注册）；
-/// - 若当前仅有 1 个有效根，读取其既有 `RootOptions` 后走代际全量 `perform_rebuild_with_options`（绝不重置为默认态）；
-/// - 若当前有 2 个及以上有效根，在同一次 `RebuildGuard` 独占期内依次对每个已注册根执行
-///   `dowse::rebuild_root_with_progress`，全程复用同一个 `IndexUpdater`、推送进度事件，
-///   既让最新规则对所有根完整生效，又绝不抹掉任何兄弟根目录。
+/// 重建全部已注册索引根（设置面板「保存并立即重建 / 立即重建」入口）。
+///
+/// 索引有效或需要重建时都走同一条原子路径：最新规则对所有根生效，各根策略与离线根保留，
+/// 中途失败则旧索引原样可用。
 pub fn perform_rebuild_all_roots(app: &AppHandle) -> Result<IndexStatsDto, String> {
     let index_dir = crate::config::index_dir().map_err(|e| e.to_string())?;
-    let roots = match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
-        dowse::IndexMetaState::Missing => {
-            return Err("当前没有已注册的索引目录".to_string());
+    match dowse::inspect_index_meta(&index_dir).map_err(|e| e.to_string())? {
+        dowse::IndexMetaState::Missing => Err("当前没有已注册的索引目录".to_string()),
+        dowse::IndexMetaState::Valid(roots) if roots.is_empty() => {
+            Err("当前没有已注册的索引目录".to_string())
         }
-        dowse::IndexMetaState::NeedsRebuild => {
-            return perform_recover_all_roots(app, &index_dir, None);
-        }
-        dowse::IndexMetaState::Valid(roots) => roots,
-    };
-
-    if roots.is_empty() {
-        return Err("当前没有已注册的索引目录".to_string());
-    }
-    if roots.len() == 1 {
-        let only_root = roots.into_iter().next().expect("checked len == 1");
-        let saved_opts = dowse::root_options_for(&index_dir, &only_root).unwrap_or_default();
-        return perform_rebuild_with_options(app, only_root, saved_opts);
-    }
-
-    let start = Instant::now();
-    app.state::<WatchController>().stop();
-    app.state::<IndexingStatus>().begin_text();
-    crate::tray::set_busy(app, true);
-    crate::tray::refresh_tooltip(app);
-
-    let mut updater = match dowse::IndexUpdater::open(&index_dir) {
-        Ok(updater) => updater,
-        Err(err) => return fail_root_op(app, &index_dir, err.to_string()),
-    };
-
-    let mut total_indexed = 0usize;
-    let mut total_skipped = 0usize;
-
-    for root in roots {
-        let app_for_progress = app.clone();
-        match dowse::rebuild_root_with_progress(&index_dir, &root, &mut updater, move |progress| {
-            emit_text_progress(&app_for_progress, progress);
-        }) {
-            Ok(stats) => {
-                total_indexed += stats.indexed;
-                total_skipped += stats.skipped;
-            }
-            Err(err) => {
-                drop(updater);
-                if let Ok(searcher) = dowse::Searcher::open(&index_dir) {
-                    app.state::<SearchState>().replace(&index_dir, searcher);
-                }
-                return fail_root_op(app, &index_dir, err.to_string());
-            }
+        dowse::IndexMetaState::Valid(_) | dowse::IndexMetaState::NeedsRebuild => {
+            perform_recover_all_roots(app, &index_dir, None)
         }
     }
-    drop(updater);
-
-    let ocr_pending = dowse::OcrQueue::for_index_dir(&index_dir).pending_len();
-
-    let new_searcher = match dowse::Searcher::open(&index_dir) {
-        Ok(searcher) => searcher,
-        Err(err) => return fail_root_op(app, &index_dir, err.to_string()),
-    };
-    app.state::<SearchState>().replace(&index_dir, new_searcher);
-    sync_asset_protocol_roots(app, &index_dir);
-
-    restart_watch_after_root_op(app, &index_dir);
-
-    app.state::<IndexingStatus>().begin_ocr(ocr_pending);
-    emit_indexing_settled(app);
-    crate::tray::set_busy(app, false);
-    crate::tray::refresh_menu(app);
-    crate::tray::refresh_tooltip(app);
-
-    Ok(IndexStatsDto {
-        indexed: total_indexed,
-        skipped: total_skipped,
-        seconds: start.elapsed().as_secs_f64(),
-        ocr_pending,
-        skipped_oversize: None,
-    })
 }
 
 /// 设置面板展示的索引存储概况：当前目录、默认目录、可用性、4 项产物占用与所在卷剩余空间。
