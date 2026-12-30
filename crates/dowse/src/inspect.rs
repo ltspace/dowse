@@ -102,6 +102,12 @@ pub struct InspectReport {
     pub image_files: usize,
     /// 预计入列 OCR 的图片原始字节数。
     pub image_bytes: u64,
+    /// 预计按名字收录的视频 / 音频文件数（不读内容，不计入索引体积估算）。
+    #[serde(default)]
+    pub media_files: usize,
+    /// 上述视频 / 音频的原始磁盘总字节数。
+    #[serde(default)]
+    pub media_bytes: u64,
     /// 命中 `exclude_dirs` 或 `.` 前缀跳过的目录数。
     pub skipped_excluded_dirs: usize,
     /// 命中 `ignore_patterns` / `.gitignore` / `.dowseignore` 跳过的目录数。
@@ -295,6 +301,8 @@ fn inspect_inner(
     let mut doc_bytes = 0u64;
     let mut image_files = 0usize;
     let mut image_bytes = 0u64;
+    let mut media_files = 0usize;
+    let mut media_bytes = 0u64;
 
     let mut skipped_excluded_dirs = 0usize;
     let mut skipped_ignored_dirs = 0usize;
@@ -404,6 +412,10 @@ fn inspect_inner(
             image_files += 1;
             image_bytes = image_bytes.saturating_add(size);
             "image"
+        } else if crate::media::media_kind(path, rules).is_some() {
+            media_files += 1;
+            media_bytes = media_bytes.saturating_add(size);
+            "media"
         } else if crate::extract::is_extractable_with(path, rules) {
             let max_bytes = crate::extract::max_bytes_for_path(path, rules);
             if size > max_bytes {
@@ -437,7 +449,8 @@ fn inspect_inner(
             bucket.images += 1;
         }
 
-        let enters_heap = if top_n == 0 {
+        // 视频/音频只收录名字，体积再大也不增加索引开销，不占"最大文件"榜的名额。
+        let enters_heap = if top_n == 0 || mode == "media" {
             false
         } else if largest_heap.len() < top_n {
             true
@@ -513,7 +526,8 @@ fn inspect_inner(
     let total_indexable = text_files
         .saturating_add(head_only_text_files)
         .saturating_add(doc_files)
-        .saturating_add(image_files);
+        .saturating_add(image_files)
+        .saturating_add(media_files);
     let estimated_text_seconds = if total_indexable == 0 {
         0
     } else {
@@ -538,6 +552,8 @@ fn inspect_inner(
         doc_bytes,
         image_files,
         image_bytes,
+        media_files,
+        media_bytes,
         skipped_excluded_dirs,
         skipped_ignored_dirs,
         skipped_ignored_files,
@@ -597,6 +613,7 @@ mod tests {
         std::fs::write(root.join("scratch.tmp.txt"), "ignored file")?;
         std::fs::write(root.join(".env"), "SECRET=1")?;
         std::fs::write(root.join("assets/shot.png"), b"png-bytes")?;
+        std::fs::File::create(root.join("assets/clip.mp4"))?.set_len(50 * 1024 * 1024)?;
 
         let big_csv = root.join("huge.csv");
         let f = std::fs::File::create(&big_csv)?;
@@ -616,6 +633,10 @@ mod tests {
         assert_eq!(with_ocr.text_files, 2); // src/main.rs + .gitignore
         assert_eq!(with_ocr.head_only_text_files, 1); // huge.csv
         assert_eq!(with_ocr.image_files, 1); // assets/shot.png
+        // 超过单文件上限的视频照样按名字收录，且不进"最大文件"榜
+        assert_eq!(with_ocr.media_files, 1); // assets/clip.mp4
+        assert_eq!(with_ocr.skipped_oversize, 0);
+        assert!(with_ocr.top_largest_files.iter().all(|f| f.ext != "mp4"));
         assert_eq!(with_ocr.skipped_excluded_dirs, 1); // node_modules
         assert_eq!(with_ocr.skipped_ignored_dirs, 1); // ignored_dir
         assert_eq!(with_ocr.skipped_ignored_files, 2); // bundle.min.js + scratch.tmp.txt

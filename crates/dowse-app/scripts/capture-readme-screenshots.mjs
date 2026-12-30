@@ -570,6 +570,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 						head_only_text_files: 0,
 						doc_files: 12,
 						image_files: imgCount,
+						media_files: 0,
 						total_indexable_files: 332 + imgCount,
 						total_source_bytes: 28_500_000,
 						skipped_total: 14,

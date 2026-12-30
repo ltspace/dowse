@@ -16,6 +16,7 @@ use tantivy::{Index, IndexWriter, TantivyDocument, doc};
 
 use crate::cursor::{UsnCursor, VolumeKey};
 use crate::extract::{extract_text_with, is_extractable_with};
+use crate::media::{media_kind, parent_dirs_text};
 use crate::meta::{
     IndexMeta, SCHEMA_VERSION, cleanup_stale_generations, generation_dir, save_meta,
 };
@@ -391,6 +392,7 @@ pub(crate) enum FileRead {
     Document {
         mtime: i64,
         size: u64,
+        kind: &'static str,
         content: String,
     },
     /// 图片或扫描件，文字要靠 OCR。
@@ -426,13 +428,14 @@ impl FileRead {
             Self::Document {
                 mtime,
                 size,
+                kind,
                 content,
             } => {
                 if ocr::is_pdf(path) {
                     // 若该路径此前曾作为无文本扫描件排进 OCR 队列、后被覆盖为带原生文本层的 PDF，清掉陈旧待处理项。
                     OcrQueue::for_index_dir(index_dir).cancel_pending(path);
                 }
-                add_document_with_kind(writer, fields, path, mtime, size, "text", &content)?;
+                add_document_with_kind(writer, fields, path, mtime, size, kind, &content)?;
                 Ok(AddOutcome::Indexed)
             }
         }
@@ -475,6 +478,19 @@ pub(crate) fn read_file(
         return read_image(path);
     }
 
+    if let Some(kind) = media_kind(path, rules) {
+        // 视频/音频不读内容，所以不受体积上限约束。
+        let Some((mtime, size)) = file_stat(path).filter(|(_, size)| *size > 0) else {
+            return skip;
+        };
+        return FileRead::Document {
+            mtime,
+            size,
+            kind,
+            content: parent_dirs_text(path),
+        };
+    }
+
     let Some(content) = extract_text_with(path, rules) else {
         // 抽不出文本可能只是不支持的格式/损坏，也可能是本应可抽取但体积超限。
         // 只对"本应可抽取的类型"再查一次体积，把超限跳过跟其它跳过区分开——
@@ -496,6 +512,7 @@ pub(crate) fn read_file(
     FileRead::Document {
         mtime,
         size,
+        kind: "text",
         content,
     }
 }

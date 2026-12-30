@@ -46,8 +46,8 @@ pub(crate) fn thread_count<'a>(
 
 /// 估算读一个文件要占多少内存。
 pub(crate) fn memory_cost(path: &Path, rules: &IndexRules) -> u64 {
-    // 图片只排队等 OCR，不整个读进来。
-    if crate::ocr::is_image(path) {
+    // 图片只排队等 OCR，视频和音频只收录名字，都不整个读进来。
+    if crate::ocr::is_image(path) || crate::media::media_kind(path, rules).is_some() {
         return 0;
     }
     let size = crate::indexer::file_stat(path).map_or(0, |(_, size)| size);

@@ -148,6 +148,19 @@ pub(crate) fn is_text(ext: &str) -> bool {
 /// 图片类：里程碑 4 OCR 接入后才会真正入索引，现在选中这组只是搜不到东西。
 pub const IMAGE: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
 
+/// 视频类：只按文件名和所在目录名收录（见 `media` 模块）。
+/// 不含 `ts` / `mts`：它们跟 TypeScript 撞名，后者常见得多。
+pub const VIDEO: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "f4v", "mpg", "mpeg", "m2ts", "vob",
+    "ogv", "3gp", "3g2", "divx", "asf", "rm", "rmvb", "mxf",
+];
+
+/// 音频类：同 [`VIDEO`]，只按文件名和所在目录名收录。
+pub const AUDIO: &[&str] = &[
+    "mp3", "m4a", "m4b", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "aiff", "aif", "alac",
+    "ape", "wv", "mka", "amr", "ac3", "mid", "midi",
+];
+
 /// 按名字取预设分组的扩展名集合。`"all"`、`None`、未知名字都表示不筛选——
 /// 浮窗前端传字符串过来，未知输入宽松地当"全部"处理，不报错。
 ///
@@ -167,6 +180,8 @@ pub fn by_name(name: Option<&str>) -> Option<&'static [&'static str]> {
         Some("doc") => Some(DOC),
         Some("code") => Some(&CODE),
         Some("image") => Some(IMAGE),
+        Some("video") => Some(VIDEO),
+        Some("audio") => Some(AUDIO),
         _ => None,
     }
 }
@@ -180,6 +195,8 @@ mod tests {
         assert_eq!(by_name(Some("doc")), Some(DOC));
         assert_eq!(by_name(Some("code")), Some(CODE.as_slice()));
         assert_eq!(by_name(Some("image")), Some(IMAGE));
+        assert_eq!(by_name(Some("video")), Some(VIDEO));
+        assert_eq!(by_name(Some("audio")), Some(AUDIO));
     }
 
     #[test]

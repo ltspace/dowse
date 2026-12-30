@@ -170,7 +170,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 | `Alt+↑` / `Alt+↓` | Step between matches (`1 / N`) inside a file |
 | `↑` / `↓` / `Enter` | Select a result (crosses 50-item pages) / Open with the default app |
 | `Ctrl+Enter` / `Ctrl+C` | Reveal in File Explorer / Copy full path |
-| `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | Type filter (`All`/`Docs`/`Code`/`Images`) / Sort / Pin window |
+| `Ctrl+P` / `Ctrl+S` / `Ctrl+D` | Type filter (`All`/`Docs`/`Code`/`Images`/`Videos`/`Audio`) / Sort / Pin window |
 | `F11` / `Ctrl+,` / `Ctrl+/` / `Esc` | Maximize / Settings / Shortcut sheet / Close or hide |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | UI zoom (`80%`–`150%`, numpad works) / Reset to `100%` |
 
@@ -184,6 +184,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 | `path:` / `ext:` | Match path tokens / filter by extension | `path:reports ext:md` |
 | `mtime:` / `size:` | Filter by modified date or size (`b`/`kb`/`mb`/`gb`) | `mtime:>=2026-01 size:<500kb` |
 | `OR` / `-term` / `NOT` | Uppercase `OR` for either; exclude terms | `a OR b`, `proposal -draft` |
+| Videos & audio | Found by file name and the names of the two closest folders | `road trip` → `road-trip\Sunset - Road Tripping.webm` |
 | Accents | Case and Latin/Greek accents are ignored, both ways | `resume` ↔ `résumé`, `coeur` ↔ `cœur` |
 | Chinese pinyin | Match Chinese filenames by full pinyin or initials | `bxgf`, `baoxiao`, `yinhang` |
 

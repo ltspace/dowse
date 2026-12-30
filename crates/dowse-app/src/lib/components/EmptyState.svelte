@@ -94,6 +94,8 @@
 		if (extGroup === 'doc') return t.filterDoc;
 		if (extGroup === 'code') return t.filterCode;
 		if (extGroup === 'image') return t.filterImage;
+		if (extGroup === 'video') return t.filterVideo;
+		if (extGroup === 'audio') return t.filterAudio;
 		return t.filterAll;
 	});
 

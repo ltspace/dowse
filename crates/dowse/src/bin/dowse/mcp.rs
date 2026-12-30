@@ -202,6 +202,7 @@ pub struct RecentFilesParams {
     #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub ext: Option<String>,
     /// 按索引记录种类过滤：`"image"` 仅看截图与图片（含离线 OCR 文字摘录），`"text"` 仅看文档/代码/PDF/Office，
+    /// `"video"` / `"audio"` 仅看视频 / 音频（只索引了文件名和所在目录名），
     /// 省略或传 `"all"` 表示全部
     pub kind: Option<String>,
     /// 将结果严格限定在该目录（含子目录）内部，如 `"C:/Users/me/Pictures/Screenshots"`；不需要限定请省略
@@ -347,7 +348,7 @@ pub struct RecentFileHitOut {
     pub path: String,
     /// 文件扩展名（不含点，小写），无扩展名是空串
     pub ext: String,
-    /// 索引记录种类：`"image"`（截图/图片）或 `"text"`（文档/代码/PDF/Office）
+    /// 索引记录种类：`"image"`（截图/图片）、`"text"`（文档/代码/PDF/Office）、`"video"` 或 `"audio"`
     pub kind: String,
     /// 文件最后修改时间，Unix 毫秒时间戳
     pub mtime_unix_ms: i64,
@@ -1673,12 +1674,12 @@ impl DowseMcpServer {
             Some(raw) => {
                 let k = raw.trim().to_ascii_lowercase();
                 match k.as_str() {
-                    "image" | "text" => Some(k),
+                    "image" | "text" | "video" | "audio" => Some(k),
                     "all" => None,
                     _ => {
                         return Err(McpError::invalid_params(
                             format!(
-                                "未知的 kind 值 \"{raw}\"，只支持 \"image\" / \"text\" / \"all\"（或省略）"
+                                "未知的 kind 值 \"{raw}\"，只支持 \"image\" / \"text\" / \"video\" / \"audio\" / \"all\"（或省略）"
                             ),
                             None,
                         ));

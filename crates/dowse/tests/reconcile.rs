@@ -305,3 +305,52 @@ fn reconcile_bails_on_offline_root_preserving_all_docs_and_ocr_entries() -> Resu
     common::close_tempdir_retrying(online_root);
     Ok(())
 }
+
+/// 视频/音频只按名字收录：文件名搜得到，只出现在父目录上的词也搜得到，
+/// 超过单文件体积上限照收；老索引靠一次对账即可补齐，且第二次对账不再有差异。
+#[test]
+fn reconcile_adds_media_files_by_name_and_folder() -> Result<()> {
+    common::force_slow_lane_for_tests();
+
+    let index_dir = tempfile::tempdir()?;
+    let target = target_dir();
+    std::fs::write(target.path().join("a.md"), "apricot")?;
+    rebuild_index(index_dir.path(), target.path())?;
+
+    let folder = target.path().join("road-trip");
+    std::fs::create_dir(&folder)?;
+    let video = folder.join("Sunset - Road Tripping (Extended Remix) [a1B2c3D4e5F].webm");
+    std::fs::File::create(&video)?.set_len(30 * 1024 * 1024)?;
+    std::fs::write(folder.join("Été indien.mp3"), b"not really audio")?;
+    std::fs::write(folder.join("empty.mp4"), b"")?;
+
+    let mut updater = IndexUpdater::open(index_dir.path())?;
+    let stats = reconcile(target.path(), &mut updater)?;
+    assert_eq!((stats.added, stats.modified, stats.removed), (2, 0, 0));
+    assert_eq!(count_hits(index_dir.path(), "road tripping"), 1);
+    assert_eq!(count_hits(index_dir.path(), "sunset trip"), 1);
+    assert_eq!(count_hits(index_dir.path(), "road trip"), 2);
+    assert_eq!(count_hits(index_dir.path(), "ete indien"), 1);
+
+    let searcher = Searcher::open(index_dir.path())?;
+    let videos = searcher.search_advanced(
+        "trip",
+        10,
+        dowse::ext_group_by_name(Some("video")),
+        dowse::SortMode::Relevance,
+    )?;
+    assert_eq!(videos.len(), 1);
+
+    let again = reconcile(target.path(), &mut updater)?;
+    assert_eq!(again, ReconcileStats::default(), "第二次对账不应再有差异");
+
+    std::fs::remove_file(&video)?;
+    assert_eq!(reconcile(target.path(), &mut updater)?.removed, 1);
+    assert_eq!(count_hits(index_dir.path(), "sunset"), 0);
+
+    // 全量重建走另一条收录路径，结果应一致。
+    drop(updater);
+    rebuild_index(index_dir.path(), target.path())?;
+    assert_eq!(count_hits(index_dir.path(), "indien trip"), 1);
+    Ok(())
+}

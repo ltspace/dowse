@@ -72,7 +72,9 @@
 		{ value: 'all', label: t.filterAll },
 		{ value: 'doc', label: t.filterDoc },
 		{ value: 'code', label: t.filterCode },
-		{ value: 'image', label: t.filterImage }
+		{ value: 'image', label: t.filterImage },
+		{ value: 'video', label: t.filterVideo },
+		{ value: 'audio', label: t.filterAudio }
 	];
 	const SORT_OPTIONS = [
 		{ value: 'relevance', label: t.sortRelevance },
