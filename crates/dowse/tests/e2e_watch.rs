@@ -423,3 +423,43 @@ fn startup_offline_root_auto_hotplugs_reconciles_and_watches_when_remounted() ->
     common::close_tempdir_retrying(sandbox_b);
     Ok(())
 }
+
+/// 索引放在被监听的目录里时，提交不能反过来触发新的提交。
+#[test]
+fn committing_does_not_trigger_more_commits_when_the_index_is_inside_a_root() -> Result<()> {
+    common::force_slow_lane_for_tests();
+    let root = target_dir();
+    let index_dir = root.path().join("data").join("index");
+    std::fs::create_dir_all(index_dir.parent().unwrap())?;
+    std::fs::write(root.path().join("seed.md"), "seedword")?;
+    rebuild_index(&index_dir, root.path())?;
+
+    let updater = Arc::new(Mutex::new(IndexUpdater::open(&index_dir)?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let commits = Arc::new(Mutex::new(0usize));
+    let handle = {
+        let (updater, stop, commits) = (updater.clone(), stop.clone(), commits.clone());
+        let roots = vec![root.path().to_path_buf()];
+        std::thread::spawn(move || {
+            run_watch(NotifyEventSource, &roots, updater, stop, |p| {
+                if matches!(p, WatchProgress::Committed { .. }) {
+                    *commits.lock().unwrap() += 1;
+                }
+            })
+        })
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(root.path().join("new.md"), "loopmarker")?;
+    wait_until(&index_dir, "loopmarker", |n| n == 1).expect("新文件应可搜索");
+
+    // 留出好几个防抖窗口：有循环的话这里会提交四五次。
+    std::thread::sleep(Duration::from_secs(4));
+    let commits = *commits.lock().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    handle.join().expect("watch thread panicked")?;
+    drop(updater);
+    assert!(commits <= 2, "只改了一个文件，却提交了 {commits} 次");
+
+    common::close_tempdir_retrying(root);
+    Ok(())
+}

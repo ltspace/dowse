@@ -459,7 +459,7 @@ pub(crate) fn catchup(
 
     let mut translator = UsnTranslator::new(std::mem::take(table));
     let mut out_of_scope_dirs: HashSet<u64> = HashSet::new();
-    let mut debouncer = Debouncer::new(roots.to_vec());
+    let mut debouncer = Debouncer::new(roots.to_vec()).ignoring_storage_of(updater.index_dir());
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     let mut stats = CatchupStats::default();
     let mut current_usn = cursor.next_usn;

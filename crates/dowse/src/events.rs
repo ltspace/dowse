@@ -73,6 +73,8 @@ pub struct PendingChange {
 pub struct Debouncer {
     /// 监听根列表，用来判定 rename 的某一端是否落在监听范围内。
     roots: Vec<PathBuf>,
+    /// 索引自己的文件，见 [`Self::ignoring_storage_of`]。
+    own_storage: Option<crate::storage::StorageFilter>,
     /// 规范化路径键（`meta::normalize_path_key`，Windows 下大小写折叠且剥除 `\\?\`） -> (最新原始路径, 最终意图)。
     /// 用 BTreeMap 保证单次合并/退回恒为 O(log N)（满水位 5000 文件风暴毫秒级完成，杜绝线性扫描退化为 O(N²)），
     /// 同时让 drain 出来的批次顺序确定，方便测试和复现。
@@ -85,7 +87,29 @@ impl Debouncer {
     pub fn new(roots: Vec<PathBuf>) -> Self {
         Self {
             roots,
+            own_storage: None,
             pending: BTreeMap::new(),
+        }
+    }
+
+    /// 忽略索引自己的文件。索引放在被监听的盘上时，每次提交都会改动这些文件；不忽略的话，
+    /// 提交引发事件、事件又引发提交，永远停不下来。
+    pub(crate) fn ignoring_storage_of(mut self, index_dir: &Path) -> Self {
+        self.own_storage = Some(crate::storage::StorageFilter::new(index_dir));
+        self
+    }
+
+    /// 事件是否只涉及索引自己的文件。
+    pub(crate) fn is_own_change(&self, event: &WatchEvent) -> bool {
+        let Some(storage) = &self.own_storage else {
+            return false;
+        };
+        match event {
+            WatchEvent::Upsert(p) | WatchEvent::Remove(p) | WatchEvent::RemoveDir(p) => {
+                storage.is_own_file(p)
+            }
+            WatchEvent::UpsertDir(p) => storage.is_own_file(p) || storage.is_storage_dir(p),
+            WatchEvent::Rename { from, to } => storage.is_own_file(from) && storage.is_own_file(to),
         }
     }
 
@@ -143,6 +167,9 @@ impl Debouncer {
 
     /// 吃进一个事件，合并进队列。返回 true 表示水位到了、宿主应立即刷一批。
     pub fn push(&mut self, event: WatchEvent) -> bool {
+        if self.is_own_change(&event) {
+            return false;
+        }
         match event {
             WatchEvent::Upsert(p) => {
                 self.insert_file_upsert(p);
@@ -255,6 +282,32 @@ mod tests {
             "同一 path 的多次事件应合并成一条，保留最后状态"
         );
         assert!(d.is_empty(), "drain 之后队列应清空");
+    }
+
+    #[test]
+    fn changes_to_the_index_itself_are_ignored() {
+        let data = under(&root(), "data");
+        let index = data.join("index");
+        let mut d = Debouncer::new(vec![root()]).ignoring_storage_of(&index);
+        d.push(WatchEvent::UpsertDir(data.clone()));
+        d.push(WatchEvent::UpsertDir(index.join("generations")));
+        d.push(WatchEvent::Upsert(index.join("meta.json")));
+        d.push(WatchEvent::Upsert(data.join("index-ocr-inflight.json")));
+        d.push(WatchEvent::RemoveDir(data.join("index-ocr-inflight.json")));
+        d.push(WatchEvent::Rename {
+            from: index.join(".tmp1"),
+            to: index.join(".managed.json"),
+        });
+        assert!(d.is_empty(), "{:?}", d.drain());
+
+        // 旁边的普通文件照常处理。
+        d.push(WatchEvent::Upsert(data.join("notes.md")));
+        d.push(WatchEvent::UpsertDir(under(&root(), "data2")));
+        d.push(WatchEvent::Rename {
+            from: index.join("x"),
+            to: under(&root(), "x.md"),
+        });
+        assert!(d.len() >= 3);
     }
 
     #[test]
