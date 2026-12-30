@@ -2693,8 +2693,13 @@ fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn exact_path_regex_pattern(raw: &str) -> Result<String> {
-    compile_path_regex_pattern(raw, PathRegexMode::ExactSelf)
+pub(crate) fn path_regex_pattern(raw: &str, tree: bool) -> Result<String> {
+    let mode = if tree {
+        PathRegexMode::SelfOrDescendants
+    } else {
+        PathRegexMode::ExactSelf
+    };
+    compile_path_regex_pattern(raw, mode)
 }
 
 /// 构造单文件精确主键匹配查询（原字面 `TermQuery` ∪ Windows 大小写/`\\?\` 无关 `RegexQuery`）。
@@ -2767,6 +2772,18 @@ pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dy
 /// 构造路径自身或其严格目录子树匹配查询（原字面 `TermQuery + RangeQuery` ∪ Windows 大小写/`\\?\`
 /// 无关且强制带 `[\\/].+` 边界的 `RegexQuery`），供 `delete_tree`、`count_under` 与 `reconcile::snapshot_indexed` 共用。
 pub(crate) fn build_path_tree_query(path_field: Field, root: &Path) -> Box<dyn Query> {
+    // 同 `build_path_exact_query`：删除条件要在内存里留到提交，能不编译正则就不编译。
+    #[cfg(windows)]
+    {
+        let norm = crate::meta::best_effort_normalize(root);
+        let both = [root, norm.as_path()].map(|dir| crate::path_match::tree_query(path_field, dir));
+        if let [Some(own), Some(real)] = both {
+            return Box::new(BooleanQuery::new(vec![
+                (Occur::Should, own),
+                (Occur::Should, real),
+            ]));
+        }
+    }
     let exact = root.to_string_lossy().into_owned();
     let mut prefix = exact.clone();
     if !prefix.ends_with(std::path::MAIN_SEPARATOR) {

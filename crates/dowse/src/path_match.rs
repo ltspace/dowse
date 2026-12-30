@@ -1,4 +1,4 @@
-//! 按路径精确查文档，不区分大小写、`/` 与 `\`、带不带 `\\?\` 前缀。
+//! 按路径查单个文件或整棵目录，不区分大小写、`/` 与 `\`、带不带 `\\?\` 前缀。
 //!
 //! 每收录一个文件都要先删掉它的旧文档，这个删除条件会一直留在写入端的内存里，直到提交。
 //! 用正则表达的话，每条编译后约 1 MB，一次同步几万个文件就是几十 GB；这里只存路径本身。
@@ -20,6 +20,8 @@ const VERBATIM_UNC: &[u8] = br"\\?\UNC\";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathMatcher {
     unc: bool,
+    /// 连同目录里的全部内容一起匹配。
+    tree: bool,
     /// `C:\dir\file`，或网络路径开头两个反斜杠之后的 `server\share\file`。
     text: Box<str>,
 }
@@ -34,6 +36,10 @@ pub(crate) enum State {
         partial: [u8; 4],
         len: usize,
     },
+    /// 目录路径后面的分隔符：还差一个名字。
+    Separator,
+    /// 目录里的内容，后面是什么都匹配。
+    Inside,
     Dead,
 }
 
@@ -44,6 +50,14 @@ const BODY: State = State::Body {
 };
 
 impl PathMatcher {
+    /// 同 [`Self::new`]，还匹配这个目录里的全部内容。
+    pub(crate) fn tree(path: &str) -> Option<Self> {
+        Self::new(path).map(|matcher| Self {
+            tree: true,
+            ..matcher
+        })
+    }
+
     /// 只支持盘符路径和网络路径，且不能是盘根本身；其它写法返回 `None`。
     pub(crate) fn new(path: &str) -> Option<Self> {
         let clean = crate::display_path(path);
@@ -66,6 +80,7 @@ impl PathMatcher {
         }
         Some(Self {
             unc,
+            tree: false,
             text: parts.join(r"\").into(),
         })
     }
@@ -76,7 +91,11 @@ impl PathMatcher {
 
     fn accept_body(&self, pos: usize, mut partial: [u8; 4], len: usize, byte: u8) -> State {
         let Some(expected) = self.text[pos..].chars().next() else {
-            return State::Dead;
+            return if self.tree && matches!(byte, b'\\' | b'/') {
+                State::Separator
+            } else {
+                State::Dead
+            };
         };
         partial[len] = byte;
         let len = len + 1;
@@ -126,7 +145,15 @@ impl Automaton for PathMatcher {
     }
 
     fn is_match(&self, state: &State) -> bool {
-        matches!(state, State::Body { pos, len: 0, .. } if *pos == self.text.len())
+        match state {
+            State::Body { pos, len: 0, .. } => *pos == self.text.len(),
+            State::Inside => true,
+            _ => false,
+        }
+    }
+
+    fn will_always_match(&self, state: &State) -> bool {
+        matches!(state, State::Inside)
     }
 
     fn can_match(&self, state: &State) -> bool {
@@ -136,6 +163,7 @@ impl Automaton for PathMatcher {
     fn accept(&self, state: &State, byte: u8) -> State {
         match *state {
             State::Dead => State::Dead,
+            State::Separator | State::Inside => State::Inside,
             State::Body { pos, partial, len } => self.accept_body(pos, partial, len, byte),
             State::Head(at) => {
                 let head = self.head();
@@ -189,6 +217,12 @@ impl Weight for PathWeight {
     }
 }
 
+/// 同 [`path_query`]，还包括目录里的全部内容。
+pub(crate) fn tree_query(field: Field, dir: &Path) -> Option<Box<dyn Query>> {
+    let matcher = PathMatcher::tree(&dir.to_string_lossy())?;
+    Some(Box::new(PathQuery { field, matcher }))
+}
+
 /// `path` 能用 [`PathMatcher`] 表示时返回对应的查询。
 pub(crate) fn path_query(field: Field, path: &Path) -> Option<Box<dyn Query>> {
     let matcher = PathMatcher::new(&path.to_string_lossy())?;
@@ -222,6 +256,8 @@ mod tests {
             r"C:\Docs\a_txt",
             r"C:\Docs\a.tx",
             r"C:\Docs\a.txt\sub",
+            r"C:\Docs\a.txt\",
+            r"\\?\c:\docs\A.txt/Été\中文.md",
             r"C:\Docs",
             r"D:\Docs\a.txt",
             r"C:\Été\œuvre (1) [x]+$.md",
@@ -248,18 +284,18 @@ mod tests {
                 );
                 continue;
             };
-            let regex = tantivy_fst::Regex::new(
-                &crate::searcher::exact_path_regex_pattern(target).unwrap(),
-            )
-            .unwrap();
-            for text in paths {
-                let mut state = regex.start();
-                for byte in text.bytes() {
-                    state = regex.accept(&state, byte);
+            for matcher in [matcher, PathMatcher::tree(target).unwrap()] {
+                let pattern = crate::searcher::path_regex_pattern(target, matcher.tree).unwrap();
+                let regex = tantivy_fst::Regex::new(&pattern).unwrap();
+                for text in paths {
+                    let mut state = regex.start();
+                    for byte in text.bytes() {
+                        state = regex.accept(&state, byte);
+                    }
+                    let expected = regex.is_match(&state);
+                    assert_eq!(matches(&matcher, text), expected, "{matcher:?} / {text}");
+                    positive += usize::from(expected);
                 }
-                let expected = regex.is_match(&state);
-                assert_eq!(matches(&matcher, text), expected, "{target} / {text}");
-                positive += usize::from(expected);
             }
         }
         assert!(positive > paths.len(), "应有不同写法互相匹配");
