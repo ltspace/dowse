@@ -196,7 +196,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 dowse inspect E:\projects --top 10                  # dry-run size & noise estimate before indexing
 dowse add E:\projects --gitignore true --ocr false  # add a root incrementally with per-root overrides
 dowse index D:\docs                                 # full crash-safe generational rebuild + OCR
-dowse roots rebuild                                 # rebuild every registered root, e.g. after an index upgrade
+dowse roots rebuild                                 # rebuild every registered root in one atomic pass
 dowse roots list                                    # inspect or toggle per-root .gitignore / OCR policies
 dowse rules preset list                             # code-workspace / docs-archive / hybrid / minimal-clean
 dowse rules preset apply code-workspace             # apply preset, or export/import shareable JSON files

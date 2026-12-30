@@ -136,7 +136,7 @@ impl Searcher {
             if trimmed.is_empty() {
                 continue;
             }
-            let dedup_key = crate::fold_for_search(trimmed);
+            let dedup_key: String = trimmed.chars().flat_map(char::to_lowercase).collect();
             if seen.insert(dedup_key) {
                 deduped.push(trimmed.to_owned());
             }

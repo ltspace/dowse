@@ -1,6 +1,7 @@
 //! 内容分词器：把文本按"汉字 / 非汉字"切成一段段，汉字段交给 jieba 继续
 //! 按中文习惯切词，非汉字段（拉丁字母、数字、标点、空白等）按字母数字连续
-//! 段切成词；两侧产出的 token 一律小写归一，拉丁/希腊字母另去变音符号（见 `crate::fold`）。
+//! 段切成词；两侧产出的 token 一律小写归一。索引时，带拉丁/希腊变音符号的词在同一位置
+//! 另发一个去掉符号的 token（见 `crate::fold`）。
 //!
 //! 为什么要在 jieba 外面套这层：`tantivy_jieba` 直接把整串喂给 jieba 的
 //! 中文 HMM 统计分词，遇到英文/连字符串（如 `glimmerfrost-9931-unique-marker`）
@@ -19,7 +20,7 @@ use std::collections::{HashSet, VecDeque};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use unicode_script::{Script, UnicodeScript};
 
-use crate::fold::{cluster_len, is_combining_accent, is_word_char, push_folded};
+use crate::fold::{cluster_len, is_combining_accent, is_word_char, push_folded, push_lowercase};
 
 /// 索引期为普通字母数字词生成的最长前缀。更长的极端输入在查询侧改走
 /// Tantivy 的正则自动机，不让超长 URL/哈希制造二次方级别的索引膨胀。
@@ -47,16 +48,45 @@ fn is_non_han_cjk(ch: char) -> bool {
     )
 }
 
-/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写并去拉丁/希腊变音符号。
+/// 带变音符号的词以哪种写法输出。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// 同一位置先发原写法、再发归一写法；两者相同时只发一个。只用于写索引：
+    /// tantivy 的 `QueryParser` 会把同一位置的多个 token 当成必须全部命中的短语。
+    Both,
+    /// 只发原写法（小写 NFC），用于解析查询。
+    Original,
+    /// 只发归一写法，用于高亮。
+    Folded,
+}
+
+/// 混合分词器：汉字段走 jieba，非汉字段按字母数字切，全部小写。
 #[derive(Clone)]
 pub(crate) struct MixedTokenizer {
     jieba: tantivy_jieba::JiebaTokenizer,
+    spelling: Spelling,
 }
 
 impl MixedTokenizer {
-    pub(crate) fn new() -> Self {
+    /// 写索引用。
+    pub(crate) fn for_indexing() -> Self {
+        Self::with(Spelling::Both)
+    }
+
+    /// 解析查询用：每个词只有一个 token，保留变音符号。
+    pub(crate) fn for_queries() -> Self {
+        Self::with(Spelling::Original)
+    }
+
+    /// 高亮用：每个词只有一个 token，去掉变音符号。
+    pub(crate) fn folded() -> Self {
+        Self::with(Spelling::Folded)
+    }
+
+    fn with(spelling: Spelling) -> Self {
         Self {
             jieba: tantivy_jieba::JiebaTokenizer::new(),
+            spelling,
         }
     }
 }
@@ -67,6 +97,8 @@ impl Tokenizer for MixedTokenizer {
     fn token_stream<'a>(&'a mut self, text: &'a str) -> MixedTokenStream<'a> {
         MixedTokenStream {
             jieba: &mut self.jieba,
+            spelling: self.spelling,
+            pending_folded: None,
             text,
             cursor: 0,
             position: 0,
@@ -82,6 +114,9 @@ impl Tokenizer for MixedTokenizer {
 /// 一次性物化成上千万个 `Token` 的 `Vec`。
 pub(crate) struct MixedTokenStream<'a> {
     jieba: &'a mut tantivy_jieba::JiebaTokenizer,
+    spelling: Spelling,
+    /// 当前词的归一写法，等着在同一位置发出。
+    pending_folded: Option<String>,
     text: &'a str,
     cursor: usize,
     position: usize,
@@ -91,6 +126,28 @@ pub(crate) struct MixedTokenStream<'a> {
 }
 
 impl<'a> MixedTokenStream<'a> {
+    fn set_word_token(&mut self, offset_from: usize, offset_to: usize) {
+        let word = &self.text[offset_from..offset_to];
+        self.token.offset_from = offset_from;
+        self.token.offset_to = offset_to;
+        self.token.position = self.position;
+        self.token.position_length = 1;
+        self.token.text.clear();
+        self.position += 1;
+        if self.spelling == Spelling::Folded {
+            push_folded(word, &mut self.token.text);
+            return;
+        }
+        push_lowercase(word, &mut self.token.text);
+        if self.spelling == Spelling::Both && !word.is_ascii() {
+            let mut folded = String::with_capacity(word.len());
+            push_folded(word, &mut folded);
+            if folded != self.token.text {
+                self.pending_folded = Some(folded);
+            }
+        }
+    }
+
     fn next_non_cjk_token(&mut self) -> bool {
         let Some((mut cur, end)) = self.non_cjk_range else {
             return false;
@@ -104,13 +161,7 @@ impl<'a> MixedTokenStream<'a> {
                     let offset_from = cur + start;
                     let offset_to = cur + rel;
                     self.non_cjk_range = Some((offset_to, end));
-                    self.token.offset_from = offset_from;
-                    self.token.offset_to = offset_to;
-                    self.token.position = self.position;
-                    self.token.position_length = 1;
-                    self.token.text.clear();
-                    push_folded(&self.text[offset_from..offset_to], &mut self.token.text);
-                    self.position += 1;
+                    self.set_word_token(offset_from, offset_to);
                     return true;
                 }
                 let offset_from = cur + rel;
@@ -139,26 +190,14 @@ impl<'a> MixedTokenStream<'a> {
                 let offset_to = cur + rel;
                 cur = offset_to + ch.len_utf8();
                 self.non_cjk_range = if cur < end { Some((cur, end)) } else { None };
-                self.token.offset_from = offset_from;
-                self.token.offset_to = offset_to;
-                self.token.position = self.position;
-                self.token.position_length = 1;
-                self.token.text.clear();
-                push_folded(&self.text[offset_from..offset_to], &mut self.token.text);
-                self.position += 1;
+                self.set_word_token(offset_from, offset_to);
                 return true;
             }
         }
         if let Some(start) = span_start {
             let offset_from = cur + start;
             self.non_cjk_range = None;
-            self.token.offset_from = offset_from;
-            self.token.offset_to = end;
-            self.token.position = self.position;
-            self.token.position_length = 1;
-            self.token.text.clear();
-            push_folded(&self.text[offset_from..end], &mut self.token.text);
-            self.position += 1;
+            self.set_word_token(offset_from, end);
             return true;
         }
         self.non_cjk_range = None;
@@ -236,6 +275,10 @@ impl<'a> MixedTokenStream<'a> {
 
 impl TokenStream for MixedTokenStream<'_> {
     fn advance(&mut self) -> bool {
+        if let Some(folded) = self.pending_folded.take() {
+            self.token.text = folded;
+            return true;
+        }
         loop {
             if let Some(tok) = self.cjk_queue.pop_front() {
                 self.token = tok;
@@ -316,7 +359,7 @@ impl TokenStream for CjkCharTokenStream<'_> {
 
 /// autocomplete 的非 CJK edge-ngram 分词器。每个连续字母数字词在同一 position
 /// 发出从 1 到 64 字符的前缀，等价于成熟搜索引擎的索引期 edge-ngram；CJK 由上面
-/// 的逐字位置字段单独负责。
+/// 的逐字位置字段单独负责。带变音符号的词先发原写法的前缀，再补发归一写法中不同的前缀。
 #[derive(Clone, Default)]
 pub(crate) struct AutocompletePrefixTokenizer;
 
@@ -345,9 +388,13 @@ pub(crate) struct AutocompletePrefixTokenStream<'a> {
     word_char_idx: usize,
     next_pos: usize,
     in_word: bool,
-    /// 当前原文字符归一后尚未发出的字符（`œ → oe` 要先后发出 `o`、`oe` 两级前缀）。
-    folded: String,
-    folded_pos: usize,
+    /// 正在发出当前词的归一写法（第二遍）。
+    folding: bool,
+    /// 当前词的原写法，第二遍据此跳过已经发过的前缀。
+    original: String,
+    /// 当前原文字形转换后尚未发出的字符（`œ → oe` 要先后发出 `o`、`oe` 两级前缀）。
+    unit: String,
+    unit_pos: usize,
     token: Token,
 }
 
@@ -380,17 +427,32 @@ impl<'a> AutocompletePrefixTokenStream<'a> {
         self.word_start = start;
         self.word_end = end;
         self.scan_offset = end;
-        self.word_rel_byte = 0;
-        self.word_char_idx = 0;
-        self.folded.clear();
-        self.folded_pos = 0;
-        self.in_word = true;
         self.token.offset_from = start;
-        self.token.offset_to = start;
         self.token.position = self.next_pos;
         self.token.position_length = 1;
-        self.token.text.clear();
         self.next_pos += 1;
+        self.folding = false;
+        self.restart_word();
+    }
+
+    fn restart_word(&mut self) {
+        self.in_word = true;
+        self.word_rel_byte = 0;
+        self.word_char_idx = 0;
+        self.unit.clear();
+        self.unit_pos = 0;
+        self.token.offset_to = self.word_start;
+        self.token.text.clear();
+    }
+
+    /// 原写法发完后，非 ASCII 词再走一遍归一写法。
+    fn finish_pass(&mut self) {
+        self.in_word = false;
+        if !self.folding && !self.text[self.word_start..self.word_end].is_ascii() {
+            self.folding = true;
+            self.original.clone_from(&self.token.text);
+            self.restart_word();
+        }
     }
 }
 
@@ -401,28 +463,35 @@ impl TokenStream for AutocompletePrefixTokenStream<'_> {
                 return false;
             }
             if self.word_char_idx >= AUTOCOMPLETE_MAX_PREFIX_CHARS {
-                self.in_word = false;
+                self.finish_pass();
                 continue;
             }
-            if let Some(ch) = self.folded[self.folded_pos..].chars().next() {
-                self.folded_pos += ch.len_utf8();
+            if let Some(ch) = self.unit[self.unit_pos..].chars().next() {
+                self.unit_pos += ch.len_utf8();
                 self.word_char_idx += 1;
                 self.token.text.push(ch);
+                if self.folding && self.original.starts_with(&self.token.text) {
+                    continue;
+                }
                 return true;
             }
             let pos = self.word_start + self.word_rel_byte;
             let rest = &self.text[pos..self.word_end];
             if rest.is_empty() {
-                self.in_word = false;
+                self.finish_pass();
                 continue;
             }
-            // 基字与紧随其后的 NFD 变音符号作为一个字形归一，offset 覆盖完整字形。
+            // 基字与紧随其后的 NFD 变音符号作为一个字形转换，offset 覆盖完整字形。
             let cluster = &rest[..cluster_len(rest)];
             self.word_rel_byte += cluster.len();
             self.token.offset_to = self.word_start + self.word_rel_byte;
-            self.folded.clear();
-            self.folded_pos = 0;
-            push_folded(cluster, &mut self.folded);
+            self.unit.clear();
+            self.unit_pos = 0;
+            if self.folding {
+                push_folded(cluster, &mut self.unit);
+            } else {
+                push_lowercase(cluster, &mut self.unit);
+            }
         }
     }
 
@@ -448,8 +517,10 @@ impl Tokenizer for AutocompletePrefixTokenizer {
             word_char_idx: 0,
             next_pos: 0,
             in_word: false,
-            folded: String::new(),
-            folded_pos: 0,
+            folding: false,
+            original: String::new(),
+            unit: String::new(),
+            unit_pos: 0,
             token: Token::default(),
         }
     }
@@ -513,7 +584,7 @@ mod tests {
 
     /// 把分词结果收成 Vec 方便断言。
     fn collect(text: &str) -> Vec<Token> {
-        let mut tokenizer = MixedTokenizer::new();
+        let mut tokenizer = MixedTokenizer::for_indexing();
         let mut stream = tokenizer.token_stream(text);
         let mut out = Vec::new();
         while stream.advance() {
@@ -648,7 +719,7 @@ mod tests {
     #[test]
     fn accents_fold_with_exact_original_offsets() {
         let text = "L'Été re\u{301}sume\u{301} cœur";
-        let mut tokenizer = MixedTokenizer::new();
+        let mut tokenizer = MixedTokenizer::for_indexing();
         let mut stream = tokenizer.token_stream(text);
         let mut tokens = Vec::new();
         while stream.advance() {
@@ -659,9 +730,44 @@ mod tests {
             tokens,
             vec![
                 ("l".to_string(), "L"),
+                ("été".to_string(), "Été"),
                 ("ete".to_string(), "Été"),
+                ("résumé".to_string(), "re\u{301}sume\u{301}"),
                 ("resume".to_string(), "re\u{301}sume\u{301}"),
+                ("cœur".to_string(), "cœur"),
                 ("coeur".to_string(), "cœur"),
+            ]
+        );
+    }
+
+    #[test]
+    fn both_spellings_share_a_position_and_queries_get_one_token() {
+        let collect = |mut tokenizer: MixedTokenizer| {
+            let mut stream = tokenizer.token_stream("un été 财务 API");
+            let mut out = Vec::new();
+            while stream.advance() {
+                out.push((stream.token().position, stream.token().text.clone()));
+            }
+            out
+        };
+        let token = |pos: usize, text: &str| (pos, text.to_string());
+        assert_eq!(
+            collect(MixedTokenizer::for_indexing()),
+            [
+                token(0, "un"),
+                token(1, "été"),
+                token(1, "ete"),
+                token(2, "财务"),
+                token(3, "api"),
+            ]
+        );
+        assert_eq!(
+            collect(MixedTokenizer::for_queries()),
+            [
+                token(0, "un"),
+                token(1, "été"),
+                token(2, "财务"),
+                token(3, "api"),
             ]
         );
     }
@@ -680,8 +786,11 @@ mod tests {
             tokens,
             vec![
                 ("c".to_string(), "c"),
+                ("cœ".to_string(), "cœ"),
                 ("co".to_string(), "cœ"),
                 ("coe".to_string(), "cœ"),
+                ("é".to_string(), "e\u{301}"),
+                ("ét".to_string(), "e\u{301}t"),
                 ("e".to_string(), "e\u{301}"),
                 ("et".to_string(), "e\u{301}t"),
             ]
@@ -794,7 +903,7 @@ mod tests {
         // "中文日志条目" = 6 CJK chars per unit
         assert_eq!(cjk_count, reps * 6);
 
-        let mut mixed = MixedTokenizer::new();
+        let mut mixed = MixedTokenizer::for_indexing();
         let mut mixed_stream = mixed.token_stream(&text);
         let mut mixed_count = 0usize;
         while mixed_stream.advance() {

@@ -3,6 +3,9 @@
 //! 索引侧分词器、查询侧解析与高亮必须共用这一份口径，否则会出现“搜得到但不高亮”
 //! 或“索引折叠了、查询没折叠”的漏召回。
 //!
+//! 带变音符号的词在索引里同时保留原写法（小写 NFC）与归一写法，查询也两种都试。旧索引只有
+//! 原写法，因此不必重建也照常可用，新写入的文件则自动支持不带符号的查询。
+//!
 //! 归一以“字形簇”（基字 + 其后的组合变音符号）为单位，使 NFD（macOS 常见的 `e` +
 //! U+0301）与 NFC（`é`）结果一致。西里尔 `й`、`ё` 等的附加符号属于字母本身，去掉会
 //! 变成另一个词，因此其他文字只把 NFD 合成回 NFC 再小写；合成不了的（如俄语重音符）
@@ -12,6 +15,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{compose, decompose_canonical};
 use unicode_script::{Script, UnicodeScript};
 
@@ -106,6 +110,15 @@ pub fn fold_for_search(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     push_folded(text, &mut out);
     out
+}
+
+/// 把 `text` 的小写形式追加到 `out`：保留变音符号，NFD 合成为 NFC。
+pub(crate) fn push_lowercase(text: &str, out: &mut String) {
+    if text.is_ascii() {
+        out.extend(text.chars().map(|ch| ch.to_ascii_lowercase()));
+    } else {
+        out.extend(text.nfc().flat_map(char::to_lowercase));
+    }
 }
 
 /// 归一结果恰为 `folded` 的全部拉丁/希腊字母（如 `"e"` → `eEéÉ…`、`"oe"` → `œŒ`），
