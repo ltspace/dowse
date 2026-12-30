@@ -2692,9 +2692,21 @@ fn path_prefix_regex_pattern(raw: &str) -> Result<String> {
     compile_path_regex_pattern(raw, PathRegexMode::StrictDescendants)
 }
 
+#[cfg(test)]
+pub(crate) fn exact_path_regex_pattern(raw: &str) -> Result<String> {
+    compile_path_regex_pattern(raw, PathRegexMode::ExactSelf)
+}
+
 /// 构造单文件精确主键匹配查询（原字面 `TermQuery` ∪ Windows 大小写/`\\?\` 无关 `RegexQuery`）。
 pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dyn Query> {
     let raw = target.to_string_lossy();
+    // 普通路径走不占内存的写法；正则只留给盘根、相对路径和 8.3 短名。
+    #[cfg(windows)]
+    if !raw.contains('~')
+        && let Some(query) = crate::path_match::path_query(path_field, target)
+    {
+        return query;
+    }
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
         Occur::Should,
         Box::new(TermQuery::new(
@@ -2714,6 +2726,14 @@ pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dy
         }
         if raw.contains('~') {
             let norm = crate::meta::best_effort_normalize(target);
+            let both = [target, norm.as_path()]
+                .map(|path| crate::path_match::path_query(path_field, path));
+            if let [Some(own), Some(long)] = both {
+                return Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, own),
+                    (Occur::Should, long),
+                ]));
+            }
             let norm_str = norm.to_string_lossy();
             if let Ok(pat) = compile_path_regex_pattern(&norm_str, PathRegexMode::ExactSelf)
                 && !seen_patterns.contains(&pat)
