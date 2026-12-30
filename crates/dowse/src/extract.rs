@@ -1702,14 +1702,12 @@ fn extract_xlsx_worksheet(xml: &[u8]) -> String {
                     in_is_t = false;
                     in_v = false;
                 }
-                b"row" => {
-                    if row_emitted {
-                        if out.ends_with(' ') {
-                            out.pop();
-                        }
-                        out.push('\n');
-                        row_emitted = false;
+                b"row" if row_emitted => {
+                    if out.ends_with(' ') {
+                        out.pop();
                     }
+                    out.push('\n');
+                    row_emitted = false;
                 }
                 _ => {}
             },
