@@ -1314,6 +1314,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tantivy",
+ "tantivy-fst",
  "tantivy-jieba",
  "tempfile",
  "tokio",

@@ -91,6 +91,7 @@ mod multi_search;
 mod ocr;
 mod ocr_queue;
 mod ocr_worker;
+mod path_match;
 mod pinyin;
 mod presets;
 mod query;
