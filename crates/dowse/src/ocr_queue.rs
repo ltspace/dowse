@@ -340,12 +340,8 @@ impl OcrQueue {
         let before_p = state.pending.len();
         let before_f = state.in_flight.len();
         let winrt_before = count_active_winrt(&state);
-        state
-            .pending
-            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
-        state
-            .in_flight
-            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        state.pending.remove_inside(dir);
+        state.in_flight.remove_inside(dir);
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
@@ -377,15 +373,9 @@ impl OcrQueue {
         let before_f = state.in_flight.len();
         let before_c = state.processed.len();
         let winrt_before = count_active_winrt(&state);
-        state
-            .pending
-            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
-        state
-            .in_flight
-            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
-        state
-            .processed
-            .retain(|k, _| !crate::meta::path_is_same_or_inside(Path::new(k), dir));
+        state.pending.remove_inside(dir);
+        state.in_flight.remove_inside(dir);
+        state.processed.remove_inside(dir);
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
