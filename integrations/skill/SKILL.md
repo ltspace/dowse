@@ -25,6 +25,6 @@ description: Search the user's local files with dowse, a Windows full-text, scan
 ## 边界与注意事项
 
 - **覆盖范围**：只覆盖用户已注册进 dowse 的目录（可用 `index_status` 的 `roots` 字段核对）。`.git`、`node_modules`、`target`、`.gitignore` 忽略产物以及 `.env*`/私钥等敏感凭据默认不会入库。
-- **未建库或索引异常**：工具会返回结构化错误与 CLI 指引（`dowse index <目录>`），不要自己猜路径重试，请提示用户先在浮窗或命令行建库。
+- **未建库或索引异常**：工具会返回结构化错误与 CLI 指引（`dowse index <目录>`，升级后为 `dowse roots rebuild`），不要自己猜路径重试，请提示用户先在浮窗或命令行建库。
 - **只读原则**：MCP 层不提供任何写索引、改规则或删除文件工具；增量管理与规则调整由用户在桌面端或 `dowse` CLI 中完成。
 - **快照语义**：`read_file_chunk` 返回的是已索引文本快照；路径未入索引时返回 `path_not_found`。

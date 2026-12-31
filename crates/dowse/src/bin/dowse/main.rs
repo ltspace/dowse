@@ -11,9 +11,9 @@ use dowse::{
     RootOptions, RulePreset, SearchFilters, Searcher, SortMode, WatchProgress, builtin_presets,
     display_path, drain_ocr_queue, export_preset_to_file, find_builtin_preset,
     index_root_incremental_with_options_and_progress, index_status, inspect_dir,
-    load_preset_from_file, load_rules, merge_rules, rebuild_index_with_options_and_progress,
-    reconcile, reconcile_orphans, registered_roots, remove_root, root_options_for, save_rules,
-    set_root_options, watch_roots_auto,
+    load_preset_from_file, load_rules, merge_rules, rebuild_all_roots_with_progress,
+    rebuild_index_with_options_and_progress, reconcile, reconcile_orphans, registered_roots,
+    remove_root, root_options_for, save_rules, set_root_options, watch_roots_auto,
 };
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
@@ -143,6 +143,9 @@ enum RootsAction {
         /// 可选：仅对账指定已注册根目录；省略则依次对账全部已注册根目录
         dir: Option<PathBuf>,
     },
+    /// 从零重建全部已注册根目录（升级后索引版本不符或索引损坏时用），保留各根策略；
+    /// 离线目录保留注册，中途中断不影响原有配置
+    Rebuild,
 }
 
 /// `dowse rules` 的子动作：查看、修改规则、套用内置预设或导入/导出 JSON。
@@ -315,7 +318,7 @@ fn open_cli_updater(index_dir: &Path) -> Result<IndexUpdater> {
         if is_lock_busy_error(&err) {
             err.context(WRITER_LOCK_BUSY_HINT)
         } else {
-            err.context("打不开索引写入端，先跑 `dowse index <目录>` 建一次索引")
+            err.context("打不开索引写入端，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")
         }
     })
 }
@@ -381,6 +384,7 @@ fn validate_global_index_overwrite(
              执行 `dowse index` 会清空其余全部目录，仅保留 `{}`。\n\
              新增目录请用：dowse add \"{}\"\n\
              增量对账请用：dowse roots reconcile\n\
+             重建全部已注册目录（含版本升级后）请用：dowse roots rebuild\n\
              隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n\
              如确实要清空并重建全局索引，请追加 --force。",
             existing_roots.len(),
@@ -396,6 +400,7 @@ fn validate_global_index_overwrite(
              执行 `dowse index` 会清空原目录并替换为 `{shown}`。\n\
              新增目录请用：dowse add \"{shown}\"\n\
              增量对账请用：dowse roots reconcile\n\
+             重建全部已注册目录（含版本升级后）请用：dowse roots rebuild\n\
              隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n\
              如确实要覆盖并重建全局索引，请追加 --force。"
         );
@@ -745,7 +750,7 @@ async fn run_mcp_async() -> Result<()> {
 fn status() -> Result<()> {
     let dir = index_dir()?;
     let status =
-        index_status(&dir).context("读不到索引状态，先跑 `dowse index <目录>` 建一次索引")?;
+        index_status(&dir).context("读不到索引状态，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
 
     println!("索引位置: {}", dir.display());
     println!("文档总数: {}", status.num_docs);
@@ -924,7 +929,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
     match action {
         RootsAction::List => {
             let status = index_status(&dir)
-                .context("读不到索引状态，先跑 `dowse index <目录>` 建一次索引")?;
+                .context("读不到索引状态，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
             if status.roots.is_empty() {
                 println!("已注册根目录: (无)");
                 return Ok(());
@@ -951,7 +956,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 );
             }
             let roots = registered_roots(&dir)
-                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
             let matched = roots
                 .into_iter()
                 .find(|r| dowse::same_root_path(r, &target))
@@ -992,7 +997,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
         }
         RootsAction::Remove { dir: target } => {
             let roots = registered_roots(&dir)
-                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
             let matched = roots
                 .into_iter()
                 .find(|r| dowse::same_root_path(r, &target))
@@ -1005,9 +1010,44 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 stats.removed
             );
         }
+        RootsAction::Rebuild => {
+            let result = rebuild_all_roots_with_progress(&dir, None, |progress| {
+                if progress.stage == IndexStage::Indexing
+                    && progress.processed > 0
+                    && progress.processed.is_multiple_of(1000)
+                    && let Some(total) = progress.total
+                {
+                    println!("  已处理 {}/{} 个文件…", progress.processed, total);
+                }
+            })
+            .map_err(annotate_if_writer_lock_busy)?;
+            for root in &result.offline_roots {
+                eprintln!(
+                    "警告: 目录当前离线，已保留注册但未收录: {}（恢复后运行 `dowse roots reconcile`）",
+                    display_path(&root.to_string_lossy())
+                );
+            }
+            println!(
+                "重建完成: {} 个根目录, 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s",
+                result.rebuilt_roots.len(),
+                result.stats.indexed,
+                result.stats.skipped,
+                result.stats.skipped_oversize,
+                result.stats.seconds
+            );
+            let any_ocr = result
+                .rebuilt_roots
+                .iter()
+                .any(|root| root_options_for(&dir, root).is_ok_and(|o| o.effective_ocr_enabled()));
+            if any_ocr {
+                let ocr_stats =
+                    drain_ocr_queue(&dir, DEFAULT_WORKERS).map_err(annotate_if_writer_lock_busy)?;
+                print_ocr_stats(ocr_stats);
+            }
+        }
         RootsAction::Reconcile { dir: target } => {
             let roots = registered_roots(&dir)
-                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
             let mut updater = open_cli_updater(&dir)?;
             if let Some(target) = target {
                 let matched = roots
@@ -1311,7 +1351,7 @@ fn watch(dir: Option<PathBuf>) -> Result<()> {
         }
         None => {
             let roots = registered_roots(&index)
-                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引")?;
+                .context("读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`")?;
             if roots.is_empty() {
                 anyhow::bail!("索引里没有已注册的根目录，先跑 `dowse index <目录>`");
             }

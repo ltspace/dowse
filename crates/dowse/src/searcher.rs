@@ -20,6 +20,10 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::{TokenStream, Tokenizer};
 use tantivy::{DocAddress, Index, IndexReader, Order, TantivyDocument, Term};
 
+use crate::fold::{
+    cluster_len, fold_cluster, fold_for_search, is_combining_accent, is_word_char,
+    letters_folding_to, push_lowercase,
+};
 use crate::query::{self, Cmp};
 use crate::{Fields, build_schema, register_tokenizers};
 
@@ -36,9 +40,12 @@ enum TypeaheadPart {
 /// 这份结构只定义召回集合，jieba 稍后只能作为 Should 加分，不能新增命中。
 fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
     if query.trim().is_empty()
-        || !query
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || matches!(ch, '-' | '_' | '.'))
+        || !query.chars().all(|ch| {
+            ch.is_alphanumeric()
+                || is_combining_accent(ch)
+                || ch.is_whitespace()
+                || matches!(ch, '-' | '_' | '.')
+        })
     {
         return None;
     }
@@ -62,7 +69,7 @@ fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
             Some(Kind::Cjk) => parts.push(TypeaheadPart::Cjk(
                 value.chars().map(String::from).collect(),
             )),
-            Some(Kind::Word) => parts.push(TypeaheadPart::Word(value.to_lowercase())),
+            Some(Kind::Word) => parts.push(TypeaheadPart::Word(lowercase(&value))),
             None => {}
         }
     };
@@ -70,7 +77,7 @@ fn plain_typeahead_parts(query: &str) -> Option<Vec<TypeaheadPart>> {
     for ch in query.trim().chars() {
         let next = if crate::tokenizer::is_cjk(ch) {
             Some(Kind::Cjk)
-        } else if ch.is_alphanumeric() {
+        } else if is_word_char(ch) || (kind == Some(Kind::Word) && is_combining_accent(ch)) {
             Some(Kind::Word)
         } else {
             None
@@ -94,8 +101,75 @@ fn typeahead_prefix_token(query: &str) -> Option<String> {
     }
     match plain_typeahead_parts(&normalized)?.pop()? {
         TypeaheadPart::Cjk(chars) => Some(chars.concat()),
-        TypeaheadPart::Word(word) => Some(word),
+        // 只用于定位高亮，按归一写法比较。
+        TypeaheadPart::Word(word) => Some(fold_for_search(&word)),
     }
+}
+
+/// 小写但保留变音符号，与索引里的原写法一致。
+fn lowercase(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_lowercase(text, &mut out);
+    out
+}
+
+/// 分别用原写法和归一写法构造查询，命中任一即可；没有变音符号时只构造一个。
+///
+/// 旧索引只有原写法，新索引两种都有。两种都命中的文档得分更高，所以查 `schön` 时
+/// `schön` 排在 `schon` 前面。
+fn any_spelling(
+    text: &str,
+    mut build: impl FnMut(&str) -> Result<Box<dyn Query>>,
+) -> Result<Box<dyn Query>> {
+    let folded = fold_for_search(text);
+    let original = build(text)?;
+    if folded == lowercase(text) {
+        return Ok(original);
+    }
+    Ok(either(original, build(&folded)?))
+}
+
+/// 同 [`any_spelling`]，用于一组带位置的词：整组用原写法，或整组用归一写法。
+fn any_phrase_spelling(
+    tokens: &[(usize, String)],
+    build: impl Fn(&[(usize, String)]) -> Box<dyn Query>,
+) -> Box<dyn Query> {
+    let folded: Vec<(usize, String)> = tokens
+        .iter()
+        .map(|(pos, text)| (*pos, fold_for_search(text)))
+        .collect();
+    if folded == tokens {
+        return build(tokens);
+    }
+    either(build(tokens), build(&folded))
+}
+
+fn either(a: Box<dyn Query>, b: Box<dyn Query>) -> Box<dyn Query> {
+    Box::new(BooleanQuery::new(vec![
+        (Occur::Should, a),
+        (Occur::Should, b),
+    ]))
+}
+
+fn phrase_query(field: Field, tokens: &[(usize, String)]) -> Box<dyn Query> {
+    Box::new(PhraseQuery::new_with_offset(
+        tokens
+            .iter()
+            .map(|(pos, text)| (*pos, Term::from_field_text(field, text)))
+            .collect(),
+    ))
+}
+
+/// 查询串的分词结果：每个词一个 token，保留变音符号。
+fn query_tokens(text: &str) -> Vec<(usize, String)> {
+    let mut tokenizer = crate::tokenizer::MixedTokenizer::for_queries();
+    let mut stream = tokenizer.token_stream(text);
+    let mut out = Vec::new();
+    while stream.advance() {
+        let tok = stream.token();
+        out.push((tok.position, tok.text.clone()));
+    }
+    out
 }
 
 fn term_query(field: Field, text: &str) -> Box<dyn Query> {
@@ -118,14 +192,12 @@ fn cjk_phrase_query(field: Field, chars: &[String]) -> Box<dyn Query> {
 }
 
 /// 将 Tantivy QueryParser 无法解析的代码符号/特殊标点查询串清洗为安全的字面词序列
-/// （全部小写化以避开 Tantivy 大写保留字 `AND`/`OR`/`NOT`/`IN`/`TO`）。
+/// （全部小写，以避开 Tantivy 大写保留字 `AND`/`OR`/`NOT`/`IN`/`TO`）。
 fn sanitize_literal_query(raw: &str) -> String {
     let mut buf = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_alphanumeric() || crate::tokenizer::is_cjk(ch) {
-            for lower in ch.to_lowercase() {
-                buf.push(lower);
-            }
+    for ch in lowercase(raw).chars() {
+        if ch.is_alphanumeric() || is_combining_accent(ch) || crate::tokenizer::is_cjk(ch) {
+            buf.push(ch);
         } else {
             buf.push(' ');
         }
@@ -206,7 +278,7 @@ fn extract_parts_from_unquoted(raw: &str) -> Vec<TypeaheadPart> {
             Some(Kind::Cjk) => parts.push(TypeaheadPart::Cjk(
                 value.chars().map(String::from).collect(),
             )),
-            Some(Kind::Word) => parts.push(TypeaheadPart::Word(value.to_lowercase())),
+            Some(Kind::Word) => parts.push(TypeaheadPart::Word(lowercase(&value))),
             None => {}
         }
     };
@@ -214,7 +286,7 @@ fn extract_parts_from_unquoted(raw: &str) -> Vec<TypeaheadPart> {
     for ch in raw.chars() {
         let next = if crate::tokenizer::is_cjk(ch) {
             Some(Kind::Cjk)
-        } else if ch.is_alphanumeric() {
+        } else if is_word_char(ch) || (kind == Some(Kind::Word) && is_combining_accent(ch)) {
             Some(Kind::Word)
         } else {
             None
@@ -378,7 +450,10 @@ fn preprocess_for_query_parser(raw: &str) -> String {
             }
             if ch == '*' {
                 let attached = prev_ch.is_some_and(|p| {
-                    p.is_alphanumeric() || crate::tokenizer::is_cjk(p) || p == '"'
+                    p.is_alphanumeric()
+                        || is_combining_accent(p)
+                        || crate::tokenizer::is_cjk(p)
+                        || p == '"'
                 });
                 if !attached {
                     stage1.push(' ');
@@ -722,7 +797,11 @@ impl Searcher {
 
         let (_, fields) = build_schema();
         // 不带字段前缀的查询词，默认同时查文件名和正文
-        let mut parser = QueryParser::for_index(&index, vec![fields.name, fields.content]);
+        let mut parser = QueryParser::new(
+            index.schema(),
+            vec![fields.name, fields.content],
+            crate::query_tokenizers(),
+        );
         // tantivy 默认词间是 OR，浮窗场景下多词应该收窄结果而不是放宽——
         // 用户敲"限流 中间件"是想要同时含两个词的文档，不是含任意一个词都行。
         // 带引号的短语查询不受影响，QueryParser 会先切出短语再对词间加 AND。
@@ -1105,65 +1184,36 @@ impl Searcher {
         if preprocessed.is_empty() {
             return Ok(Box::new(BooleanQuery::new(Vec::new())));
         }
-        match self.parser.parse_query(&preprocessed) {
-            Ok(q) => Ok(q),
-            Err(_) => {
-                let sanitized = sanitize_literal_query(&preprocessed);
+        any_spelling(&preprocessed, |text| {
+            Ok(self.parser.parse_query(text).unwrap_or_else(|_| {
+                let sanitized = sanitize_literal_query(text);
                 if sanitized.is_empty() {
-                    Ok(Box::new(BooleanQuery::new(Vec::new())))
-                } else {
-                    Ok(self
-                        .parser
-                        .parse_query(&sanitized)
-                        .unwrap_or_else(|_| Box::new(BooleanQuery::new(Vec::new()))))
+                    return Box::new(BooleanQuery::new(Vec::new()));
                 }
-            }
-        }
+                self.parser
+                    .parse_query(&sanitized)
+                    .unwrap_or_else(|_| Box::new(BooleanQuery::new(Vec::new())))
+            }))
+        })
     }
 
     fn build_quoted_phrase_queries(&self, inner: &str) -> (Box<dyn Query>, Box<dyn Query>) {
-        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
-        let mut stream = tokenizer.token_stream(inner);
-        let mut pos_tokens: Vec<(usize, String)> = Vec::new();
-        while stream.advance() {
-            let tok = stream.token();
-            pos_tokens.push((tok.position, tok.text.clone()));
-        }
-        if pos_tokens.is_empty() {
+        let tokens = query_tokens(inner);
+        if tokens.is_empty() {
             return (
                 Box::new(BooleanQuery::new(Vec::new())),
                 Box::new(BooleanQuery::new(Vec::new())),
             );
         }
-        if pos_tokens.len() == 1 {
-            let t = &pos_tokens[0].1;
-            let retrieval = BooleanQuery::new(vec![
-                (Occur::Should, term_query(self.fields.name, t)),
-                (Occur::Should, term_query(self.fields.content, t)),
-            ]);
-            return (Box::new(retrieval), term_query(self.fields.content, t));
-        }
-        let name_terms: Vec<(usize, Term)> = pos_tokens
-            .iter()
-            .map(|(pos, t)| (*pos, Term::from_field_text(self.fields.name, t)))
-            .collect();
-        let content_terms: Vec<(usize, Term)> = pos_tokens
-            .iter()
-            .map(|(pos, t)| (*pos, Term::from_field_text(self.fields.content, t)))
-            .collect();
-        let retrieval = BooleanQuery::new(vec![
-            (
-                Occur::Should,
-                Box::new(PhraseQuery::new_with_offset(name_terms)) as Box<dyn Query>,
-            ),
-            (
-                Occur::Should,
-                Box::new(PhraseQuery::new_with_offset(content_terms.clone())) as Box<dyn Query>,
-            ),
-        ]);
+        let on_field = |field: Field| {
+            any_phrase_spelling(&tokens, |tokens| match tokens {
+                [(_, word)] => term_query(field, word),
+                _ => phrase_query(field, tokens),
+            })
+        };
         (
-            Box::new(retrieval),
-            Box::new(PhraseQuery::new_with_offset(content_terms)),
+            either(on_field(self.fields.name), on_field(self.fields.content)),
+            on_field(self.fields.content),
         )
     }
 
@@ -1180,83 +1230,81 @@ impl Searcher {
         is_active_last_prefix: bool,
         is_non_last_in_multi: bool,
     ) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
-        let (name_query, content_query, snippet_query): (
-            Box<dyn Query>,
-            Box<dyn Query>,
-            Box<dyn Query>,
-        ) = match part {
-            TypeaheadPart::Cjk(chars) => (
-                cjk_phrase_query(self.fields.name_chars, chars),
+        match part {
+            TypeaheadPart::Cjk(chars) => Ok((
+                either(
+                    cjk_phrase_query(self.fields.name_chars, chars),
+                    cjk_phrase_query(self.fields.content_chars, chars),
+                ),
                 cjk_phrase_query(self.fields.content_chars, chars),
-                cjk_phrase_query(self.fields.content_chars, chars),
-            ),
+            )),
             TypeaheadPart::Word(word) => {
-                let is_short_ascii_alpha_non_last = is_non_last_in_multi
-                    && word.len() <= 2
-                    && word.bytes().all(|b| b.is_ascii_alphabetic());
+                let recall = any_spelling(word, |word| {
+                    let is_short_ascii_alpha_non_last = is_non_last_in_multi
+                        && word.len() <= 2
+                        && word.bytes().all(|b| b.is_ascii_alphabetic());
 
-                let name_q: Box<dyn Query> = if is_short_ascii_alpha_non_last {
-                    Box::new(BooleanQuery::new(vec![
+                    let name_q: Box<dyn Query> = if is_short_ascii_alpha_non_last {
+                        Box::new(BooleanQuery::new(vec![
+                            (
+                                Occur::Should,
+                                Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
+                            ),
+                            (
+                                Occur::Should,
+                                Box::new(BoostQuery::new(
+                                    word_prefix_on_raw_field(self.fields.name, word)?,
+                                    0.35,
+                                )),
+                            ),
+                        ]))
+                    } else {
+                        Box::new(BooleanQuery::new(vec![
+                            (
+                                Occur::Should,
+                                Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
+                            ),
+                            (
+                                Occur::Should,
+                                word_prefix_query(
+                                    self.fields.name_prefixes,
+                                    self.fields.name,
+                                    word,
+                                )?,
+                            ),
+                        ]))
+                    };
+
+                    let prefix_weight = if is_active_last_prefix { 1.0 } else { 0.35 };
+                    let content_q: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
                         (
                             Occur::Should,
-                            Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
+                            Box::new(BoostQuery::new(term_query(self.fields.content, word), 2.0)),
                         ),
                         (
                             Occur::Should,
                             Box::new(BoostQuery::new(
-                                word_prefix_on_raw_field(self.fields.name, word)?,
-                                0.35,
+                                word_prefix_query(
+                                    self.fields.content_prefixes,
+                                    self.fields.content,
+                                    word,
+                                )?,
+                                prefix_weight,
                             )),
                         ),
-                    ]))
-                } else {
-                    Box::new(BooleanQuery::new(vec![
-                        (
-                            Occur::Should,
-                            Box::new(BoostQuery::new(term_query(self.fields.name, word), 2.0)),
-                        ),
-                        (
-                            Occur::Should,
-                            word_prefix_query(self.fields.name_prefixes, self.fields.name, word)?,
-                        ),
-                    ]))
-                };
+                    ]));
 
-                let prefix_weight = if is_active_last_prefix { 1.0 } else { 0.35 };
-                let content_q: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
-                    (
-                        Occur::Should,
-                        Box::new(BoostQuery::new(term_query(self.fields.content, word), 2.0)),
-                    ),
-                    (
-                        Occur::Should,
-                        Box::new(BoostQuery::new(
-                            word_prefix_query(
-                                self.fields.content_prefixes,
-                                self.fields.content,
-                                word,
-                            )?,
-                            prefix_weight,
-                        )),
-                    ),
-                ]));
-
-                let snippet_q: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, term_query(self.fields.content, word)),
-                    (
-                        Occur::Should,
+                    Ok(either(name_q, content_q))
+                })?;
+                let snippet = any_spelling(word, |word| {
+                    Ok(either(
+                        term_query(self.fields.content, word),
                         word_prefix_query(self.fields.content_prefixes, self.fields.content, word)?,
-                    ),
-                ]));
-                (name_q, content_q, snippet_q)
+                    ))
+                })?;
+                Ok((recall, snippet))
             }
-        };
-
-        let recall_clause = Box::new(BooleanQuery::new(vec![
-            (Occur::Should, name_query),
-            (Occur::Should, content_query),
-        ])) as Box<dyn Query>;
-        Ok((recall_clause, snippet_query))
+        }
     }
 
     fn build_atoms_queries(
@@ -1355,10 +1403,12 @@ impl Searcher {
                 FreeformAtom::Part(TypeaheadPart::Word(word)) => {
                     clauses.push((
                         Occur::Must,
-                        Box::new(BooleanQuery::new(vec![
-                            (Occur::Should, term_query(self.fields.name, word)),
-                            (Occur::Should, term_query(self.fields.content, word)),
-                        ])),
+                        any_spelling(word, |word| {
+                            Ok(either(
+                                term_query(self.fields.name, word),
+                                term_query(self.fields.content, word),
+                            ))
+                        })?,
                     ));
                 }
             }
@@ -1475,47 +1525,35 @@ impl Searcher {
     /// 把一条 `text:` / `content:` 操作数拼成仅检索正文 / OCR 文本的查询，
     /// 不匹配文件名（Issue #61）。返回 `(检索查询, 摘要高亮查询)`。
     fn build_text_query(&self, text: &query::TextTerm) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
-        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
-        let mut stream = tokenizer.token_stream(&text.operand);
-        let mut pos_terms: Vec<(usize, Term)> = Vec::new();
-        while stream.advance() {
-            let tok = stream.token();
-            pos_terms.push((
-                tok.position,
-                Term::from_field_text(self.fields.content, &tok.text),
-            ));
-        }
-        if pos_terms.is_empty() {
+        let content = self.fields.content;
+        let tokens = query_tokens(&text.operand);
+        if tokens.is_empty() {
             bail!(
                 "text: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 text.operand
             );
         }
 
-        let make_content_query = |items: &[(usize, Term)]| -> Box<dyn Query> {
-            if text.phrase && items.len() >= 2 {
-                Box::new(PhraseQuery::new_with_offset(items.to_vec()))
-            } else if items.len() == 1 {
-                Box::new(TermQuery::new(
-                    items[0].1.clone(),
-                    IndexRecordOption::WithFreqs,
-                ))
-            } else {
-                let clauses = items
-                    .iter()
-                    .map(|(_, t)| {
-                        (
-                            Occur::Must,
-                            Box::new(TermQuery::new(t.clone(), IndexRecordOption::WithFreqs))
-                                as Box<dyn Query>,
-                        )
-                    })
-                    .collect();
-                Box::new(BooleanQuery::new(clauses))
+        let make_content_query = || -> Result<Box<dyn Query>> {
+            if text.phrase && tokens.len() >= 2 {
+                return Ok(any_phrase_spelling(&tokens, |tokens| {
+                    phrase_query(content, tokens)
+                }));
             }
+            let mut clauses = tokens
+                .iter()
+                .map(|(_, word)| {
+                    let query = any_spelling(word, |word| Ok(term_query(content, word)))?;
+                    Ok((Occur::Must, query))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if clauses.len() == 1 {
+                return Ok(clauses.pop().expect("len == 1").1);
+            }
+            Ok(Box::new(BooleanQuery::new(clauses)))
         };
 
-        let snippet_query = make_content_query(&pos_terms);
+        let snippet_query = make_content_query()?;
 
         // 非短语且含 CJK 字符（汉字 / 假名 / 谚文）时，按 `content_chars` 逐字短语匹配 CJK 段。
         if !text.phrase {
@@ -1524,20 +1562,22 @@ impl Searcher {
                 let clauses: Vec<(Occur, Box<dyn Query>)> = parts
                     .into_iter()
                     .map(|part| {
-                        let q: Box<dyn Query> = match part {
+                        let q = match part {
                             TypeaheadPart::Cjk(chars) => {
                                 cjk_phrase_query(self.fields.content_chars, &chars)
                             }
-                            TypeaheadPart::Word(word) => term_query(self.fields.content, &word),
+                            TypeaheadPart::Word(word) => {
+                                any_spelling(&word, |word| Ok(term_query(content, word)))?
+                            }
                         };
-                        (Occur::Must, q)
+                        Ok((Occur::Must, q))
                     })
-                    .collect();
+                    .collect::<Result<_>>()?;
                 return Ok((Box::new(BooleanQuery::new(clauses)), snippet_query));
             }
         }
 
-        Ok((make_content_query(&pos_terms), snippet_query))
+        Ok((make_content_query()?, snippet_query))
     }
 
     /// 把一条 `path:` 操作数拼成 `path_text`（及含 CJK 时的 `path` FST 正则子串）查询。
@@ -1547,19 +1587,11 @@ impl Searcher {
     /// - 当查询词包含 CJK 字符时，额外用 `Occur::Should` 并联一条针对 `fields.path`（STRING）的
     ///   安全转义子串 `RegexQuery`，无需升级 Schema 即可命中奇数长度跨词中文路径（如 `path:财务报`）。
     fn build_path_query(&self, path: &query::PathTerm) -> Result<Box<dyn Query>> {
-        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
-        let mut stream = tokenizer.token_stream(&path.operand);
-        let mut pos_terms: Vec<(usize, Term)> = Vec::new();
-        while stream.advance() {
-            let tok = stream.token();
-            pos_terms.push((
-                tok.position,
-                Term::from_field_text(self.fields.path_text, &tok.text),
-            ));
-        }
+        let field = self.fields.path_text;
+        let tokens = query_tokens(&path.operand);
 
         let has_cjk = path.operand.chars().any(crate::tokenizer::is_cjk);
-        if pos_terms.is_empty() && !has_cjk {
+        if tokens.is_empty() && !has_cjk {
             bail!(
                 "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 path.operand
@@ -1567,23 +1599,25 @@ impl Searcher {
         }
 
         let mut branches: Vec<(Occur, Box<dyn Query>)> = Vec::new();
-        if !pos_terms.is_empty() {
-            let token_q: Box<dyn Query> = if path.phrase && pos_terms.len() >= 2 {
-                Box::new(PhraseQuery::new_with_offset(pos_terms))
-            } else if pos_terms.len() == 1 {
-                let (_, term) = pos_terms.pop().expect("刚判过长度为 1");
-                Box::new(TermQuery::new(term, IndexRecordOption::Basic))
+        if !tokens.is_empty() {
+            let token_q = if path.phrase && tokens.len() >= 2 {
+                any_phrase_spelling(&tokens, |tokens| phrase_query(field, tokens))
             } else {
-                let clauses: Vec<(Occur, Box<dyn Query>)> = pos_terms
-                    .into_iter()
-                    .map(|(_, t)| {
-                        (
-                            Occur::Must,
-                            Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-                        )
+                let mut clauses = tokens
+                    .iter()
+                    .map(|(_, word)| {
+                        let query = any_spelling(word, |word| {
+                            let term = Term::from_field_text(field, word);
+                            Ok(Box::new(TermQuery::new(term, IndexRecordOption::Basic)))
+                        })?;
+                        Ok((Occur::Must, query))
                     })
-                    .collect();
-                Box::new(BooleanQuery::new(clauses))
+                    .collect::<Result<Vec<_>>>()?;
+                if clauses.len() == 1 {
+                    clauses.pop().expect("len == 1").1
+                } else {
+                    Box::new(BooleanQuery::new(clauses))
+                }
             };
             branches.push((Occur::Should, token_q));
         }
@@ -1591,16 +1625,16 @@ impl Searcher {
         if has_cjk {
             let mut pattern = String::with_capacity(path.operand.len() * 2 + 8);
             pattern.push_str(".*");
-            for ch in path.operand.trim().chars() {
-                if matches!(ch, '/' | '\\') {
-                    pattern.push_str(r"[\\/]");
-                } else {
-                    let mut single = [0u8; 4];
-                    push_case_insensitive_regex_literal(ch.encode_utf8(&mut single), &mut pattern);
-                }
-            }
+            push_accent_insensitive_regex_literal(path.operand.trim(), &mut pattern);
             pattern.push_str(".*");
-            if let Ok(rq) = RegexQuery::from_pattern(&pattern, self.fields.path) {
+            // 展开全部变音写法的正则在路径很长时会超出自动机的大小上限，此时退回只忽略大小写。
+            let regex = RegexQuery::from_pattern(&pattern, self.fields.path).or_else(|_| {
+                let mut pattern = String::from(".*");
+                push_path_regex_literal(path.operand.trim(), &mut pattern);
+                pattern.push_str(".*");
+                RegexQuery::from_pattern(&pattern, self.fields.path)
+            });
+            if let Ok(rq) = regex {
                 branches.push((Occur::Should, Box::new(rq)));
             }
         }
@@ -2346,33 +2380,20 @@ fn literal_prefix_ranges(text: &str, prefix: &str) -> Vec<Range<usize>> {
     let require_word_start = prefix
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch));
+        .is_some_and(|ch| is_word_char(ch) && !crate::tokenizer::is_cjk(ch));
 
     let mut out = Vec::new();
     let mut prev_is_word_char = false;
     for (start, ch) in text.char_indices() {
         if (!require_word_start || !prev_is_word_char)
-            && let Some(end) = match_word_or_cjk_prefix_at(&text[start..], prefix)
+            && let Some(end) = match_word_prefix_bytes(&text[start..], prefix)
         {
             out.push(start..(start + end));
         }
-        prev_is_word_char = ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch);
+        prev_is_word_char = (is_word_char(ch) && !crate::tokenizer::is_cjk(ch))
+            || (prev_is_word_char && is_combining_accent(ch));
     }
     out
-}
-
-fn match_word_or_cjk_prefix_at(slice: &str, prefix: &str) -> Option<usize> {
-    let end = prefix.len();
-    if slice.is_ascii() && prefix.is_ascii() {
-        return (slice.len() >= end && slice[..end].eq_ignore_ascii_case(prefix)).then_some(end);
-    }
-    if slice.len() >= end
-        && slice.is_char_boundary(end)
-        && slice[..end].eq_ignore_ascii_case(prefix)
-    {
-        return Some(end);
-    }
-    None
 }
 
 /// 围绕已选定的最优定位锚点 `anchor`（支持 `>= 128 KB` 位置）截取不超过 `max_chars` 字符的摘要窗口，
@@ -2822,6 +2843,58 @@ fn push_case_insensitive_regex_literal(text: &str, out: &mut String) {
     }
 }
 
+/// 同 [`push_case_insensitive_regex_literal`]，另让 `/` 与 `\` 互通。
+fn push_path_regex_literal(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        if matches!(ch, '/' | '\\') {
+            out.push_str(r"[\\/]");
+        } else {
+            push_case_insensitive_regex_literal(ch.encode_utf8(&mut [0u8; 4]), out);
+        }
+    }
+}
+
+/// 同 [`push_path_regex_literal`]，另对拉丁/希腊变音符号不敏感。`fields.path` 存的是未归一的原文，只能在正则里把每个字母展开成全部等价写法
+/// （`e` → `[eEéÉ…]` + 可选 NFD 符号，`oe` → 两个字母或 `œ`）。
+fn push_accent_insensitive_regex_literal(text: &str, out: &mut String) {
+    const MARKS: &str = "[\u{300}-\u{362}]*";
+    let push_class = |letters: &str, out: &mut String| {
+        out.push('[');
+        out.push_str(letters);
+        out.push(']');
+        out.push_str(MARKS);
+    };
+    let folded = fold_for_search(text);
+    let chars: Vec<char> = folded.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let mut utf8 = [0u8; 4];
+        let single = chars[i].encode_utf8(&mut utf8);
+        if chars[i] == '/' || chars[i] == '\\' {
+            out.push_str(r"[\\/]");
+        } else if let Some(letters) = letters_folding_to(single) {
+            let next = chars.get(i + 1).copied();
+            if let Some(next) = next
+                && let Some(ligatures) = letters_folding_to(&String::from_iter([chars[i], next]))
+                && let Some(second) = letters_folding_to(next.encode_utf8(&mut [0u8; 4]))
+            {
+                out.push_str("(?:");
+                push_class(letters, out);
+                push_class(second, out);
+                out.push('|');
+                push_class(ligatures, out);
+                out.push(')');
+                i += 1;
+            } else {
+                push_class(letters, out);
+            }
+        } else {
+            push_case_insensitive_regex_literal(single, out);
+        }
+        i += 1;
+    }
+}
+
 /// 正文高亮匹配单元：覆盖输入即搜（CJK 连续子串 / 词首前缀）与结构化分词（单 token / 带位置格点偏移的相邻短语）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ContentMatcher {
@@ -2832,7 +2905,7 @@ enum ContentMatcher {
 }
 
 fn tokenize_query_terms(text: &str) -> Vec<String> {
-    let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+    let mut tokenizer = crate::tokenizer::MixedTokenizer::folded();
     let mut stream = tokenizer.token_stream(text);
     let mut out = Vec::new();
     while stream.advance() {
@@ -2842,13 +2915,19 @@ fn tokenize_query_terms(text: &str) -> Vec<String> {
 }
 
 fn push_unique_matcher(matcher: ContentMatcher, out: &mut Vec<ContentMatcher>) {
+    // 正文按归一写法比较，见 `collect_tagged_content_matches`。
+    let matcher = match matcher {
+        ContentMatcher::WordPrefix(word) => ContentMatcher::WordPrefix(fold_for_search(&word)),
+        ContentMatcher::ExactToken(word) => ContentMatcher::ExactToken(fold_for_search(&word)),
+        other => other,
+    };
     if !out.contains(&matcher) {
         out.push(matcher);
     }
 }
 
 fn push_phrase_or_token_matcher(text: &str, out: &mut Vec<ContentMatcher>) {
-    let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+    let mut tokenizer = crate::tokenizer::MixedTokenizer::folded();
     let mut stream = tokenizer.token_stream(text);
     let mut pos_terms: Vec<(usize, String)> = Vec::new();
     while stream.advance() {
@@ -3045,7 +3124,7 @@ fn extract_content_matchers(query_str: &str) -> Result<Vec<ContentMatcher>> {
     Ok(matchers)
 }
 
-/// 若 `word_slice` 的小写前缀等于 `lower_prefix`，返回该前缀在 `word_slice` 中占用的精确 UTF-8 字节数。
+/// 若 `word_slice` 归一后（小写、去变音符号）以 `lower_prefix` 开头，返回该前缀在 `word_slice` 中占用的精确 UTF-8 字节数。
 fn match_word_prefix_bytes(word_slice: &str, lower_prefix: &str) -> Option<usize> {
     if lower_prefix.is_empty() {
         return None;
@@ -3055,17 +3134,21 @@ fn match_word_prefix_bytes(word_slice: &str, lower_prefix: &str) -> Option<usize
             && word_slice[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix))
         .then_some(lower_prefix.len());
     }
-    let mut expected = lower_prefix.chars();
-    for (rel_idx, ch) in word_slice.char_indices() {
-        for lc in ch.to_lowercase() {
-            match expected.next() {
-                Some(exp) if exp == lc => {}
-                _ => return None,
-            }
+    let mut expected = lower_prefix.chars().peekable();
+    let mut end = 0usize;
+    while end < word_slice.len() {
+        let cluster = &word_slice[end..end + cluster_len(&word_slice[end..])];
+        end += cluster.len();
+        let mut matched = true;
+        // 前缀可以在连字中间用完（`co` 命中 `cœur`）：此时整个连字一起高亮。
+        fold_cluster(cluster, |fc| {
+            matched &= expected.next().is_none_or(|exp| exp == fc)
+        });
+        if !matched {
+            return None;
         }
-        let end_byte = rel_idx + ch.len_utf8();
-        if expected.clone().next().is_none() {
-            return Some(end_byte);
+        if expected.peek().is_none() {
+            return Some(end);
         }
     }
     None
@@ -3113,8 +3196,10 @@ fn collect_tagged_content_matches(
     if !word_prefixes.is_empty() {
         let mut run_start: Option<usize> = None;
         for (offset, ch) in content.char_indices() {
-            if ch.is_alphanumeric() && !crate::tokenizer::is_cjk(ch) {
+            if is_word_char(ch) && !crate::tokenizer::is_cjk(ch) {
                 run_start.get_or_insert(offset);
+            } else if run_start.is_some() && is_combining_accent(ch) {
+                // NFD 变音符号属于当前词。
             } else if let Some(w_start) = run_start.take() {
                 let word = &content[w_start..offset];
                 for &(prefix, mid) in &word_prefixes {
@@ -3136,7 +3221,7 @@ fn collect_tagged_content_matches(
 
     if !exact_tokens.is_empty() || !phrases.is_empty() {
         let exact_set: HashSet<&str> = exact_tokens.iter().map(|(t, _)| *t).collect();
-        let mut tokenizer = crate::tokenizer::MixedTokenizer::new();
+        let mut tokenizer = crate::tokenizer::MixedTokenizer::folded();
         let mut stream = tokenizer.token_stream(content);
 
         if phrases.is_empty() {
@@ -3602,6 +3687,264 @@ mod tests {
                 hits[0].path.ends_with(expected),
                 "查询 {query:?} 应命中 {expected}，实际 {:?}",
                 hits[0].path
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn search_is_accent_insensitive_for_french() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-test-").tempdir()?;
+
+        std::fs::write(
+            target_dir.path().join("Résumé.md"),
+            "La déclaration française a été reçue de bon cœur.",
+        )?;
+        std::fs::write(
+            target_dir.path().join("plain.md"),
+            "la declaration a transmettre",
+        )?;
+        // NFD：macOS 拷来的文件名与正文
+        std::fs::write(
+            target_dir.path().join("me\u{301}moire.md"),
+            "un the\u{301}ore\u{300}me",
+        )?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for (query, expected) in [
+            ("déclaration", 2),
+            ("declaration", 2),
+            ("DÉCLARATION", 2),
+            ("de\u{301}claration", 2),
+            ("décl", 2),
+            ("francaise", 1),
+            ("c", 1),
+            ("co", 1),
+            ("coe", 1),
+            ("coeur", 1),
+            ("cœur", 1),
+            ("resume", 1),
+            ("memoire", 1),
+            ("mémoire", 1),
+            ("théorème", 1),
+            ("\"ete recue\"", 1),
+            ("\"été reçue\"", 1),
+            ("text:recue", 1),
+            ("path:resume", 1),
+            ("path:mémoire", 1),
+            ("declaration -française", 1),
+            ("declaration -francaise", 1),
+        ] {
+            assert_eq!(
+                searcher.search(query, 10)?.len(),
+                expected,
+                "查询 {query:?} 命中数不符"
+            );
+        }
+
+        for (query, highlighted) in [
+            ("declaration francaise", vec!["déclaration", "française"]),
+            ("coe", vec!["cœ"]),
+            ("theoreme", vec!["the\u{301}ore\u{300}me"]),
+            ("\"ete recue\"", vec!["été reçue"]),
+        ] {
+            let hits = searcher.search(query, 10)?;
+            assert_eq!(hits.len(), 1, "查询 {query:?}");
+            let got: Vec<&str> = hits[0]
+                .highlighted
+                .iter()
+                .map(|r| &hits[0].snippet[r.clone()])
+                .collect();
+            assert_eq!(got, highlighted, "查询 {query:?} 高亮不符");
+        }
+        assert_eq!(literal_prefix_ranges("L'été, ete\u{301}", "ete").len(), 2);
+        Ok(())
+    }
+
+    /// 升级前建的 v6 索引只有带符号的原写法：不重建也不能丢召回，新写入的文件则自动支持折叠。
+    #[test]
+    fn index_without_folded_tokens_keeps_working_and_improves_as_files_change() -> Result<()> {
+        use tantivy::tokenizer::{LowerCaser, NgramTokenizer, SimpleTokenizer, TextAnalyzer};
+
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-legacy-").tempdir()?;
+        std::fs::write(docs.path().join("seed.md"), "seed")?;
+        crate::rebuild_index(index_dir.path(), docs.path())?;
+
+        // 换成旧版的切词结果：小写、不折叠。
+        let data_dir = crate::meta::active_tantivy_dir(index_dir.path())?;
+        let index = Index::open_in_dir(&data_dir)?;
+        register_tokenizers(&index);
+        index.tokenizers().register(
+            "jieba",
+            TextAnalyzer::builder(SimpleTokenizer::default())
+                .filter(LowerCaser)
+                .build(),
+        );
+        for name in ["autocomplete_prefix", "name_autocomplete_prefix"] {
+            index.tokenizers().register(
+                name,
+                TextAnalyzer::builder(NgramTokenizer::prefix_only(1, 64)?)
+                    .filter(LowerCaser)
+                    .build(),
+            );
+        }
+        let (_, fields) = build_schema();
+        let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+        let old = docs.path().join("Été.md");
+        let old_path = old.to_string_lossy().to_string();
+        let body = "Résumé reçu";
+        writer.add_document(doc!(
+            fields.path => old_path.clone(),
+            fields.name => "Été.md",
+            fields.ext => "md",
+            fields.content => body,
+            fields.mtime => 1i64,
+            fields.size => 1u64,
+            fields.kind => "text",
+            fields.path_text => old_path,
+            fields.name_chars => "Été.md",
+            fields.content_chars => body,
+            fields.name_prefixes => "Été.md",
+            fields.content_prefixes => body,
+        ))?;
+        writer.commit()?;
+        drop(writer);
+
+        let searcher = Searcher::open(index_dir.path())?;
+        for query in [
+            "résumé",
+            "RÉSUMÉ",
+            "rés",
+            "re\u{301}sume\u{301}",
+            "été",
+            "résumé reçu",
+            "\"résumé reçu\"",
+            "text:reçu",
+            "path:été",
+        ] {
+            assert_eq!(searcher.search(query, 10)?.len(), 1, "旧索引 {query:?}");
+        }
+        assert_eq!(searcher.search("seed -résumé", 10)?.len(), 1);
+        assert_eq!(searcher.search("md -résumé", 10)?.len(), 1);
+        assert_eq!(searcher.search("resume", 10)?.len(), 0);
+
+        let new = docs.path().join("new.md");
+        std::fs::write(&new, "Résumé envoyé")?;
+        let mut updater = crate::IndexUpdater::open(index_dir.path())?;
+        updater.apply(&[crate::PendingChange {
+            path: new,
+            op: crate::PendingOp::Upsert,
+        }])?;
+        drop(updater);
+        let searcher = Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("resume", 10)?.len(), 1);
+        assert_eq!(searcher.search("résumé", 10)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn accented_queries_rank_exact_spelling_first() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-rank-").tempdir()?;
+        for (name, text) in [
+            ("a.md", "das ist schon alles"),
+            ("b.md", "das ist schön alles"),
+            ("c.md", "die Masse ist hier"),
+            ("d.md", "die Maße ist hier"),
+        ] {
+            std::fs::write(docs.path().join(name), text)?;
+        }
+        crate::rebuild_index(index_dir.path(), docs.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+        for (query, first) in [
+            ("schön", "b.md"),
+            ("Maße", "d.md"),
+            ("\"ist schön\"", "b.md"),
+        ] {
+            let hits = searcher.search(query, 10)?;
+            assert_eq!(hits.len(), 2, "{query}");
+            assert!(hits[0].path.ends_with(first), "{query}: {}", hits[0].path);
+        }
+        // 排除词同时排除两种写法。
+        assert_eq!(searcher.search("alles -schön", 10)?.len(), 0);
+        assert_eq!(searcher.search("alles -schon", 10)?.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn long_mixed_path_filter_falls_back_instead_of_losing_hits() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let docs = tempfile::Builder::new().prefix("dowse-long-").tempdir()?;
+        let folder = "internationalization architecture documentation reference 财务报告";
+        std::fs::create_dir_all(docs.path().join(folder))?;
+        std::fs::write(docs.path().join(folder).join("x.md"), "alpha")?;
+        crate::rebuild_index(index_dir.path(), docs.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        // 奇数个汉字跨越 jieba 词界，只有正则能命中。
+        let operand = "Internationalization Architecture Documentation Reference 财务报";
+        let mut accents = String::from(".*");
+        push_accent_insensitive_regex_literal(operand, &mut accents);
+        accents.push_str(".*");
+        assert!(
+            RegexQuery::from_pattern(&accents, searcher.fields.path).is_err(),
+            "这个长度应当超出自动机上限，否则测不到退回路径"
+        );
+        assert_eq!(
+            searcher.search(&format!("path:\"{operand}\""), 10)?.len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_folds_other_scripts_without_merging_distinct_words() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-test-").tempdir()?;
+        let mixed = target_dir.path().join("été财务报告");
+        let ligature = target_dir.path().join("cœur预算表");
+        std::fs::create_dir_all(&mixed)?;
+        std::fs::create_dir_all(&ligature)?;
+        std::fs::write(mixed.join("x.md"), "alpha")?;
+        std::fs::write(ligature.join("y.md"), "beta")?;
+        std::fs::write(target_dir.path().join("мои\u{306}.txt"), "вои\u{306}на")?;
+        std::fs::write(target_dir.path().join("g1.md"), "λογος")?;
+        std::fs::write(target_dir.path().join("g2.md"), "ΛΟΓΟΣ")?;
+        std::fs::write(
+            target_dir.path().join("l.md"),
+            "Miasto Łódź oraz Ørsted straße đường",
+        )?;
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+
+        for (query, expected) in [
+            ("мой", 1),
+            ("path:мой", 1),
+            ("мои", 0),
+            ("война", 1),
+            ("воина", 0),
+            ("ΛΟΓΟΣ", 2),
+            ("λογος", 2),
+            ("λόγος", 2),
+            ("lodz", 1),
+            ("Łódź", 1),
+            ("orsted", 1),
+            ("strasse", 1),
+            ("duong", 1),
+            ("path:été财务报", 1),
+            ("path:ete财务报", 1),
+            ("path:ETE财务报", 1),
+            ("path:eta财务报", 0),
+            ("path:coeur预算", 1),
+            ("path:cœur预算", 1),
+        ] {
+            assert_eq!(
+                searcher.search(query, 10)?.len(),
+                expected,
+                "查询 {query:?} 命中数不符"
             );
         }
         Ok(())

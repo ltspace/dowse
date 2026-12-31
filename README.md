@@ -184,6 +184,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 | `path:` / `ext:` | Match path tokens / filter by extension | `path:reports ext:md` |
 | `mtime:` / `size:` | Filter by modified date or size (`b`/`kb`/`mb`/`gb`) | `mtime:>=2026-01 size:<500kb` |
 | `OR` / `-term` / `NOT` | Uppercase `OR` for either; exclude terms | `a OR b`, `proposal -draft` |
+| Accents | Case and Latin/Greek accents are ignored, both ways | `resume` ↔ `résumé`, `coeur` ↔ `cœur` |
 | Chinese pinyin | Match Chinese filenames by full pinyin or initials | `bxgf`, `baoxiao`, `yinhang` |
 
 </details>
@@ -195,6 +196,7 @@ Left alone, an agent greps the disk file by file, or leans on a local vector sta
 dowse inspect E:\projects --top 10                  # dry-run size & noise estimate before indexing
 dowse add E:\projects --gitignore true --ocr false  # add a root incrementally with per-root overrides
 dowse index D:\docs                                 # full crash-safe generational rebuild + OCR
+dowse roots rebuild                                 # rebuild every registered root in one atomic pass
 dowse roots list                                    # inspect or toggle per-root .gitignore / OCR policies
 dowse rules preset list                             # code-workspace / docs-archive / hybrid / minimal-clean
 dowse rules preset apply code-workspace             # apply preset, or export/import shareable JSON files

@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Accent-insensitive search**: Latin and Greek diacritics, ligatures (`œ`, `æ`) and letters such as `ł`, `ø`, `đ`, `ß` are now folded in filenames, body text, `path:` / `text:` filters, quoted phrases and highlighting, so `resume` finds `résumé`, `coeur` finds `cœur`, and vice versa. Decomposed (NFD) names copied from macOS match too, Cyrillic included; Cyrillic letters such as `й` stay distinct from `и`. When a query has accents, exact matches rank first. No rebuild is required: existing indexes keep working and new or changed files are covered automatically. To cover files that are already indexed, use **Rebuild all folders** in the app or run `dowse roots rebuild`.
+
+- **`dowse roots rebuild`**: Rebuilds every registered folder in one pass, keeping per-folder options.
+
+### Fixed
+
+- **Rebuilding all folders no longer loses folders**: In the app and the CLI, all folders are now rebuilt into one new index that replaces the old one only when complete. Quitting midway keeps the full folder list, and folders on disconnected drives stay registered with their options.
+
 ## [1.5.2] - 2026-12-24
 
 ### Added

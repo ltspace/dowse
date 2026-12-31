@@ -79,6 +79,7 @@ pub mod diag;
 mod events;
 mod ext_groups;
 mod extract;
+mod fold;
 mod frn_table;
 mod ignore_rules;
 mod indexer;
@@ -112,9 +113,11 @@ mod watch;
 pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};
+pub use fold::{fold_for_search, for_each_folded_cluster};
 pub use indexer::{
-    IndexProgress, IndexStage, IndexStats, rebuild_index, rebuild_index_with_options_and_progress,
-    rebuild_index_with_progress, remove_dir_all_retrying,
+    IndexProgress, IndexStage, IndexStats, RebuildAllStats, rebuild_all_roots_with_progress,
+    rebuild_index, rebuild_index_with_options_and_progress, rebuild_index_with_progress,
+    remove_dir_all_retrying,
 };
 pub use inspect::{
     DirBucketStat, ExtBreakdownStat, FileSizeStat, InspectOptions, InspectReport, inspect_dir,
@@ -258,20 +261,32 @@ pub(crate) fn build_schema() -> (Schema, Fields) {
     (builder.build(), fields)
 }
 
-/// 索引和查询两侧都要注册同一个分词器：
 /// tantivy 只把分词器名字("jieba")写进 schema，实现是运行时挂载的。
 pub(crate) fn register_tokenizers(index: &tantivy::Index) {
-    index
-        .tokenizers()
-        .register("jieba", tokenizer::MixedTokenizer::new());
-    index
-        .tokenizers()
-        .register("cjk_chars", tokenizer::CjkCharTokenizer);
-    index.tokenizers().register(
+    register_tokenizers_in(
+        index.tokenizers(),
+        tokenizer::MixedTokenizer::for_indexing(),
+    );
+}
+
+/// 供 `QueryParser` 使用的分词器：切词规则与索引侧相同，但每个词只产出一个 token。
+pub(crate) fn query_tokenizers() -> tantivy::tokenizer::TokenizerManager {
+    let manager = tantivy::tokenizer::TokenizerManager::default();
+    register_tokenizers_in(&manager, tokenizer::MixedTokenizer::for_queries());
+    manager
+}
+
+fn register_tokenizers_in(
+    manager: &tantivy::tokenizer::TokenizerManager,
+    mixed: tokenizer::MixedTokenizer,
+) {
+    manager.register("jieba", mixed);
+    manager.register("cjk_chars", tokenizer::CjkCharTokenizer);
+    manager.register(
         "autocomplete_prefix",
         tokenizer::AutocompletePrefixTokenizer,
     );
-    index.tokenizers().register(
+    manager.register(
         "name_autocomplete_prefix",
         tokenizer::NameAutocompletePrefixTokenizer,
     );

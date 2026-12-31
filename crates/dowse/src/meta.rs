@@ -31,6 +31,8 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 无需额外索引属性。）
 /// v6 新增 CJK 逐字位置字段和非 CJK edge-ngram 前缀字段，把普通输入的稳定召回
 /// 与 jieba 相关性分词拆开；旧索引没有这些 autocomplete 字段，必须重建。
+/// （忽略变音符号的检索没有升版本号：带符号的词只是多存一份归一写法，查询时两种写法都试，
+/// 旧索引照常可用，见 `crate::fold`。）
 /// 打开索引时版本对不上就要求重建，不做静默迁移、不做自动升级——旧字段布局
 /// 搜出来的结果不可靠，宁可让用户重建一次。
 pub(crate) const SCHEMA_VERSION: u32 = 6;
@@ -707,7 +709,7 @@ pub(crate) fn ensure_schema_version(index_dir: &Path) -> Result<IndexMeta> {
     if meta.schema_version != SCHEMA_VERSION {
         bail!(
             "索引 schema 版本是 {}，当前程序需要 {}——字段定义已升级，请重建索引\
-             （托盘菜单或 CLI 的 `dowse index`）。",
+             （在桌面端点「重建全部目录」，或运行 `dowse roots rebuild`，会保留全部已注册目录）。",
             meta.schema_version,
             SCHEMA_VERSION
         );
@@ -799,6 +801,38 @@ pub fn recoverable_roots_from_meta(index_dir: &Path) -> Result<Option<Vec<PathBu
     let parsed: MinimalRootsMeta = serde_json::from_slice(&bytes)
         .with_context(|| format!("索引元数据 JSON 损坏或缺少 roots 字段: {}", path.display()))?;
     Ok(Some(parsed.roots))
+}
+
+/// 同 [`recoverable_roots_from_meta`]，并带回各根的独立策略；元数据不存在时返回空列表。
+pub(crate) fn recoverable_roots_with_options(
+    index_dir: &Path,
+) -> Result<Vec<(PathBuf, RootOptions)>> {
+    #[derive(Deserialize)]
+    struct MinimalOptionsMeta {
+        #[serde(default)]
+        root_options: HashMap<String, RootOptions>,
+    }
+
+    let Some(roots) = recoverable_roots_from_meta(index_dir)? else {
+        return Ok(Vec::new());
+    };
+    let path = meta_path(index_dir);
+    let bytes =
+        std::fs::read(&path).with_context(|| format!("读取索引元数据失败 {}", path.display()))?;
+    let parsed: MinimalOptionsMeta = serde_json::from_slice(&bytes)
+        .with_context(|| format!("索引元数据里的根目录策略已损坏: {}", path.display()))?;
+    Ok(roots
+        .into_iter()
+        .map(|root| {
+            let opts = parsed
+                .root_options
+                .iter()
+                .find(|(key, _)| same_root_path(Path::new(key), &root))
+                .map(|(_, opts)| *opts)
+                .unwrap_or_default();
+            (root, opts)
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

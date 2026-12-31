@@ -1034,7 +1034,7 @@ mod tests {
         std::fs::create_dir_all(&old_index)?;
         std::fs::write(old_index.join("garbage.bin"), b"not a tantivy index")?;
         let fake_meta = serde_json::json!({
-            "schema_version": 6,
+            "schema_version": crate::meta::SCHEMA_VERSION,
             "roots": [docs.path()],
         });
         std::fs::write(

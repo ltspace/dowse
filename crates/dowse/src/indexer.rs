@@ -828,22 +828,132 @@ pub fn rebuild_index_with_options_and_progress(
     )
 }
 
+/// [`rebuild_all_roots_with_progress`] 的结果。
+#[derive(Debug, Clone)]
+pub struct RebuildAllStats {
+    /// 全部在线根合计的收录/跳过统计。
+    pub stats: IndexStats,
+    /// 本次重建收录的在线根。
+    pub rebuilt_roots: Vec<PathBuf>,
+    /// 当前离线（如外接盘未插）的根：未收录文档，但注册与独立策略原样保留。
+    pub offline_roots: Vec<PathBuf>,
+}
+
+/// 一个待重建的根及其策略；离线根只登记、不扫描。
+struct RootPlan {
+    path: PathBuf,
+    opts: crate::meta::RootOptions,
+    online: bool,
+}
+
+/// 从零重建**全部**已注册根，用于 schema 升级或代际损坏后的恢复。
+///
+/// 所有在线根写进同一个暂存代际，再连同完整根列表与各根 [`crate::RootOptions`] 一次性原子
+/// 激活：中途退出或失败时旧 `meta.json` 原样保留，下次仍能恢复全部目录。离线根保留注册，
+/// 重新上线后由启动对账补齐。
+///
+/// `extra` 可顺带加入一个新根（或覆盖某个已有根的策略；策略传 `None` 则沿用已有配置）。
+///
+/// # Errors
+///
+/// 没有任何已注册根、所有根均离线、`extra` 与已有根嵌套，或重建本身失败时返回 `Err`。
+pub fn rebuild_all_roots_with_progress(
+    index_dir: &Path,
+    extra: Option<(&Path, Option<crate::meta::RootOptions>)>,
+    on_progress: impl FnMut(IndexProgress),
+) -> Result<RebuildAllStats> {
+    // 持锁后再读根列表，避免与另一进程的加根/移除根交错。
+    let _writer_lock = crate::meta::acquire_writer_lock(index_dir)?;
+    let mut roots = crate::meta::recoverable_roots_with_options(index_dir)?;
+    if let Some((path, opts)) = extra {
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("目录不存在: {}", path.display()))?;
+        if let Some(existing) = roots
+            .iter_mut()
+            .find(|(root, _)| crate::meta::same_root_path(root, &path))
+        {
+            existing.1 = opts.unwrap_or(existing.1);
+        } else {
+            let registered: Vec<PathBuf> = roots.iter().map(|(root, _)| root.clone()).collect();
+            crate::meta::assert_no_root_nesting(&registered, &path)?;
+            roots.push((path, opts.unwrap_or_default()));
+        }
+    }
+    if roots.is_empty() {
+        bail!("当前没有已注册的索引目录");
+    }
+
+    let plans: Vec<RootPlan> = roots
+        .into_iter()
+        .map(|(root, opts)| {
+            let online = root.is_dir();
+            RootPlan {
+                path: if online {
+                    root.canonicalize().unwrap_or(root)
+                } else {
+                    root
+                },
+                opts,
+                online,
+            }
+        })
+        .collect();
+    if !plans.iter().any(|plan| plan.online) {
+        bail!("已注册的索引目录当前均离线或不存在，无法重建索引");
+    }
+
+    let stats = rebuild_plans_locked(
+        index_dir,
+        &plans,
+        on_progress,
+        #[cfg(test)]
+        None,
+    )?;
+    let (online, offline): (Vec<_>, Vec<_>) = plans.into_iter().partition(|plan| plan.online);
+    let paths = |plans: Vec<RootPlan>| plans.into_iter().map(|plan| plan.path).collect();
+    Ok(RebuildAllStats {
+        stats,
+        rebuilt_roots: paths(online),
+        offline_roots: paths(offline),
+    })
+}
+
 fn rebuild_index_inner(
     index_dir: &Path,
     target_dir: &Path,
     root_opts: crate::meta::RootOptions,
-    mut on_progress: impl FnMut(IndexProgress),
+    on_progress: impl FnMut(IndexProgress),
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<IndexStats> {
     // 入口统一尝试 canonicalize 目标根目录，使公开 API `rebuild_index` 与 `add_root`/`watch` 路径形态完全一致。
     let canonical_target = target_dir
         .canonicalize()
         .unwrap_or_else(|_| target_dir.to_path_buf());
-    let target_dir = canonical_target.as_path();
+    let plan = RootPlan {
+        path: canonical_target,
+        opts: root_opts,
+        online: true,
+    };
 
     // 获取跨进程索引排他写入锁：若常驻托盘监听或另一 CLI 正在写入该索引，立即拒绝并返回 LockBusy。
     let _writer_lock = crate::meta::acquire_writer_lock(index_dir)?;
+    rebuild_plans_locked(
+        index_dir,
+        std::slice::from_ref(&plan),
+        on_progress,
+        #[cfg(test)]
+        fault,
+    )
+}
 
+/// 代际重建主体；调用方必须已持有索引写入锁。
+fn rebuild_plans_locked(
+    index_dir: &Path,
+    plans: &[RootPlan],
+    mut on_progress: impl FnMut(IndexProgress),
+    #[cfg(test)] fault: Option<RebuildFault>,
+) -> Result<IndexStats> {
     // 开工前先清扫上次异常中断可能残留的无效暂存代际（不动当前激活代际）。
     let _ = cleanup_stale_generations(index_dir);
 
@@ -863,10 +973,9 @@ fn rebuild_index_inner(
         match rebuild_index_attempt(
             index_dir,
             &staging_dir,
-            target_dir,
+            plans,
             writer_threads,
             &rules,
-            root_opts,
             &mut on_progress,
             #[cfg(test)]
             fault,
@@ -876,8 +985,7 @@ fn rebuild_index_inner(
                     index_dir,
                     &staging_dir,
                     &gen_id,
-                    target_dir,
-                    root_opts,
+                    plans,
                     indexed,
                     skipped,
                     skipped_oversize,
@@ -929,10 +1037,9 @@ fn rebuild_index_inner(
 fn rebuild_index_attempt(
     index_dir: &Path,
     staging_dir: &Path,
-    target_dir: &Path,
+    plans: &[RootPlan],
     writer_threads: usize,
     rules: &std::sync::Arc<crate::rules::IndexRules>,
-    root_opts: crate::meta::RootOptions,
     on_progress: &mut impl FnMut(IndexProgress),
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<(usize, usize, usize, HashMap<VolumeKey, UsnCursor>)> {
@@ -960,24 +1067,36 @@ fn rebuild_index_attempt(
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
     // 快速路径会在枚举前拍下 USN 游标基线，保证重建期间发生的并发文件变更在激活后
     // 能由 USN 回放补齐；慢速路径则由后续 `reconcile` 兜底补齐。
-    let (files, usn_cursors) = collect_index_files_with_options_and_progress(
-        target_dir,
-        index_dir,
-        rules.clone(),
-        root_opts,
-        on_progress,
-    );
+    let mut files: Vec<(PathBuf, bool)> = Vec::new();
+    let mut usn_cursors: HashMap<VolumeKey, UsnCursor> = HashMap::new();
+    for plan in plans.iter().filter(|plan| plan.online) {
+        let (root_files, root_cursors) = collect_index_files_with_options_and_progress(
+            &plan.path,
+            index_dir,
+            rules.clone(),
+            plan.opts,
+            on_progress,
+        );
+        let ocr_enabled = plan.opts.effective_ocr_enabled();
+        files.extend(root_files.into_iter().map(|file| (file, ocr_enabled)));
+        // 同卷多根保留最早的基线，后续根扫描期间的变更才不会被回放漏掉。
+        for (volume, cursor) in root_cursors {
+            usn_cursors.entry(volume).or_insert(cursor);
+        }
+    }
     let total = files.len();
-    let ocr_enabled = root_opts.effective_ocr_enabled();
 
     on_progress(IndexProgress {
         stage: IndexStage::Indexing,
         processed: 0,
         total: Some(total),
-        path: files.first().cloned().unwrap_or_default(),
+        path: files
+            .first()
+            .map(|(path, _)| path.clone())
+            .unwrap_or_default(),
     });
 
-    for path in files {
+    for (path, ocr_enabled) in files {
         match add_file_document_unchecked_storage(
             &writer,
             &fields,
@@ -1049,8 +1168,7 @@ fn finish_rebuild(
     index_dir: &Path,
     staging_dir: &Path,
     gen_id: &str,
-    target_dir: &Path,
-    root_opts: crate::meta::RootOptions,
+    plans: &[RootPlan],
     indexed: usize,
     skipped: usize,
     skipped_oversize: usize,
@@ -1062,15 +1180,17 @@ fn finish_rebuild(
     check_fault(fault, RebuildFault::AfterValidateBeforeActivate)?;
 
     let ocr_queue = OcrQueue::for_index_dir(index_dir);
-    let target_buf = target_dir.to_path_buf();
+    let roots: Vec<PathBuf> = plans.iter().map(|plan| plan.path.clone()).collect();
     let mut meta = IndexMeta {
         schema_version: SCHEMA_VERSION,
-        roots: vec![target_buf.clone()],
+        roots: roots.clone(),
         usn_cursors,
         active_generation: Some(gen_id.to_string()),
         root_options: HashMap::new(),
     };
-    meta.set_options_for_root(&target_buf, root_opts);
+    for plan in plans {
+        meta.set_options_for_root(&plan.path, plan.opts);
+    }
 
     // 耐久性顺序不变量（RED-IDX-05）：
     // 1. 激活新代际前先将新旧根并存的 OCR 队列原子落盘（**绝不**提前 compact 删掉旧代仍依赖的旧根缓存）；
@@ -1087,7 +1207,7 @@ fn finish_rebuild(
         },
     )?;
 
-    ocr_queue.compact(std::slice::from_ref(&target_buf));
+    ocr_queue.compact(&roots);
     let _ = ocr_queue.save();
 
     // 尽力清扫已淘汰的旧代际；失败不影响本次成功结果。
@@ -1426,6 +1546,97 @@ mod tests {
 
     /// Issue #52: 确定性故障注入覆盖提交前、校验前、激活前三个断点：
     /// 任一阶段失败都绝不能破坏磁盘上已有的现役索引，且不遗留垃圾暂存目录。
+    #[test]
+    fn rebuild_all_roots_survives_interruption_and_keeps_offline_roots() -> Result<()> {
+        let storage = tempfile::tempdir()?;
+        let index_dir = storage.path().join("index");
+        let docs = tempfile::Builder::new().prefix("dowse-all-").tempdir()?;
+        let (a, b, usb, extra) = (
+            docs.path().join("a"),
+            docs.path().join("b"),
+            docs.path().join("usb"),
+            docs.path().join("extra"),
+        );
+        for (dir, word) in [
+            (&a, "apricot"),
+            (&b, "blueberry"),
+            (&usb, "cherry"),
+            (&extra, "damson"),
+        ] {
+            std::fs::create_dir_all(dir)?;
+            std::fs::write(dir.join("doc.md"), word)?;
+        }
+        let opts = crate::RootOptions {
+            respect_gitignore: Some(false),
+            ocr_enabled: Some(false),
+        };
+        rebuild_index(&index_dir, &a)?;
+        {
+            let mut updater = crate::IndexUpdater::open(&index_dir)?;
+            for root in [&b, &usb] {
+                crate::index_root_incremental_with_options_and_progress(
+                    &index_dir,
+                    root,
+                    Some(opts),
+                    &mut updater,
+                    |_| {},
+                )?;
+            }
+        }
+
+        // 升级场景：旧 schema 版本 + 外接盘未插
+        let meta_path = storage.path().join("index-meta.json");
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
+        raw["schema_version"] = serde_json::json!(SCHEMA_VERSION - 1);
+        std::fs::write(&meta_path, serde_json::to_vec(&raw)?)?;
+        let unplugged = docs.path().join("unplugged");
+        std::fs::rename(&usb, &unplugged)?;
+        let before = std::fs::read(&meta_path)?;
+
+        // 建索引途中被打断（托盘退出/崩溃）：旧元数据一个字节都不能变
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rebuild_all_roots_with_progress(&index_dir, None, |progress| {
+                if progress.stage == IndexStage::Committing {
+                    panic!("模拟中途退出");
+                }
+            })
+        }));
+        assert!(interrupted.is_err());
+        assert_eq!(std::fs::read(&meta_path)?, before);
+
+        // 嵌套新根在动手前就拒绝
+        std::fs::create_dir_all(a.join("nested"))?;
+        assert!(
+            rebuild_all_roots_with_progress(&index_dir, Some((&a.join("nested"), None)), |_| {})
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&meta_path)?, before);
+
+        let result = rebuild_all_roots_with_progress(&index_dir, Some((&extra, None)), |_| {})?;
+        assert_eq!(result.stats.indexed, 3);
+        assert_eq!(result.rebuilt_roots.len(), 3);
+        assert_eq!(result.offline_roots.len(), 1);
+        assert_eq!(crate::registered_roots(&index_dir)?.len(), 4);
+        assert_eq!(crate::root_options_for(&index_dir, &b)?, opts);
+        assert_eq!(crate::root_options_for(&index_dir, &usb)?, opts);
+        {
+            let searcher = crate::Searcher::open(&index_dir)?;
+            for word in ["apricot", "blueberry", "damson"] {
+                assert_eq!(searcher.search(word, 10)?.len(), 1, "{word}");
+            }
+        }
+
+        // 外接盘插回后，常规对账即可补齐
+        std::fs::rename(&unplugged, &usb)?;
+        let mut updater = crate::IndexUpdater::open(&index_dir)?;
+        let registered_usb = result.offline_roots[0].clone();
+        crate::reconcile(&registered_usb, &mut updater)?;
+        drop(updater);
+        let searcher = crate::Searcher::open(&index_dir)?;
+        assert_eq!(searcher.search("cherry", 10)?.len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn crash_safe_rebuild_preserves_last_known_good_index_across_all_fault_points() -> Result<()> {
         let index_dir = tempfile::tempdir()?;
