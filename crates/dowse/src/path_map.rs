@@ -1,13 +1,16 @@
 //! 以路径为键的表：同一个文件的不同写法（`\\?\` 前缀、大小写、分隔符、8.3 短名）
 //! 可以直接查到，不用遍历整张表。每个键仍按原文保存。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::meta::{best_effort_normalize, lexical_same_path, normalize_path_key, path_is_same};
+use crate::meta::{
+    best_effort_normalize, lexical_is_same_or_inside, lexical_same_path, normalize_path_key,
+    path_is_same, path_is_same_or_inside,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PathMap<V> {
@@ -52,6 +55,45 @@ fn names_differ(a: &str, b: &str) -> bool {
     let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
     let (a, b) = (name(a), name(b));
     a != b && !is_short_name(&a) && !is_short_name(&b)
+}
+
+/// 归一写法拆成的各段，盘符也算一段。
+fn segments(path: &Path) -> Vec<String> {
+    normalize_path_key(path)
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 不分配内存就能断定 `key` 不在 `dir`（归一写法的各段）里面；拿不准时返回 `false`。
+/// 只处理带盘符的 `\\?\` 路径，也就是 Windows 上几乎所有的键。
+fn clearly_outside(key: &str, dir: &[String]) -> bool {
+    let Some(rest) = key.strip_prefix(r"\\?\") else {
+        return false;
+    };
+    if !cfg!(windows) || rest.as_bytes().get(1) != Some(&b':') || rest.contains("..") {
+        return false;
+    }
+    let mut parts = rest
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".");
+    dir.iter().any(|expected| {
+        !parts.next().is_some_and(|part| {
+            part.eq_ignore_ascii_case(expected)
+                || (!part.is_ascii() && part.to_lowercase() == *expected)
+        })
+    })
+}
+
+/// 展开短名后，`key` 有没有可能在 `dir` 里面：每一段要么相同，要么至少一边是短名。
+fn could_be_inside(key: &str, dir: &[String]) -> bool {
+    let key = segments(Path::new(key));
+    key.len() >= dir.len()
+        && key
+            .iter()
+            .zip(dir)
+            .all(|(a, b)| a == b || is_short_name(a) || is_short_name(b))
 }
 
 impl<V> PathMap<V> {
@@ -191,6 +233,43 @@ impl<V> PathMap<V> {
             }
         }
     }
+
+    /// 删掉目录 `dir` 本身和它里面的所有条目，写法不限。
+    ///
+    /// 短名最多展开一次 `dir`，外加少数对得上的短名键：逐个键去问磁盘的话，
+    /// 几十万条要花几十秒。
+    pub(crate) fn remove_inside(&mut self, dir: &Path) {
+        if self.is_empty() {
+            return;
+        }
+        let mut spellings = vec![dir.to_path_buf()];
+        if has_short_name(&dir.to_string_lossy()) {
+            let expanded = best_effort_normalize(dir);
+            if !lexical_same_path(&expanded, dir) {
+                spellings.push(expanded);
+            }
+        }
+        let spellings: Vec<_> = spellings
+            .into_iter()
+            .map(|dir| (segments(&dir), dir))
+            .collect();
+        let short_inside: HashSet<String> = self
+            .short
+            .iter()
+            .filter(|key| {
+                spellings.iter().any(|(parts, dir)| {
+                    could_be_inside(key, parts) && path_is_same_or_inside(Path::new(key), dir)
+                })
+            })
+            .cloned()
+            .collect();
+        self.retain(|key, _| {
+            !short_inside.contains(key)
+                && !spellings.iter().any(|(parts, dir)| {
+                    !clearly_outside(key, parts) && lexical_is_same_or_inside(Path::new(key), dir)
+                })
+        });
+    }
 }
 
 impl<V> IntoIterator for PathMap<V> {
@@ -276,6 +355,74 @@ mod tests {
             map.same_file(Path::new(r"C:\shots\a.png")),
             [r"c:\shots\a.png"]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_inside_matches_the_path_comparison() {
+        let keys = [
+            r"\\?\C:\Shots\Été\A.png",
+            r"c:/shots/ÉTÉ/sub/b.png",
+            r"\\?\C:\Shots\Étés\a.png",
+            r"\\?\C:\Shots\.\Été\\c.png",
+            r"\\?\C:\Shots\x\..\Été\d.png",
+            r"\\?\C:\Shots",
+            r"\\?\D:\Shots\Été\a.png",
+            r"\\?\UNC\srv\share\Été\a.png",
+            r"C:\shots\note~final.png",
+        ];
+        for dir in [
+            r"C:\shots\été",
+            r"\\?\C:\Shots\ÉTÉ\",
+            r"C:\",
+            r"\\srv\share",
+            r"C:\shots\abc~1",
+        ] {
+            let dir = Path::new(dir);
+            let mut map = map(&keys);
+            map.remove_inside(dir);
+            let mut left: Vec<_> = map.keys().map(String::as_str).collect();
+            left.sort();
+            let mut expected = keys.to_vec();
+            expected.retain(|key| !path_is_same_or_inside(Path::new(key), dir));
+            expected.sort();
+            assert_eq!(left, expected, "{}", dir.display());
+            assert_eq!(map.len(), expected.len());
+        }
+    }
+
+    /// 目录或键任意一边写成 8.3 短名时也要认得出来。
+    #[cfg(windows)]
+    #[test]
+    fn remove_inside_expands_short_names() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let temp = tempfile::tempdir().unwrap();
+        let long = temp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("a long folder name");
+        std::fs::create_dir(&long).unwrap();
+        std::fs::write(long.join("a.png"), "x").unwrap();
+        let wide: Vec<u16> = long.as_os_str().encode_wide().chain([0]).collect();
+        let mut buffer = [0u16; 1024];
+        let len =
+            unsafe { GetShortPathNameW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut buffer)) }
+                as usize;
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
+        if !has_short_name(&short.file_name().unwrap_or_default().to_string_lossy()) {
+            eprintln!("这个卷不生成 8.3 短名，跳过");
+            return;
+        }
+        for (key, dir) in [(&long, &short), (&short, &long), (&short, &short)] {
+            let inside = key.join("a.png");
+            let other = temp.path().join("other.png");
+            let mut map = map(&[&inside.to_string_lossy(), &other.to_string_lossy()]);
+            map.remove_inside(dir);
+            assert_eq!(map.keys().collect::<Vec<_>>(), [&*other.to_string_lossy()]);
+        }
     }
 
     #[test]

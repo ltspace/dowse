@@ -911,7 +911,7 @@ fn parse_normalized_path(raw: &str) -> (NormalizedRootKind, Vec<String>, Vec<Str
     (root_kind, folded, raw_comps)
 }
 
-fn lexical_is_same_or_inside(child: &Path, root: &Path) -> bool {
+pub(crate) fn lexical_is_same_or_inside(child: &Path, root: &Path) -> bool {
     let (c_kind, c_comps, _) = parse_normalized_path(&child.to_string_lossy());
     let (r_kind, r_comps, _) = parse_normalized_path(&root.to_string_lossy());
     c_kind == r_kind && c_comps.len() >= r_comps.len() && c_comps[..r_comps.len()] == r_comps[..]
