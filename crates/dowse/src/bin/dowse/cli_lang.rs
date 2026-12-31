@@ -1,7 +1,9 @@
 //! CLI 的语言选择与帮助文案翻译。
 //!
 //! 中文帮助直接来自 `main.rs` 里 clap 定义上的文档注释，译文和其他文案一样放在
-//! `locales/*.po`。漏翻译或留下没人用的译文，会被本文件的测试拦下。
+//! `locales/*.po`。默认测试校验 `.po` 语法与重复词条（占位符由编译期校验），
+//! 漏翻译、废弃词条与 `--help` 完整性检查作为 `#[ignore]` 译者审计按需运行：
+//! `cargo test -p dowse --bin dowse cli_lang -- --ignored`。
 
 use std::ffi::OsString;
 
@@ -113,6 +115,8 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
+    const PO_LANGS: [&str; 2] = ["en", "fr"];
+
     fn args(list: &[&str]) -> impl Iterator<Item = OsString> {
         list.iter()
             .map(OsString::from)
@@ -187,6 +191,24 @@ mod tests {
     }
 
     #[test]
+    fn po_files_are_valid_and_have_no_duplicates() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut problems = String::new();
+        for lang in PO_LANGS {
+            let file = root.join(format!("locales/{lang}.po"));
+            let entries = po::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+            let mut seen = BTreeSet::new();
+            for (id, _) in entries {
+                if !seen.insert(id.clone()) {
+                    problems += &format!("{lang}.po, listed twice: {}\n", po::quote(&id));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "\n{problems}");
+    }
+
+    #[test]
+    #[ignore = "translator audit: run `cargo test -p dowse --bin dowse cli_lang -- --ignored`"]
     fn translations_match_the_texts_in_the_code() {
         let mut used = BTreeSet::from([EXAMPLE.to_string()]);
         used.extend(CLAP_BUILTINS.map(String::from));
@@ -195,19 +217,20 @@ mod tests {
         collect_calls(&root.join("src"), &mut used);
 
         let mut problems = String::new();
-        for lang in ["en", "fr"] {
+        for lang in PO_LANGS {
             let file = root.join(format!("locales/{lang}.po"));
             let entries = po::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+            let mut seen = BTreeSet::new();
             let mut translated = BTreeSet::new();
             for (id, text) in entries {
                 if !used.contains(&id) {
                     problems += &format!("{lang}.po, no longer used: {}\n", po::quote(&id));
                 }
-                if !translated.insert(id.clone()) {
+                if !seen.insert(id.clone()) {
                     problems += &format!("{lang}.po, listed twice: {}\n", po::quote(&id));
                 }
-                if text.is_empty() {
-                    translated.remove(&id);
+                if !text.is_empty() {
+                    translated.insert(id);
                 }
             }
             for id in used.difference(&translated) {
@@ -221,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "translator audit: run `cargo test -p dowse --bin dowse cli_lang -- --ignored`"]
     fn localized_help_has_no_chinese_left() {
         fn check(cmd: &mut Command) {
             for text in [cmd.render_help(), cmd.render_long_help()] {

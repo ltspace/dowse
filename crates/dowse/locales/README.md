@@ -10,7 +10,7 @@ One file per language: `en.po`, `fr.po`. They hold every message, error, log lin
 
 Write it in Chinese: `tr!("文档总数: {}", count)` with values, `tr_str("索引规则:")` without. Variables can be named inside the text: `tr!("失败: {e}")`.
 
-`cargo test -p dowse --bin dowse translations` then lists the entries to add to the `.po` files and those no longer used.
+Default `cargo test` validates `.po` syntax, duplicate keys, and compile-time placeholders, while allowing untranslated messages to fall back (`fr` -> `en` -> `zh`). Run `cargo test -p dowse --bin dowse cli_lang -- --ignored` for the translator audit (missing/unused `.po` entries and any untranslated `--help` text).
 
 ## Adding a language
 
