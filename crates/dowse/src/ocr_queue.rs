@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::path_map::PathMap;
+
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
@@ -115,20 +117,20 @@ struct QueueState {
     #[serde(default)]
     cache_version: u32,
     #[serde(default)]
-    pending: HashMap<String, Stat>,
+    pending: PathMap<Stat>,
     #[serde(default)]
-    processed: HashMap<String, Processed>,
+    processed: PathMap<Processed>,
     #[serde(skip)]
-    in_flight: HashMap<String, InFlightEntry>,
+    in_flight: PathMap<InFlightEntry>,
 }
 
 impl Default for QueueState {
     fn default() -> Self {
         Self {
             cache_version: OCR_CACHE_VERSION,
-            pending: HashMap::new(),
-            processed: HashMap::new(),
-            in_flight: HashMap::new(),
+            pending: PathMap::default(),
+            processed: PathMap::default(),
+            in_flight: PathMap::default(),
         }
     }
 }
@@ -136,8 +138,8 @@ impl Default for QueueState {
 #[derive(Serialize)]
 struct DiskQueueState<'a> {
     cache_version: u32,
-    pending: std::borrow::Cow<'a, HashMap<String, Stat>>,
-    processed: &'a HashMap<String, Processed>,
+    pending: std::borrow::Cow<'a, PathMap<Stat>>,
+    processed: &'a PathMap<Processed>,
 }
 
 fn serialize_queue_state(state: &QueueState) -> Result<Vec<u8>> {
@@ -145,11 +147,8 @@ fn serialize_queue_state(state: &QueueState) -> Result<Vec<u8>> {
         std::borrow::Cow::Borrowed(&state.pending)
     } else {
         let mut merged = state.pending.clone();
-        for (k, entry) in &state.in_flight {
-            let superseded_by_pending = merged
-                .keys()
-                .any(|pk| crate::meta::path_is_same(Path::new(pk), Path::new(k)));
-            if !superseded_by_pending {
+        for (k, entry) in state.in_flight.iter() {
+            if merged.same_file(Path::new(k)).is_empty() {
                 merged.insert(
                     k.clone(),
                     Stat {
@@ -251,9 +250,9 @@ impl OcrQueue {
         }
         state
             .processed
-            .iter()
-            .find(|(k, _)| crate::meta::path_is_same(Path::new(k), path))
-            .map(|(_, p)| p)
+            .same_file(path)
+            .first()
+            .and_then(|key| state.processed.get(key))
             .filter(|p| p.outcome == OcrOutcome::Ok && p.mtime == mtime && p.size == size)
             .map(|p| p.content.clone())
     }
@@ -265,15 +264,11 @@ impl OcrQueue {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let key = key_of(&path);
         let winrt_before = count_active_winrt(&state);
-        state.processed.retain(|k, p| {
-            !(p.outcome == OcrOutcome::Failed && crate::meta::path_is_same(Path::new(k), &path))
-        });
         state
-            .in_flight
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), &path));
-        state
-            .pending
-            .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
+            .processed
+            .remove_same_file(&path, |_, p| p.outcome == OcrOutcome::Failed);
+        state.in_flight.remove_same_file(&path, |_, _| true);
+        state.pending.remove_same_file(&path, |k, _| k != key);
         state.pending.insert(
             key,
             Stat {
@@ -297,13 +292,17 @@ impl OcrQueue {
         if let Some(f) = state.in_flight.get(&exact) {
             return f.stat.mtime == mtime && f.stat.size == size;
         }
-        state.pending.iter().any(|(k, s)| {
-            s.mtime == mtime && s.size == size && crate::meta::path_is_same(Path::new(k), path)
-        }) || state.in_flight.iter().any(|(k, f)| {
-            f.stat.mtime == mtime
-                && f.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), path)
-        })
+        let same = |s: &Stat| s.mtime == mtime && s.size == size;
+        state
+            .pending
+            .same_file(path)
+            .iter()
+            .any(|key| state.pending.get(key).is_some_and(same))
+            || state
+                .in_flight
+                .same_file(path)
+                .iter()
+                .any(|key| state.in_flight.get(key).is_some_and(|f| same(&f.stat)))
     }
 
     /// 判断给定路径在相同 `(mtime, size)` 下是否已记录为识别失败（避免 `reconcile`
@@ -314,11 +313,10 @@ impl OcrQueue {
         if let Some(p) = state.processed.get(&exact) {
             return p.outcome == OcrOutcome::Failed && p.mtime == mtime && p.size == size;
         }
-        state.processed.iter().any(|(k, p)| {
-            p.outcome == OcrOutcome::Failed
-                && p.mtime == mtime
-                && p.size == size
-                && crate::meta::path_is_same(Path::new(k), path)
+        state.processed.same_file(path).iter().any(|key| {
+            state.processed.get(key).is_some_and(|p| {
+                p.outcome == OcrOutcome::Failed && p.mtime == mtime && p.size == size
+            })
         })
     }
 
@@ -328,12 +326,8 @@ impl OcrQueue {
         let before_p = state.pending.len();
         let before_f = state.in_flight.len();
         let winrt_before = count_active_winrt(&state);
-        state
-            .pending
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
-        state
-            .in_flight
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
+        state.pending.remove_same_file(path, |_, _| true);
+        state.in_flight.remove_same_file(path, |_, _| true);
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
@@ -365,15 +359,9 @@ impl OcrQueue {
         let before_f = state.in_flight.len();
         let before_c = state.processed.len();
         let winrt_before = count_active_winrt(&state);
-        state
-            .pending
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
-        state
-            .in_flight
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
-        state
-            .processed
-            .retain(|k, _| !crate::meta::path_is_same(Path::new(k), path));
+        state.pending.remove_same_file(path, |_, _| true);
+        state.in_flight.remove_same_file(path, |_, _| true);
+        state.processed.remove_same_file(path, |_, _| true);
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
         }
@@ -423,12 +411,8 @@ impl OcrQueue {
             let path = PathBuf::from(&key);
             if stat.in_flight_attempts >= MAX_OCR_CRASH_ATTEMPTS {
                 let winrt_before = count_active_winrt(&state);
-                state
-                    .in_flight
-                    .retain(|k, _| !crate::meta::path_is_same(Path::new(k), &path));
-                state
-                    .processed
-                    .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
+                state.in_flight.remove_same_file(&path, |_, _| true);
+                state.processed.remove_same_file(&path, |k, _| k != key);
                 state.processed.insert(
                     key,
                     Processed {
@@ -443,9 +427,7 @@ impl OcrQueue {
                 }
                 PopOutcome::Quarantined { path }
             } else {
-                state
-                    .in_flight
-                    .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
+                state.in_flight.remove_same_file(&path, |k, _| k != key);
                 state.in_flight.insert(
                     key,
                     InFlightEntry {
@@ -496,11 +478,11 @@ impl OcrQueue {
     pub(crate) fn finish_winrt_stage(&self, path: &Path, mtime: i64, size: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = false;
-        for (k, entry) in &mut state.in_flight {
-            if entry.in_winrt
+        for key in state.in_flight.same_file(path) {
+            if let Some(entry) = state.in_flight.get_mut(&key)
+                && entry.in_winrt
                 && entry.stat.mtime == mtime
                 && entry.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), path)
             {
                 entry.in_winrt = false;
                 changed = true;
@@ -515,10 +497,8 @@ impl OcrQueue {
     pub(crate) fn discard_in_flight(&self, path: &Path, mtime: i64, size: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let winrt_before = count_active_winrt(&state);
-        state.in_flight.retain(|k, entry| {
-            !(entry.stat.mtime == mtime
-                && entry.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), path))
+        state.in_flight.remove_same_file(path, |_, entry| {
+            entry.stat.mtime == mtime && entry.stat.size == size
         });
         if count_active_winrt(&state) != winrt_before {
             sync_inflight_sidecar(&self.index_dir, &state);
@@ -531,20 +511,14 @@ impl OcrQueue {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let winrt_before = count_active_winrt(&state);
         let mut prior_crashes = 0u8;
-        state.in_flight.retain(|k, entry| {
-            let matched = entry.stat.mtime == mtime
-                && entry.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), &path);
+        state.in_flight.remove_same_file(&path, |_, entry| {
+            let matched = entry.stat.mtime == mtime && entry.stat.size == size;
             if matched {
                 prior_crashes = entry.stat.in_flight_attempts;
             }
-            !matched
+            matched
         });
-        let has_pending = state
-            .pending
-            .keys()
-            .any(|k| crate::meta::path_is_same(Path::new(k), &path));
-        if !has_pending {
+        if state.pending.same_file(&path).is_empty() {
             state.pending.insert(
                 key_of(&path),
                 Stat {
@@ -574,14 +548,10 @@ impl OcrQueue {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let winrt_before = count_active_winrt(&state);
         let key = key_of(&path);
-        state.in_flight.retain(|k, entry| {
-            !(entry.stat.mtime == mtime
-                && entry.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), &path))
+        state.in_flight.remove_same_file(&path, |_, entry| {
+            entry.stat.mtime == mtime && entry.stat.size == size
         });
-        state
-            .processed
-            .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
+        state.processed.remove_same_file(&path, |k, _| k != key);
         state.processed.insert(
             key,
             Processed {
@@ -602,18 +572,17 @@ impl OcrQueue {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let winrt_before = count_active_winrt(&state);
         let key = key_of(&path);
-        state.in_flight.retain(|k, entry| {
-            !(entry.stat.mtime == mtime
-                && entry.stat.size == size
-                && crate::meta::path_is_same(Path::new(k), &path))
+        state.in_flight.remove_same_file(&path, |_, entry| {
+            entry.stat.mtime == mtime && entry.stat.size == size
         });
-        let has_newer_pending = state.pending.iter().any(|(k, s)| {
-            (s.mtime != mtime || s.size != size) && crate::meta::path_is_same(Path::new(k), &path)
+        let has_newer_pending = state.pending.same_file(&path).iter().any(|k| {
+            state
+                .pending
+                .get(k)
+                .is_some_and(|s| s.mtime != mtime || s.size != size)
         });
         if !has_newer_pending {
-            state
-                .processed
-                .retain(|k, _| k == &key || !crate::meta::path_is_same(Path::new(k), &path));
+            state.processed.remove_same_file(&path, |k, _| k != key);
             state.processed.insert(
                 key,
                 Processed {
@@ -811,7 +780,7 @@ fn migrate_legacy_state(state: &mut QueueState) {
         });
     }
     for (key, stat) in requeue {
-        state.pending.entry(key).or_insert(stat);
+        state.pending.insert_if_missing(key, stat);
     }
     state.cache_version = OCR_CACHE_VERSION;
 }
@@ -849,10 +818,11 @@ fn load_state(index_dir: &Path) -> QueueState {
         if let Ok(sidecar) = serde_json::from_slice::<InflightSidecar>(&sidecar_bytes) {
             for (crash_key, rec) in sidecar.entries {
                 let crash_path = Path::new(&crash_key);
-                let already_processed = state.processed.iter().any(|(k, p)| {
-                    p.mtime == rec.mtime
-                        && p.size == rec.size
-                        && (k == &crash_key || crate::meta::path_is_same(Path::new(k), crash_path))
+                let already_processed = state.processed.same_file(crash_path).iter().any(|k| {
+                    state
+                        .processed
+                        .get(k)
+                        .is_some_and(|p| p.mtime == rec.mtime && p.size == rec.size)
                 });
                 if already_processed {
                     continue;
@@ -864,10 +834,8 @@ fn load_state(index_dir: &Path) -> QueueState {
                     }
                     continue;
                 }
-                if let Some((_, stat)) = state
-                    .pending
-                    .iter_mut()
-                    .find(|(k, _)| crate::meta::path_is_same(Path::new(k), crash_path))
+                if let Some(key) = state.pending.same_file(crash_path).first()
+                    && let Some(stat) = state.pending.get_mut(key)
                 {
                     if stat.mtime == rec.mtime && stat.size == rec.size {
                         stat.in_flight_attempts = stat.in_flight_attempts.saturating_add(1);

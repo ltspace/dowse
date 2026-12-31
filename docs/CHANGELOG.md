@@ -13,6 +13,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **No more hang with an idle NTFS drive**: Quitting the app, rebuilding, or changing folders no longer waits for the next change on a drive that dowse follows through its NTFS change journal.
+- **Syncs stay fast with many recognized pictures**: Adding an image or scanned PDF no longer goes through the whole list of pictures already sent to OCR. The time per image used to grow with the length of that list.
 
 ## [1.5.3] - 2026-12-31
 
