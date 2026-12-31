@@ -1,20 +1,20 @@
 # Dowse
 
-> Dowse (`v1.5.2`, `MIT / Apache-2.0`) searches the text inside PDFs (including scanned PDFs), Office documents, code, and screenshots on Windows. It ships as a ~`15 MB` installer containing the desktop hotkey overlay (light and dark themes) and the `dowse` CLI, which the installer adds to the user `PATH` together with the `dowse mcp` server. The index covers file names (Chinese full pinyin, initials, and common heteronyms), PDF text layers, Office Open XML, Jupyter `.ipynb` notebooks, 78 source/config formats, and OCR text from images and scanned PDFs. Under the hood it is a persistent Tantivy BM25 index with `jieba` Chinese segmentation and `chardetng` GBK detection, plus a Secret Firewall and 6 read-only MCP tools with 3 built-in prompts. Files, the index, and OCR results stay on the user's machine; Dowse sends nothing over the network and collects no telemetry.
+> Dowse (`v1.5.3`, `MIT / Apache-2.0`) searches the text inside PDFs (including scanned PDFs), Office documents, code, and screenshots on Windows. It ships as a ~`15 MB` installer containing the desktop hotkey overlay (light and dark themes) and the `dowse` CLI, which the installer adds to the user `PATH` together with the `dowse mcp` server. The index covers file names (Chinese full pinyin, initials, and common heteronyms), PDF text layers, Office Open XML, Jupyter `.ipynb` notebooks, 78 source/config formats, and OCR text from images and scanned PDFs. Under the hood it is a persistent Tantivy BM25 index with `jieba` Chinese segmentation and `chardetng` GBK detection, plus a Secret Firewall and 6 read-only MCP tools with 3 built-in prompts. Files, the index, and OCR results stay on the user's machine; Dowse sends nothing over the network and collects no telemetry.
 
 ## Primary pages
 
-- [Chinese product page](https://lter.space/dowse/): `v1.5.2` desktop features, light/dark themes, scanned PDF OCR, pinyin and line-jump workflow, MCP setup, and FAQ.
+- [Chinese product page](https://lter.space/dowse/): `v1.5.3` desktop features, light/dark themes, scanned PDF OCR, pinyin and line-jump workflow, MCP setup, and FAQ.
 - [English product page](https://lter.space/dowse/en/): English overview of the Windows desktop app, local indexing, scanned PDF and screenshot OCR, and the MCP tools (RRF multi-query search, recent-file timeline).
 - [Chinese user guide](https://lter.space/dowse/guide/): First-run folder picks, multi-root management, query syntax, `Alt+↑/↓` match stepping, `Ctrl+Shift+Enter` editor line-jump, moving the index, and MCP configuration.
 - [English user guide](https://lter.space/dowse/en/guide/): Desktop app instructions, MCP setup, and troubleshooting in English.
-- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): 2026 comparison of Windows Search, Everything 1.4/1.5α, AnyTXT Searcher, DocFetcher/sist2, and Dowse `v1.5.2`.
+- [Windows file-content search guide](https://lter.space/dowse/windows-file-content-search/): 2026 comparison of Windows Search, Everything 1.4/1.5α, AnyTXT Searcher, DocFetcher/sist2, and Dowse `v1.5.3`.
 - [Source repository](https://github.com/ltspace/dowse): Rust / Tauri 2 / Svelte 5 source, issues, releases, and design documents.
 - [Latest Windows release](https://github.com/ltspace/dowse/releases/latest): ~`15 MB` NSIS installer (with the bundled `dowse` CLI sidecar) and SHA-256 `checksums.txt`.
 - [Rust API documentation](https://docs.rs/dowse): Library and CLI documentation.
 - [Privacy statement](https://github.com/ltspace/dowse/blob/main/docs/PRIVACY.md): Local storage, Secret Firewall, telemetry policy, and MCP boundaries.
 
-## Verified capabilities (`v1.5.2`)
+## Verified capabilities (`v1.5.3`)
 
 - **Installer and CLI sidecar**: The ~`15 MB` Windows installer (`0 B` of bundled OCR or vector models) includes the `dowse` CLI and adds it to the user `PATH`, so `dowse` and `dowse mcp` work right after installation.
 - **Persistent full-text index and Chinese pinyin**: On-disk Tantivy BM25 index over file names and extracted content, `jieba` Chinese segmentation, filename-only full-pinyin, initial-letter, and heteronym matching (`name_autocomplete_prefix`, compatible with schema `v6`, no extra body-index size), and `chardetng` encoding detection (UTF-8 BOM and legacy GBK).

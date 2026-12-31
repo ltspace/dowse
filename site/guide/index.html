@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dowse Windows 桌面版使用指南</title>
-  <meta name="description" content="Dowse v1.5.2 Windows 使用指南：添加要搜的文件夹，用拼音和正文关键词找文件，搜扫描版 PDF 和截图里的字，跳到编辑器对应行，把只读 MCP 接给 AI 助手。">
+  <meta name="description" content="Dowse v1.5.3 Windows 使用指南：添加要搜的文件夹，用拼音和正文关键词找文件，搜扫描版 PDF 和截图里的字，跳到编辑器对应行，把只读 MCP 接给 AI 助手。">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#f4f6f9">
   <link rel="canonical" href="https://lter.space/dowse/guide/">
@@ -29,7 +29,7 @@
           <svg class="icon-to-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <svg class="icon-to-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
-        <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.5.2</a>
+        <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">下载 v1.5.3</a>
       </div>
     </div>
   </div></nav>
@@ -37,7 +37,7 @@
   <header class="doc-header"><div class="doc-wrap">
     <h1>使用 Dowse 搜索本地文件</h1>
     <p class="lead">选好常用文件夹，等第一次索引跑完，之后随时按快捷键搜文件名（含拼音）、文档和扫描件正文、代码和截图里的字。同一份索引也可以只读地接给 AI 编码助手。</p>
-    <p class="meta">Dowse 桌面版使用指南 · 适用于 v1.5.2 · 界面语言：中文 / English</p>
+    <p class="meta">Dowse 桌面版使用指南 · 适用于 v1.5.3 · 界面语言：中文 / English</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -57,7 +57,7 @@
 
     <h2 id="start">安装与第一次索引</h2>
     <ol>
-      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.5.2</code> 安装包约 <code>15 MB</code>，发布页附带 <code>checksums.txt</code>，可核对 SHA-256）。安装包会一并装好 <code>dowse</code> CLI 并加入当前用户的 <code>PATH</code>，装完就能在终端里运行 <code>dowse</code> 和 <code>dowse mcp</code>。安装包还没有代码签名；首次运行如果被 SmartScreen 拦下，核对校验和后点“更多信息”，再点“仍要运行”。</li>
+      <li><strong>安装 Dowse。</strong>从 <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a> 下载 <code>dowse_*_x64-setup.exe</code>（<code>v1.5.3</code> 安装包约 <code>15 MB</code>，发布页附带 <code>checksums.txt</code>，可核对 SHA-256）。安装包会一并装好 <code>dowse</code> CLI 并加入当前用户的 <code>PATH</code>，装完就能在终端里运行 <code>dowse</code> 和 <code>dowse mcp</code>。安装包还没有代码签名；首次运行如果被 SmartScreen 拦下，核对校验和后点“更多信息”，再点“仍要运行”。</li>
       <li><strong>呼出搜索窗口。</strong>启动后，Dowse 常驻系统托盘。按 <code>Alt+`</code>（数字 1 左边的反引号键）打开窗口，也可以左键点托盘图标。</li>
       <li><strong>选择第一个文件夹。</strong>第一次打开时，界面上有<strong>桌面 / 文档 / 下载</strong>三个快捷按钮，也可以点“选择其他文件夹…”指定工作目录。如果选了整个磁盘根目录，会再确认一次，免得把大量系统临时文件扫进来。Dowse 只搜你自己加进来的文件夹。</li>
       <li><strong>等文字索引完成。</strong>窗口会显示当前阶段（<code>扫描 → 索引 → 提交 → 合并</code>）、已处理数量和正在处理的文件名。文字阶段一结束就能搜；图片和没有文字层的扫描版 PDF 较多时，文字识别会在后台继续排队，底部状态条显示剩余进度。</li>

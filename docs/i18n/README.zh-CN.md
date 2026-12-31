@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>下载 v1.5.2（约 15 MB）</strong></a> ·
+  <a href="https://github.com/ltspace/dowse/releases/latest"><strong>下载 v1.5.3（约 15 MB）</strong></a> ·
   <a href="https://lter.space/dowse/">官网</a> ·
   <a href="https://lter.space/dowse/guide/">使用指南</a> ·
   <a href="https://lter.space/dowse/windows-file-content-search/">Windows 搜索方法</a> ·
@@ -74,7 +74,7 @@ codex mcp add dowse -- dowse mcp
 cargo install --git https://github.com/ltspace/dowse dowse
 ```
 
-*（`crates.io` 上目前还是 `v0.10.0`；要用 `v1.5.2` 及以后的功能，请从 Git 或本地源码安装。）*
+*（`crates.io` 上目前还是 `v0.10.0`；要用 `v1.5.3` 及以后的功能，请从 Git 或本地源码安装。）*
 
 **从源码构建桌面端与 CLI（需要 Rust 1.89+ 与 Node.js LTS）：**
 
@@ -227,7 +227,7 @@ dowse mcp                                           # 启动基于 stdio 的只�
 
 | 指标 | 实测结果 | 测试说明 |
 |---|---|---|
-| **Windows 安装包（`v1.5.2`）** | **约 15 MB**（`0 B` 捆绑模型） | NSIS 安装包（桌面浮窗 + CLI/MCP sidecar） |
+| **Windows 安装包（`v1.5.3`）** | **约 15 MB**（`0 B` 捆绑模型） | NSIS 安装包（桌面浮窗 + CLI/MCP sidecar） |
 | **热索引交互与 MCP 延迟** | **词法 `<15 ms`** · **RRF 融合 `<10 ms`** | 本机 Tantivy 快照（`RRF, k=60`） |
 | **CLI 纯文本构建（1 万文件 / 437.7 MB）** | **10.0–10.6 s** | `v0.7.0` CLI 基准（i7-13700K / 64 GB 内存） |
 | **CLI 文本 + OCR（1.51 万文件，含 5,100 图）** | **~46.6 s**（单遍，峰值 **~327 MB** 内存） | schema `v6` 与分代重建前基准，供量级参考 |
@@ -240,7 +240,7 @@ dowse mcp                                           # 启动基于 stdio 的只�
 - **双 crate 架构**：`dowse`（Tantivy BM25 + RRF 核心、`jieba`/拼音、`chardetng`、抽取器、密钥防火墙、WinRT OCR、CLI 与 MCP）+ `dowse-app`（Tauri 2 + Svelte 5 桌面浮窗，只通过库 API 调用核心层）。
 - **两级索引更新**：运行时监听文件变化（`500 ms` 防抖合批），启动时再对账；有管理员权限的 NTFS 卷会切到 MFT / USN Journal。全量重建按代原子切换（`active_generation`），换盘迁移走 `复制 → 校验 → 切换`。
 - **设计文档（中文）**：[M2 — 浮窗](../DESIGN-M2-浮窗.md) · [M3 — 增量索引](../DESIGN-M3-增量索引.md) · [M4 — OCR 管线](../DESIGN-M4-OCR管线.md) · [M5 — MCP 服务器](../DESIGN-M5-MCP.md) · [M6 — NTFS 快速层](../DESIGN-M6-NTFS快速层.md) · [M7 — 多根索引](../DESIGN-M7-多根索引.md)
-- **路线图**：`v1.5.2` 已发布 M1–M8、工作区防污染、规则预设、`inspect`、单根策略、自选编辑器跳行与多目录体验打磨 · 探索中：语义向量混合检索。
+- **路线图**：`v1.5.3` 已发布 M1–M8、工作区防污染、规则预设、`inspect`、单根策略、自选编辑器跳行与多目录体验打磨 · 探索中：语义向量混合检索。
 
 </details>
 

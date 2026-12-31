@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Dowse User Guide for Windows</title>
-  <meta name="description" content="How to use Dowse v1.5.2 on Windows: index folders, search scanned PDFs, Office docs, code and screenshots, open hits at the exact line, and connect AI agents over MCP.">
+  <meta name="description" content="How to use Dowse v1.5.3 on Windows: index folders, search scanned PDFs, Office docs, code and screenshots, open hits at the exact line, and connect AI agents over MCP.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#f4f6f9">
   <link rel="canonical" href="https://lter.space/dowse/en/guide/">
@@ -29,7 +29,7 @@
           <svg class="icon-to-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <svg class="icon-to-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
-        <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.5.2</a>
+        <a class="nav-cta" href="https://github.com/ltspace/dowse/releases/latest">Download v1.5.3</a>
       </div>
     </div>
   </div></nav>
@@ -37,7 +37,7 @@
   <header class="doc-header"><div class="doc-wrap">
     <h1>Search your local files with Dowse</h1>
     <p class="lead">Pick your working folders, let the first indexing pass finish, then press <code>Alt+`</code> anytime to search filenames (including Chinese pinyin), scanned PDFs, Office docs, 78 code formats, and screenshots. AI coding agents can query the same index over read-only MCP.</p>
-    <p class="meta">Dowse desktop user guide · For v1.5.2 · Interface languages: English / 中文</p>
+    <p class="meta">Dowse desktop user guide · For v1.5.3 · Interface languages: English / 中文</p>
   </div></header>
 
   <main class="doc-main"><div class="doc-wrap"><article>
@@ -57,7 +57,7 @@
 
     <h2 id="start">Install and build the first index</h2>
     <ol>
-      <li><strong>Install Dowse.</strong> Download <code>dowse_*_x64-setup.exe</code> (<code>~15 MB</code> for <code>v1.5.2</code>, with <code>checksums.txt</code> for SHA-256 verification) from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The installer also puts the <code>dowse</code> CLI on your user <code>PATH</code>, so <code>dowse</code> and <code>dowse mcp</code> work from any terminal. The installer isn't code-signed yet: if SmartScreen stops it, check the hash against the release page, then choose “More info” and “Run anyway.”</li>
+      <li><strong>Install Dowse.</strong> Download <code>dowse_*_x64-setup.exe</code> (<code>~15 MB</code> for <code>v1.5.3</code>, with <code>checksums.txt</code> for SHA-256 verification) from <a href="https://github.com/ltspace/dowse/releases/latest">GitHub Releases</a>. The installer also puts the <code>dowse</code> CLI on your user <code>PATH</code>, so <code>dowse</code> and <code>dowse mcp</code> work from any terminal. The installer isn't code-signed yet: if SmartScreen stops it, check the hash against the release page, then choose “More info” and “Run anyway.”</li>
       <li><strong>Open the search window.</strong> Dowse lives in the system tray after launch. Press <code>Alt+`</code> (the backtick key left of 1) to open it, or left-click the tray icon.</li>
       <li><strong>Pick your first folder.</strong> On first launch, click one of the <strong>Desktop / Documents / Downloads</strong> buttons, or click “Choose folder…” for another path. Picking an entire drive root asks for confirmation first, so you don’t sweep in system temp folders by accident. Dowse only indexes folders you add.</li>
       <li><strong>Let the text pass finish.</strong> The window shows the current stage (<code>Scanning → Indexing → Committing → Merging</code>), the file count so far, and the current path. Text is searchable as soon as that pass ends. Images and scanned PDFs without a text layer then go through text recognition in the background, and a strip at the bottom shows what’s left.</li>
