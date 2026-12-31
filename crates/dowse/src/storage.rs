@@ -22,8 +22,8 @@ use walkdir::WalkDir;
 use crate::indexer::remove_dir_all_retrying;
 use crate::meta::{
     IndexMetaState, acquire_writer_lock, best_effort_normalize, inspect_index_meta,
-    is_safe_generation_id, lexical_same_path, meta_lock_sibling_path, path_is_same_or_inside,
-    same_root_path, writer_lock_sibling_path,
+    is_safe_generation_id, lexical_same_path, meta_lock_sibling_path, path_is_same,
+    path_is_same_or_inside, same_root_path, writer_lock_sibling_path,
 };
 
 /// 迁移前要求目标卷额外预留的安全余量（16 MiB），避免目标盘被塞到 0 字节导致
@@ -388,11 +388,11 @@ impl StorageFilter {
         self.matches_normalized_target(path)
     }
 
-    /// 索引所在的那一层目录。
+    /// 索引所在的那一层目录（正常路径零 I/O；Windows 下含 `~` 的 8.3 短名自动回退展开比对）。
     pub(crate) fn is_storage_dir(&self, path: &Path) -> bool {
         self.storage_parent_norm
             .as_ref()
-            .is_some_and(|dir| lexical_same_path(path, dir))
+            .is_some_and(|dir| path_is_same(path, dir))
     }
 
     /// 判断路径是否为当前索引存储产物；若路径是符号链接，先 `canonicalize()` 展开后再比对，
@@ -1201,5 +1201,27 @@ mod tests {
             data_dir.path().join("index")
         );
         Ok(())
+    }
+
+    #[test]
+    fn storage_filter_matches_own_files_and_storage_dir_including_8dot3() {
+        let index_dir = Path::new(r"C:\Program Files\DowseProbe\index");
+        let filter = StorageFilter::new(index_dir);
+        assert!(filter.is_storage_dir(Path::new(r"C:\Program Files\DowseProbe")));
+        assert!(filter.is_storage_dir(Path::new(r"\\?\c:\program files\dowseprobe")));
+        assert!(!filter.is_storage_dir(Path::new(r"C:\Program Files\DowseProbe2")));
+        assert!(filter.is_own_file(Path::new(r"C:\Program Files\DowseProbe\index\meta.json")));
+        assert!(filter.is_own_file(Path::new(r"C:\Program Files\DowseProbe\index-meta.json")));
+        assert!(!filter.is_own_file(Path::new(r"C:\Program Files\DowseProbe\notes.md")));
+
+        #[cfg(windows)]
+        if let Ok(expanded) = Path::new(r"C:\PROGRA~1").canonicalize() {
+            let short_index = Path::new(r"C:\PROGRA~1\DowseProbe\index");
+            let long_parent = expanded.join("DowseProbe");
+            let long_filter = StorageFilter::new(&long_parent.join("index"));
+            assert!(long_filter.is_storage_dir(Path::new(r"C:\PROGRA~1\DowseProbe")));
+            assert!(long_filter.is_own_file(&short_index.join("meta.json")));
+            assert!(long_filter.is_own_file(Path::new(r"C:\PROGRA~1\DowseProbe\index-meta.json")));
+        }
     }
 }

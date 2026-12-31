@@ -2702,15 +2702,29 @@ pub(crate) fn path_regex_pattern(raw: &str, tree: bool) -> Result<String> {
     compile_path_regex_pattern(raw, mode)
 }
 
-/// 构造单文件精确主键匹配查询（原字面 `TermQuery` ∪ Windows 大小写/`\\?\` 无关 `RegexQuery`）。
+/// 构造单文件精确主键匹配查询（Windows 常见路径走零 regex `PathMatcher`，其余退回字面 `TermQuery` ∪ `RegexQuery`）。
 pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dyn Query> {
     let raw = target.to_string_lossy();
-    // 普通路径走不占内存的写法；正则只留给盘根、相对路径和 8.3 短名。
+    // 普通路径及字面含 `~` 但无需展开的路径都走不占内存的写法；正则只留给盘根和相对路径。
     #[cfg(windows)]
-    if !raw.contains('~')
-        && let Some(query) = crate::path_match::path_query(path_field, target)
     {
-        return query;
+        let own = crate::path_match::path_query(path_field, target);
+        if !raw.contains('~') {
+            if let Some(query) = own {
+                return query;
+            }
+        } else if let Some(own) = own {
+            let norm = crate::meta::best_effort_normalize(target);
+            if crate::meta::lexical_same_path(target, &norm) {
+                return own;
+            }
+            if let Some(long) = crate::path_match::path_query(path_field, &norm) {
+                return Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, own),
+                    (Occur::Should, long),
+                ]));
+            }
+        }
     }
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
         Occur::Should,
@@ -2731,14 +2745,6 @@ pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dy
         }
         if raw.contains('~') {
             let norm = crate::meta::best_effort_normalize(target);
-            let both = [target, norm.as_path()]
-                .map(|path| crate::path_match::path_query(path_field, path));
-            if let [Some(own), Some(long)] = both {
-                return Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, own),
-                    (Occur::Should, long),
-                ]));
-            }
             let norm_str = norm.to_string_lossy();
             if let Ok(pat) = compile_path_regex_pattern(&norm_str, PathRegexMode::ExactSelf)
                 && !seen_patterns.contains(&pat)
@@ -2772,16 +2778,21 @@ pub(crate) fn build_path_exact_query(path_field: Field, target: &Path) -> Box<dy
 /// 构造路径自身或其严格目录子树匹配查询（原字面 `TermQuery + RangeQuery` ∪ Windows 大小写/`\\?\`
 /// 无关且强制带 `[\\/].+` 边界的 `RegexQuery`），供 `delete_tree`、`count_under` 与 `reconcile::snapshot_indexed` 共用。
 pub(crate) fn build_path_tree_query(path_field: Field, root: &Path) -> Box<dyn Query> {
-    // 同 `build_path_exact_query`：删除条件要在内存里留到提交，能不编译正则就不编译。
+    // 同 `build_path_exact_query`：删除条件要在内存里留到提交，能不编译正则就不编译；
+    // 规范化后与原路径等价时只返回单条 `PathQuery`，避免对每个段重复扫两遍 FST。
     #[cfg(windows)]
     {
-        let norm = crate::meta::best_effort_normalize(root);
-        let both = [root, norm.as_path()].map(|dir| crate::path_match::tree_query(path_field, dir));
-        if let [Some(own), Some(real)] = both {
-            return Box::new(BooleanQuery::new(vec![
-                (Occur::Should, own),
-                (Occur::Should, real),
-            ]));
+        if let Some(own) = crate::path_match::tree_query(path_field, root) {
+            let norm = crate::meta::best_effort_normalize(root);
+            if crate::meta::lexical_same_path(root, &norm) {
+                return own;
+            }
+            if let Some(real) = crate::path_match::tree_query(path_field, &norm) {
+                return Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, own),
+                    (Occur::Should, real),
+                ]));
+            }
         }
     }
     let exact = root.to_string_lossy().into_owned();

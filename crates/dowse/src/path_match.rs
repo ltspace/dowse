@@ -307,4 +307,24 @@ mod tests {
             assert_eq!(PathMatcher::new(path), None, "{path}");
         }
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_tilde_and_canonical_tree_queries_stay_single_path_query() {
+        let (_, fields) = crate::build_schema();
+        let tilde_file = Path::new(r"C:\Docs\~$report.docx");
+        let exact = crate::searcher::build_path_exact_query(fields.path, tilde_file);
+        assert!(
+            format!("{exact:?}").starts_with("PathQuery"),
+            "literal ~ path should return a single PathQuery, got: {exact:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        let tree = crate::searcher::build_path_tree_query(fields.path, &canonical);
+        assert!(
+            format!("{tree:?}").starts_with("PathQuery"),
+            "canonical dir should return a single PathQuery, got: {tree:?}"
+        );
+    }
 }
