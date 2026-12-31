@@ -105,6 +105,7 @@ mod query;
 mod reconcile;
 mod roots;
 mod rules;
+mod scan;
 mod searcher;
 mod secret_guard;
 mod status;

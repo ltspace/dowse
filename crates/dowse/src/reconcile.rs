@@ -15,9 +15,10 @@ use tantivy::{ReloadPolicy, TantivyDocument};
 
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
-use crate::indexer::{file_stat, walk_index_files_under_root_with_ignore};
+use crate::indexer::file_stat;
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
+use crate::scan::scan;
 use crate::updater::IndexUpdater;
 
 /// 一次启动对账的差异统计。
@@ -87,27 +88,29 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     let storage_filter = crate::storage::StorageFilter::new(&index_dir);
     let check_storage = storage_filter.overlaps_root(root);
     let mut requeued_ocr = false;
-    for path in
-        walk_index_files_under_root_with_ignore(root, root, rules.clone(), respect_gitignore)
-            .filter(|p| !check_storage || !storage_filter.is_artifact(p))
-            .filter(|p| !crate::secret_guard::is_sensitive_path(p))
-            .filter(|p| !rules.is_path_ext_excluded(p))
-            .filter(|p| is_extractable_with(p, &rules) || (ocr_enabled && is_image(p)))
-    {
-        let Some((mtime, size)) = file_stat(&path) else {
-            continue;
-        };
-        if size == 0 {
-            continue;
+    let wanted = {
+        let rules = rules.clone();
+        move |path: PathBuf| {
+            let indexable = !(check_storage && storage_filter.is_artifact(&path))
+                && !crate::secret_guard::is_sensitive_path(&path)
+                && !rules.is_path_ext_excluded(&path)
+                && (is_extractable_with(&path, &rules) || (ocr_enabled && is_image(&path)));
+            if !indexable {
+                return None;
+            }
+            let (mtime, size) = file_stat(&path)?;
+            let max_bytes = if is_image(&path) {
+                crate::ocr::MAX_IMAGE_BYTES
+            } else {
+                crate::extract::max_bytes_for_path(&path, &rules)
+            };
+            let fits = size <= max_bytes
+                || crate::extract::is_head_only_text_candidate(&path, size, &rules);
+            (size > 0 && fits).then_some((path, mtime, size))
         }
-        let max_bytes = if is_image(&path) {
-            crate::ocr::MAX_IMAGE_BYTES
-        } else {
-            crate::extract::max_bytes_for_path(&path, &rules)
-        };
-        if size > max_bytes && !crate::extract::is_head_only_text_candidate(&path, size, &rules) {
-            continue;
-        }
+    };
+    let files = scan(root, root, rules.clone(), respect_gitignore, wanted).flatten();
+    for (path, mtime, size) in files {
         let norm_key = crate::meta::normalize_path_key(&path);
         match indexed.get(&norm_key) {
             None => {
@@ -144,6 +147,9 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
             }
         }
     }
+
+    // 多个线程扫出来的顺序每次不同。
+    upsert_batch.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 
     // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙/新排除规则/ignore 文件拦截的旧遗留条目） → 删除
     for (norm_key, snap) in &indexed {

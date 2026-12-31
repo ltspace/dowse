@@ -89,6 +89,63 @@ pub(crate) fn dir_entry_is_cloud_placeholder(_entry: &walkdir::DirEntry) -> bool
     false
 }
 
+/// 同 [`dir_entry_is_cloud_placeholder`]，用于标准库的目录条目。
+#[cfg(windows)]
+pub(crate) fn entry_is_cloud_placeholder(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    match entry.metadata() {
+        Ok(meta) => is_cloud_placeholder_attrs(meta.file_attributes()),
+        Err(_) => is_cloud_placeholder_path(&entry.path()),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn entry_is_cloud_placeholder(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
+/// 不打开文件就读出 `(mtime 毫秒, 大小)`，比 `std::fs::metadata` 快好几倍。目录列表里的
+/// 时间和大小更便宜，但文件通过另一个硬链接改过之后会一直是旧的。
+///
+/// 符号链接等重解析点返回 `None`，由调用方走会跟随目标的慢路径。
+#[cfg(windows)]
+pub(crate) fn quick_file_stat(path: &Path) -> Option<(i64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesExW, GetFileExInfoStandard,
+        WIN32_FILE_ATTRIBUTE_DATA,
+    };
+    use windows::core::PCWSTR;
+
+    /// 1601 年到 1970 年之间有多少个 100 纳秒。
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    const TICKS_PER_MS: u64 = 10_000;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+    unsafe {
+        GetFileAttributesExW(
+            PCWSTR(wide.as_ptr()),
+            GetFileExInfoStandard,
+            std::ptr::from_mut(&mut data).cast(),
+        )
+    }
+    .ok()?;
+    if data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return None;
+    }
+    let join = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+    let written = data.ftLastWriteTime;
+    let ticks = join(written.dwHighDateTime, written.dwLowDateTime);
+    let mtime = ticks.saturating_sub(UNIX_EPOCH_TICKS) / TICKS_PER_MS;
+    Some((mtime as i64, join(data.nFileSizeHigh, data.nFileSizeLow)))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn quick_file_stat(_path: &Path) -> Option<(i64, u64)> {
+    None
+}
+
 /// 不跟随重解析点判断路径是否存在（替代会跟随重解析点的 `Path::exists()`）。
 #[cfg(windows)]
 pub(crate) fn path_exists_no_follow(path: &Path) -> bool {
