@@ -73,6 +73,11 @@
 //! ```
 #![warn(missing_docs)]
 
+// `tr!` 在库和命令行程序里都写成 `::dowse::…`。
+extern crate self as dowse;
+
+#[macro_use]
+mod tr;
 mod cloud;
 mod cursor;
 pub mod diag;
@@ -81,6 +86,7 @@ mod ext_groups;
 mod extract;
 mod fold;
 mod frn_table;
+pub mod i18n;
 mod ignore_rules;
 mod indexer;
 mod inspect;

@@ -91,28 +91,30 @@ impl NotifyEventSource {
             notify::recommended_watcher(move |res: notify::Result<Event>| match res {
                 Ok(event) => translate_event(&event, &tx),
                 // 单个监听错误（某个子目录权限变化等）不该掀翻整条流水线，记日志继续。
-                Err(err) => crate::diag::log_warn("watch", format!("文件监听回调出错: {err}")),
+                Err(err) => crate::diag::log_warn("watch", tr!("文件监听回调出错: {err}")),
             })
-            .context("创建文件监听器失败")?;
+            .context(crate::i18n::tr_str("创建文件监听器失败"))?;
 
         let mut watched_count = 0usize;
         let mut offline_roots = Vec::new();
         let mut first_err: Option<anyhow::Error> = None;
         for root in roots {
             let watch_res = if !crate::reconcile::is_root_accessible(root) {
-                Err(anyhow::anyhow!("目录当前离线或不可访问")
-                    .context(format!("监听目录失败: {}", root.display())))
+                Err(
+                    anyhow::anyhow!(crate::i18n::tr_str("目录当前离线或不可访问"))
+                        .context(tr!("监听目录失败: {}", root.display())),
+                )
             } else {
                 watcher
                     .watch(root, RecursiveMode::Recursive)
-                    .with_context(|| format!("监听目录失败: {}", root.display()))
+                    .with_context(|| tr!("监听目录失败: {}", root.display()))
             };
             match watch_res {
                 Ok(()) => watched_count += 1,
                 Err(err) => {
                     crate::diag::log_warn(
                         "watch",
-                        format!(
+                        tr!(
                             "跳过无法监听的根目录（待上线后自动热补挂）{}: {err:#}",
                             crate::display_path(&root.to_string_lossy())
                         ),
@@ -164,7 +166,7 @@ impl WatchGuard for NotifyGuard {
                     Ok(()) => {
                         crate::diag::log_info(
                             "watch",
-                            format!(
+                            tr!(
                                 "离线根目录已恢复在线并热补挂监听: {}",
                                 crate::display_path(&root.to_string_lossy())
                             ),
@@ -174,7 +176,7 @@ impl WatchGuard for NotifyGuard {
                     Err(err) => {
                         crate::diag::log_warn(
                             "watch",
-                            format!(
+                            tr!(
                                 "离线根目录探测恢复但挂载监听暂未成功，稍后重试 {}: {err:#}",
                                 crate::display_path(&root.to_string_lossy())
                             ),
@@ -517,7 +519,7 @@ fn run_watch_loop_with_guard(
                     Err(err) => {
                         crate::diag::log_warn(
                             "watch",
-                            format!(
+                            tr!(
                                 "热补挂根目录对账失败 {}: {err:#}",
                                 crate::display_path(&recovered_root.to_string_lossy())
                             ),
@@ -680,13 +682,13 @@ pub fn watch_roots_auto(
             }
             let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = crate::reconcile::reconcile_orphans(&protected_roots, &mut guard) {
-                crate::diag::log_warn("watch", format!("孤儿文档清理失败: {err:#}"));
+                crate::diag::log_warn("watch", tr!("孤儿文档清理失败: {err:#}"));
             }
         }
         Err(err) => {
             crate::diag::log_warn(
                 "watch",
-                format!("读取已注册根目录列表失败，跳过本次孤儿文档清理以保护存量索引: {err:#}"),
+                tr!("读取已注册根目录列表失败，跳过本次孤儿文档清理以保护存量索引: {err:#}"),
             );
         }
     }
@@ -719,7 +721,7 @@ pub fn watch_roots_auto(
                 // 整体退回 walkdir + notify，下次启动再重新探测。
                 crate::diag::log_warn(
                     "watch",
-                    format!("快速路径初始化失败，本次运行整体退回 walkdir + notify: {err:#}"),
+                    tr!("快速路径初始化失败，本次运行整体退回 walkdir + notify: {err:#}"),
                 );
                 slow_roots.append(&mut fast_roots);
                 None
@@ -742,7 +744,7 @@ pub fn watch_roots_auto(
             if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
                 crate::diag::log_warn(
                     "watch",
-                    format!(
+                    tr!(
                         "启动对账 {} 失败: {err:#}",
                         crate::display_path(&root.to_string_lossy())
                     ),
@@ -780,7 +782,7 @@ pub fn watch_roots_auto(
                     if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
                         crate::diag::log_warn(
                             "watch",
-                            format!(
+                            tr!(
                                 "启动对账 {} 失败: {err:#}",
                                 crate::display_path(&root.to_string_lossy())
                             ),
@@ -801,11 +803,11 @@ pub fn watch_roots_auto(
                             DEFAULT_OFFLINE_PROBE_INTERVAL,
                             move |p| on_progress(p),
                         ) {
-                            crate::diag::log_warn("watch", format!("慢车道监听退出: {err:#}"));
+                            crate::diag::log_warn("watch", tr!("慢车道监听退出: {err:#}"));
                         }
                     }
                     Err(err) => {
-                        crate::diag::log_warn("watch", format!("慢车道监听器创建失败: {err:#}"));
+                        crate::diag::log_warn("watch", tr!("慢车道监听器创建失败: {err:#}"));
                     }
                 }
             }))
@@ -866,9 +868,7 @@ fn run_fast_with_slow_fallback(
             }
             crate::diag::log_warn(
                 "watch",
-                format!(
-                    "快车道异常退出，自动补跑对账并切入 walkdir + notify 慢车道继续监听: {err:#}"
-                ),
+                tr!("快车道异常退出，自动补跑对账并切入 walkdir + notify 慢车道继续监听: {err:#}"),
             );
             for root in fast_roots {
                 if stop_for_fallback.load(Ordering::Relaxed) {
@@ -880,7 +880,7 @@ fn run_fast_with_slow_fallback(
                 if let Err(rec_err) = crate::reconcile::reconcile(root, &mut guard) {
                     crate::diag::log_warn(
                         "watch",
-                        format!(
+                        tr!(
                             "快车道降级补账 {} 失败: {rec_err:#}",
                             crate::display_path(&root.to_string_lossy())
                         ),

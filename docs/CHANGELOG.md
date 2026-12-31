@@ -6,6 +6,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **CLI in English and French**: Messages, errors, logs and `--help` are now available in English and French as well as Chinese. The CLI follows the Windows display language (English when it is neither Chinese nor French); override it with `--lang en|fr|zh` or the `DOWSE_LANG` environment variable. The desktop app and the text returned by MCP tools are unchanged.
+
 ## [1.5.3] - 2026-12-31
 
 ### Added

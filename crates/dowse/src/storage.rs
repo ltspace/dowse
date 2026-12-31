@@ -259,10 +259,10 @@ pub fn try_read_configured_storage_dir(config_path: &Path) -> Result<Option<Path
                         return Ok(None);
                     }
                     let Some(raw) = field.as_str() else {
-                        bail!(
+                        bail!(tr!(
                             "配置文件 {} 中的 storage_dir 不是字符串",
                             config_path.display()
-                        );
+                        ));
                     };
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
@@ -273,7 +273,7 @@ pub fn try_read_configured_storage_dir(config_path: &Path) -> Result<Option<Path
                 Err(err) => {
                     last_err = Some(
                         anyhow::Error::new(err)
-                            .context(format!("解析配置文件 JSON 失败: {}", config_path.display())),
+                            .context(tr!("解析配置文件 JSON 失败: {}", config_path.display())),
                     );
                 }
             },
@@ -281,7 +281,7 @@ pub fn try_read_configured_storage_dir(config_path: &Path) -> Result<Option<Path
             Err(err) => {
                 last_err = Some(
                     anyhow::Error::new(err)
-                        .context(format!("读取配置文件失败: {}", config_path.display())),
+                        .context(tr!("读取配置文件失败: {}", config_path.display())),
                 );
             }
         }
@@ -300,7 +300,7 @@ pub fn read_configured_storage_dir(config_path: &Path) -> Option<PathBuf> {
         Err(err) => {
             crate::diag::log_warn(
                 "storage",
-                format!("读取存储目录配置失败（已短退避重试，回退默认路径）: {err:#}"),
+                tr!("读取存储目录配置失败（已短退避重试，回退默认路径）: {err:#}"),
             );
             None
         }
@@ -433,11 +433,14 @@ fn copy_index_dir_recursive(
 ) -> Result<u64> {
     if let Some(gen_id) = active_generation {
         if !is_safe_generation_id(gen_id) {
-            bail!("源索引元数据中的代际标识非法: {gen_id:?}");
+            bail!(tr!("源索引元数据中的代际标识非法: {gen_id:?}"));
         }
         let src_gen = crate::meta::generation_dir(src, gen_id);
         if !src_gen.is_dir() {
-            bail!("源索引激活代际目录不存在，校验失败: {}", src_gen.display());
+            bail!(tr!(
+                "源索引激活代际目录不存在，校验失败: {}",
+                src_gen.display()
+            ));
         }
         let dst_gen = crate::meta::generation_dir(dst, gen_id);
         return copy_single_tantivy_tree(&src_gen, &dst_gen, false);
@@ -447,7 +450,7 @@ fn copy_index_dir_recursive(
 
 fn copy_single_tantivy_tree(src: &Path, dst: &Path, skip_generations_subdir: bool) -> Result<u64> {
     std::fs::create_dir_all(dst)
-        .with_context(|| format!("创建目标索引暂存目录失败: {}", dst.display()))?;
+        .with_context(|| tr!("创建目标索引暂存目录失败: {}", dst.display()))?;
     let mut copied = 0u64;
     let walker = WalkDir::new(src)
         .min_depth(1)
@@ -458,11 +461,11 @@ fn copy_single_tantivy_tree(src: &Path, dst: &Path, skip_generations_subdir: boo
                 && e.file_name().to_string_lossy() == crate::meta::GENERATIONS_SUBDIR)
         });
     for entry in walker {
-        let entry = entry.with_context(|| format!("读取源索引目录失败: {}", src.display()))?;
+        let entry = entry.with_context(|| tr!("读取源索引目录失败: {}", src.display()))?;
         let rel = entry
             .path()
             .strip_prefix(src)
-            .context("计算索引子路径失败")?;
+            .context(crate::i18n::tr_str("计算索引子路径失败"))?;
         if let Some(name) = entry.file_name().to_str()
             && is_tantivy_lock_file(name)
         {
@@ -471,13 +474,13 @@ fn copy_single_tantivy_tree(src: &Path, dst: &Path, skip_generations_subdir: boo
         let target = dst.join(rel);
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&target)
-                .with_context(|| format!("创建子目录失败: {}", target.display()))?;
+                .with_context(|| tr!("创建子目录失败: {}", target.display()))?;
         } else if entry.file_type().is_file() {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let n = std::fs::copy(entry.path(), &target).with_context(|| {
-                format!(
+                tr!(
                     "复制索引文件失败: {} -> {}",
                     entry.path().display(),
                     target.display()
@@ -515,7 +518,7 @@ fn dir_has_entries(dir: &Path) -> Result<bool> {
         return Ok(true);
     }
     let mut entries =
-        std::fs::read_dir(dir).with_context(|| format!("读取目录失败: {}", dir.display()))?;
+        std::fs::read_dir(dir).with_context(|| tr!("读取目录失败: {}", dir.display()))?;
     Ok(entries.next().transpose()?.is_some())
 }
 
@@ -567,18 +570,22 @@ pub fn migrate_storage_files(
     new_index_dir: &Path,
 ) -> Result<MigrationOutcome> {
     if same_root_path(old_index_dir, new_index_dir) {
-        bail!("目标存储位置与当前存储位置相同，无需迁移");
+        bail!(crate::i18n::tr_str(
+            "目标存储位置与当前存储位置相同，无需迁移"
+        ));
     }
     let Some(new_storage_dir) = new_index_dir.parent() else {
-        bail!("无效的目标存储路径: {}", new_index_dir.display());
+        bail!(tr!("无效的目标存储路径: {}", new_index_dir.display()));
     };
     if new_storage_dir.as_os_str().is_empty() {
-        bail!("无效的目标存储路径: {}", new_index_dir.display());
+        bail!(tr!("无效的目标存储路径: {}", new_index_dir.display()));
     }
     if path_is_same_or_inside(new_storage_dir, old_index_dir)
         || path_is_same_or_inside(old_index_dir, new_index_dir)
     {
-        bail!("不能将索引迁移到当前索引目录内部或重叠嵌套路径");
+        bail!(crate::i18n::tr_str(
+            "不能将索引迁移到当前索引目录内部或重叠嵌套路径"
+        ));
     }
 
     // 0. 获取源索引排他写入锁（若源父目录已存在），防止迁移复制期间后台监听或重建并发写入。
@@ -590,10 +597,10 @@ pub fn migrate_storage_files(
 
     // 1. 确保目标存储目录存在且可写，并获取目标侧排他写入锁。
     std::fs::create_dir_all(new_storage_dir)
-        .with_context(|| format!("无法创建目标存储目录: {}", new_storage_dir.display()))?;
+        .with_context(|| tr!("无法创建目标存储目录: {}", new_storage_dir.display()))?;
     let probe_path = new_storage_dir.join(format!("{MIGRATE_STAGING_PREFIX}probe"));
     std::fs::write(&probe_path, b"dowse")
-        .with_context(|| format!("目标目录不可写: {}", new_storage_dir.display()))?;
+        .with_context(|| tr!("目标目录不可写: {}", new_storage_dir.display()))?;
     let _ = std::fs::remove_file(&probe_path);
 
     let _new_writer_lock = acquire_writer_lock(new_index_dir)?;
@@ -605,10 +612,7 @@ pub fn migrate_storage_files(
     if new_abandoned_marker.exists() && !new_meta.exists() {
         if new_index_dir.exists() {
             remove_dir_all_retrying(new_index_dir).with_context(|| {
-                format!(
-                    "目标目录残留上次迁出未释放的旧索引文件且仍被外部进程（如 MCP）占用，请关闭占用进程后重试: {}",
-                    new_index_dir.display()
-                )
+                tr!("目标目录残留上次迁出未释放的旧索引文件且仍被外部进程（如 MCP）占用，请关闭占用进程后重试: {}", new_index_dir.display())
             })?;
         }
         let mut ignored = Vec::new();
@@ -621,10 +625,10 @@ pub fn migrate_storage_files(
 
     // 拒绝覆盖目标位置已有活跃索引，避免静默抹掉另一份现存数据。
     if dir_has_entries(new_index_dir)? || new_meta.exists() {
-        bail!(
+        bail!(tr!(
             "目标目录已存在索引数据（{}），请选择空白目录或先手动清理后再迁移",
             new_storage_dir.display()
-        );
+        ));
     }
 
     // 3. 空间检查：目标卷剩余空间须覆盖源索引总占用 + 安全余量。
@@ -635,26 +639,29 @@ pub fn migrate_storage_files(
     if let Some(free) = available_disk_bytes(new_storage_dir)
         && free < required
     {
-        bail!(
+        bail!(tr!(
             "目标磁盘可用空间不足（需要至少 {}，当前剩余 {}）",
             format_bytes_human(required),
             format_bytes_human(free)
-        );
+        ));
     }
 
     // 4. 采集源侧校验基线（用 `?` 传播元数据 I/O 错误，校验代际标识，不静默吞错）。
     let old_meta_state = inspect_index_meta(old_index_dir)?;
     let old_loaded_meta = match &old_meta_state {
         IndexMetaState::Missing => None,
-        IndexMetaState::Valid(_) | IndexMetaState::NeedsRebuild => {
-            Some(crate::meta::load_meta(old_index_dir).context("源索引元数据校验失败")?)
-        }
+        IndexMetaState::Valid(_) | IndexMetaState::NeedsRebuild => Some(
+            crate::meta::load_meta(old_index_dir)
+                .context(crate::i18n::tr_str("源索引元数据校验失败"))?,
+        ),
     };
     if let Some(ref m) = old_loaded_meta
         && let Some(ref gen_id) = m.active_generation
         && !is_safe_generation_id(gen_id)
     {
-        bail!("源索引元数据中的代际标识非法，迁移校验失败: {gen_id:?}");
+        bail!(tr!(
+            "源索引元数据中的代际标识非法，迁移校验失败: {gen_id:?}"
+        ));
     }
     let old_active_generation = old_loaded_meta
         .as_ref()
@@ -665,10 +672,10 @@ pub fn migrate_storage_files(
             if let Some(ref m) = old_loaded_meta
                 && m.schema_version == crate::meta::SCHEMA_VERSION
             {
-                bail!(
+                bail!(tr!(
                     "源索引目录损坏（缺少有效的 Tantivy 元数据文件），迁移校验失败: {}",
                     old_index_dir.display()
-                );
+                ));
             }
             None
         }
@@ -677,7 +684,7 @@ pub fn migrate_storage_files(
     let old_doc_count = if old_valid_roots.is_some() {
         Some(
             crate::Searcher::open(old_index_dir)
-                .context("源索引打开校验失败")?
+                .context(crate::i18n::tr_str("源索引打开校验失败"))?
                 .num_docs(),
         )
     } else {
@@ -727,7 +734,7 @@ pub fn migrate_storage_files(
             if src.is_file() {
                 created_files.push(stage.clone());
                 let n = std::fs::copy(src, stage).with_context(|| {
-                    format!(
+                    tr!(
                         "复制索引状态文件失败: {} -> {}",
                         src.display(),
                         stage.display()
@@ -745,7 +752,7 @@ pub fn migrate_storage_files(
                 let _ = std::fs::remove_dir(new_index_dir);
             }
             std::fs::rename(&stage_index, new_index_dir).with_context(|| {
-                format!(
+                tr!(
                     "提交目标索引目录失败: {} -> {}",
                     stage_index.display(),
                     new_index_dir.display()
@@ -759,7 +766,7 @@ pub fn migrate_storage_files(
                 let _ = std::fs::remove_file(&dest);
             }
             std::fs::rename(&stage, &dest).with_context(|| {
-                format!(
+                tr!(
                     "提交目标状态文件失败: {} -> {}",
                     stage.display(),
                     dest.display()
@@ -770,25 +777,26 @@ pub fn migrate_storage_files(
 
         // 校验阶段：源有有效索引时，必须在目标位置成功打开并核对根列表与文档数。
         if let Some(expected_roots) = old_valid_roots.as_ref() {
-            let new_roots =
-                crate::meta::registered_roots(new_index_dir).context("目标索引元数据校验失败")?;
+            let new_roots = crate::meta::registered_roots(new_index_dir)
+                .context(crate::i18n::tr_str("目标索引元数据校验失败"))?;
             if new_roots.len() != expected_roots.len()
                 || !new_roots
                     .iter()
                     .zip(expected_roots.iter())
                     .all(|(a, b)| same_root_path(a, b))
             {
-                bail!("目标索引根目录列表与源索引不一致");
+                bail!(crate::i18n::tr_str("目标索引根目录列表与源索引不一致"));
             }
-            let searcher = crate::Searcher::open(new_index_dir).context("目标索引打开校验失败")?;
+            let searcher = crate::Searcher::open(new_index_dir)
+                .context(crate::i18n::tr_str("目标索引打开校验失败"))?;
             if let Some(expected_docs) = old_doc_count
                 && searcher.num_docs() != expected_docs
             {
-                bail!(
+                bail!(tr!(
                     "目标索引文档数校验不一致（期望 {}，实际 {}）",
                     expected_docs,
                     searcher.num_docs()
-                );
+                ));
             }
             Ok(true)
         } else {

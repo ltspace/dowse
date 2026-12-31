@@ -106,8 +106,10 @@ pub(crate) fn probe_root_capability(root: &Path) -> RootCapability {
     // 不带 `--cfg test`，不受这条短路影响，快车道覆盖不受损。
     if cfg!(test) || std::env::var_os(FORCE_SLOW_LANE_ENV).is_some() {
         return RootCapability::Fallback {
-            reason: "测试环境（cfg(test) 或 DOWSE_FORCE_SLOW_LANE 逃生舱），强制走慢车道"
-                .to_string(),
+            reason: crate::i18n::tr_str(
+                "测试环境（cfg(test) 或 DOWSE_FORCE_SLOW_LANE 逃生舱），强制走慢车道",
+            )
+            .to_string(),
         };
     }
 
@@ -141,13 +143,13 @@ fn log_capability(root: &Path, capability: &RootCapability) {
         RootCapability::Fast { volume } => {
             crate::diag::log_info(
                 "volume",
-                format!("{volume}: NTFS + 管理员权限，启用 MFT/USN 快速路径"),
+                tr!("{volume}: NTFS + 管理员权限，启用 MFT/USN 快速路径"),
             );
         }
         RootCapability::Fallback { reason } => {
             crate::diag::log_info(
                 "volume",
-                format!(
+                tr!(
                     "{}: 走现有 walkdir + notify 路径（{reason}）",
                     crate::display_path(&root.to_string_lossy())
                 ),
@@ -303,14 +305,14 @@ mod platform {
     pub(super) fn probe(root: &Path) -> RootCapability {
         let Some(volume_root) = volume_root_path(root) else {
             return RootCapability::Fallback {
-                reason: "解析不出卷根路径".to_string(),
+                reason: crate::i18n::tr_str("解析不出卷根路径").to_string(),
             };
         };
         let raw_vol_root = String::from_utf16_lossy(&volume_root);
         let norm_vol_root = normalize_volume_root_key(&raw_vol_root);
         if !is_standard_drive_root(&norm_vol_root) {
             return RootCapability::Fallback {
-                reason: format!(
+                reason: tr!(
                     "子目录挂载卷或非标准盘符根（{}），改用通用索引与监听路径",
                     crate::display_path(&raw_vol_root)
                 ),
@@ -318,12 +320,12 @@ mod platform {
         }
         let Some(fs_name) = query_filesystem_name(&volume_root) else {
             return RootCapability::Fallback {
-                reason: "读取卷文件系统信息失败".to_string(),
+                reason: crate::i18n::tr_str("读取卷文件系统信息失败").to_string(),
             };
         };
         if !fs_name.eq_ignore_ascii_case("NTFS") {
             return RootCapability::Fallback {
-                reason: format!("非 NTFS 卷（{fs_name}）"),
+                reason: tr!("非 NTFS 卷（{fs_name}）"),
             };
         }
         let volume = format!(
@@ -338,7 +340,7 @@ mod platform {
                 RootCapability::Fast { volume }
             }
             Err(err) => RootCapability::Fallback {
-                reason: format!("未获管理员权限，该卷改用通用索引方式，功能不受影响: {err}"),
+                reason: tr!("未获管理员权限，该卷改用通用索引方式，功能不受影响: {err}"),
             },
         }
     }
@@ -360,7 +362,7 @@ mod platform {
 
     pub(super) fn probe(_root: &Path) -> RootCapability {
         RootCapability::Fallback {
-            reason: "非 Windows 平台".to_string(),
+            reason: crate::i18n::tr_str("非 Windows 平台").to_string(),
         }
     }
 }

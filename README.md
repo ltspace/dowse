@@ -203,6 +203,7 @@ dowse rules preset apply code-workspace             # apply preset, or export/im
 dowse rules set --max-text-file-mb 2 --head-only-text-kb 32 --respect-gitignore true --skip-cloud true
 dowse search 'text:限流 ext:md,rs'                   # query from terminal
 dowse status                                        # show index location, doc count, roots, and rules
+dowse --lang fr status                              # display language: en, fr or zh (or set DOWSE_LANG)
 dowse watch                                         # foreground file watcher + background OCR
 dowse mcp                                           # start read-only stdio MCP server
 ```

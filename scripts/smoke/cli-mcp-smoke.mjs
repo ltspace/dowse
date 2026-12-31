@@ -33,7 +33,8 @@ mkdirSync(rootA, { recursive: true });
 mkdirSync(rootB, { recursive: true });
 
 function runDowse(cliArgs, { isolated = true } = {}) {
-	const env = { ...process.env };
+	// The assertions below match the Chinese messages, whatever the host language is.
+	const env = { ...process.env, DOWSE_LANG: 'zh' };
 	if (isolated) env.DOWSE_INDEX_DIR = smokeIdx;
 	else delete env.DOWSE_INDEX_DIR;
 	return spawnSync(dowseExe, cliArgs, {

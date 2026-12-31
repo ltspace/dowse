@@ -149,7 +149,7 @@ pub fn remove_dir_all_retrying(path: &Path) -> std::io::Result<()> {
             Err(err) if is_transient_remove_error(&err) => {
                 crate::diag::log_warn(
                     "indexer",
-                    format!(
+                    tr!(
                         "删除目录 {} 遇到句柄未释放（第 {attempt}/{REMOVE_DIR_ALL_RETRIES} 次重试前等待 {delay:?}）: {err}",
                         crate::display_path(&path.to_string_lossy())
                     ),
@@ -324,7 +324,7 @@ fn collect_via_mft(
         Err(err) => {
             crate::diag::log_warn(
                 "indexer",
-                format!("拍 USN 游标快照失败（{volume}），MFT 快速路径整体回退: {err:#}"),
+                tr!("拍 USN 游标快照失败（{volume}），MFT 快速路径整体回退: {err:#}"),
             );
             return None;
         }
@@ -338,16 +338,17 @@ fn collect_via_mft(
         Err(err) => {
             crate::diag::log_warn(
                 "indexer",
-                format!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err:#}"),
+                tr!("MFT 快速枚举失败（{volume}），回退到目录遍历: {err:#}"),
             );
             return None;
         }
     };
     crate::diag::log_info(
         "indexer",
-        format!(
+        tr!(
             "MFT 快速枚举（{volume}）：整卷扫到 {} 条记录，落在监听根内 {} 条",
-            stats.scanned, stats.matched
+            stats.scanned,
+            stats.matched
         ),
     );
     // MFT 枚举本身不像 walkdir 那样能按目录下钻剪枝，只能拿到重建好的完整路径
@@ -776,16 +777,18 @@ fn check_fault(fault: Option<RebuildFault>, point: RebuildFault) -> Result<()> {
 /// 损坏段切为现役索引（Issue #52）。
 fn validate_staging_generation(staging_dir: &Path, expected_docs: usize) -> Result<()> {
     let index = Index::open_in_dir(staging_dir)
-        .with_context(|| format!("暂存索引代际校验打开失败: {}", staging_dir.display()))?;
+        .with_context(|| tr!("暂存索引代际校验打开失败: {}", staging_dir.display()))?;
     register_tokenizers(&index);
-    let reader = index.reader().context("暂存索引代际创建只读 reader 失败")?;
+    let reader = index
+        .reader()
+        .context(crate::i18n::tr_str("暂存索引代际创建只读 reader 失败"))?;
     let actual = reader.searcher().num_docs();
     if actual != expected_docs as u64 {
-        bail!(
+        bail!(tr!(
             "暂存索引代际文档数校验不一致（期望 {}，实际 {}）",
             expected_docs,
             actual
-        );
+        ));
     }
     Ok(())
 }
@@ -868,7 +871,7 @@ pub fn rebuild_all_roots_with_progress(
     if let Some((path, opts)) = extra {
         let path = path
             .canonicalize()
-            .with_context(|| format!("目录不存在: {}", path.display()))?;
+            .with_context(|| tr!("目录不存在: {}", path.display()))?;
         if let Some(existing) = roots
             .iter_mut()
             .find(|(root, _)| crate::meta::same_root_path(root, &path))
@@ -881,7 +884,7 @@ pub fn rebuild_all_roots_with_progress(
         }
     }
     if roots.is_empty() {
-        bail!("当前没有已注册的索引目录");
+        bail!(crate::i18n::tr_str("当前没有已注册的索引目录"));
     }
 
     let plans: Vec<RootPlan> = roots
@@ -900,7 +903,9 @@ pub fn rebuild_all_roots_with_progress(
         })
         .collect();
     if !plans.iter().any(|plan| plan.online) {
-        bail!("已注册的索引目录当前均离线或不存在，无法重建索引");
+        bail!(crate::i18n::tr_str(
+            "已注册的索引目录当前均离线或不存在，无法重建索引"
+        ));
     }
 
     let stats = rebuild_plans_locked(
@@ -1011,9 +1016,8 @@ fn rebuild_plans_locked(
                 OcrQueue::evict(index_dir);
                 crate::diag::log_warn(
                     "indexer",
-                    format!(
-                        "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR \
-                         软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
+                    tr!(
+                        "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR 软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
                     ),
                 );
                 std::thread::sleep(delay);
@@ -1044,14 +1048,15 @@ fn rebuild_index_attempt(
     #[cfg(test)] fault: Option<RebuildFault>,
 ) -> Result<(usize, usize, usize, HashMap<VolumeKey, UsnCursor>)> {
     if staging_dir.exists() {
-        remove_dir_all_retrying(staging_dir).context("清理暂存索引目录失败")?;
+        remove_dir_all_retrying(staging_dir)
+            .context(crate::i18n::tr_str("清理暂存索引目录失败"))?;
     }
     std::fs::create_dir_all(staging_dir)
-        .with_context(|| format!("创建暂存索引目录失败: {}", staging_dir.display()))?;
+        .with_context(|| tr!("创建暂存索引目录失败: {}", staging_dir.display()))?;
 
     let (schema, fields) = build_schema();
     let index = Index::create_in_dir(staging_dir, schema)
-        .with_context(|| format!("初始化暂存索引失败: {}", staging_dir.display()))?;
+        .with_context(|| tr!("初始化暂存索引失败: {}", staging_dir.display()))?;
     register_tokenizers(&index);
 
     // 200MB 的写入缓冲：攒满一批才刷盘，比逐篇写快一个量级。
@@ -1134,7 +1139,9 @@ fn rebuild_index_attempt(
         path: PathBuf::new(),
     });
 
-    writer.commit().context("索引提交失败")?;
+    writer
+        .commit()
+        .context(crate::i18n::tr_str("索引提交失败"))?;
 
     on_progress(IndexProgress {
         stage: IndexStage::Merging,
@@ -1147,7 +1154,7 @@ fn rebuild_index_attempt(
     // 合并线程可能还在跑，不等它们退出，段文件的 mmap 句柄不会释放。
     writer
         .wait_merging_threads()
-        .context("等待索引合并线程退出失败")?;
+        .context(crate::i18n::tr_str("等待索引合并线程退出失败"))?;
 
     #[cfg(test)]
     check_fault(fault, RebuildFault::AfterCommitBeforeValidate)?;
@@ -1197,13 +1204,17 @@ fn finish_rebuild(
     // 2. 持元数据互斥锁原子切换 `meta.json` 激活新代际；
     // 3. 仅在切代成功后，再执行 `compact` 裁剪旧根缓存并落盘。
     commit_index_tail(
-        || ocr_queue.save().context("保存 OCR 队列状态失败"),
+        || {
+            ocr_queue
+                .save()
+                .context(crate::i18n::tr_str("保存 OCR 队列状态失败"))
+        },
         || {
             #[cfg(test)]
             check_fault(fault, RebuildFault::BeforeActivateMeta)?;
             let _meta_lock = crate::meta::acquire_meta_lock(index_dir)?;
             save_meta(index_dir, &meta)
-                .with_context(|| format!("激活新索引代际失败: {}", staging_dir.display()))
+                .with_context(|| tr!("激活新索引代际失败: {}", staging_dir.display()))
         },
     )?;
 

@@ -300,7 +300,9 @@ pub(crate) fn parse(query: &str) -> Result<Parsed> {
         }
     }
     if groups.is_empty() {
-        bail!("查询里只有 OR / NOT 之类的连接词，没有实际的检索条件");
+        bail!(crate::i18n::tr_str(
+            "查询里只有 OR / NOT 之类的连接词，没有实际的检索条件"
+        ));
     }
 
     Ok(Parsed {
@@ -330,7 +332,9 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                     g.excluded.push((*next).to_string());
                     i += 1;
                 }
-                None => bail!("NOT 后面缺少要排除的词，例如 `限流 NOT 废弃`"),
+                None => bail!(crate::i18n::tr_str(
+                    "NOT 后面缺少要排除的词，例如 `限流 NOT 废弃`"
+                )),
             }
             continue;
         }
@@ -353,7 +357,9 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                     }
                     let (operand, phrase) = unquote(rest);
                     if operand.trim().is_empty() {
-                        bail!("path: 后面要跟路径关键词，例如 `path:报告` 或 `path:\"我的 文档\"`");
+                        bail!(crate::i18n::tr_str(
+                            "path: 后面要跟路径关键词，例如 `path:报告` 或 `path:\"我的 文档\"`"
+                        ));
                     }
                     g.paths.push(PathTerm { operand, phrase });
                     continue;
@@ -365,9 +371,9 @@ fn classify_group(tokens: &[&str]) -> Result<Group> {
                     }
                     let (operand, phrase) = unquote(rest);
                     if operand.trim().is_empty() {
-                        bail!(
+                        bail!(tr!(
                             "{field}: 后面要跟正文关键词，例如 `text:dog` 或 `text:\"dark mode\"`"
-                        );
+                        ));
                     }
                     g.texts.push(TextTerm { operand, phrase });
                     continue;
@@ -410,10 +416,9 @@ fn split_cmp(operand: &str) -> Result<(Cmp, &str)> {
     } else if let Some(rest) = operand.strip_prefix('<') {
         Ok((Cmp::Lt, rest))
     } else {
-        bail!(
-            "过滤条件 \"{operand}\" 缺少比较符，要写成 >、>=、< 或 <=，\
-             例如 mtime:>2026-01-01 或 size:<500kb"
-        )
+        bail!(tr!(
+            "过滤条件 \"{operand}\" 缺少比较符，要写成 >、>=、< 或 <=，例如 mtime:>2026-01-01 或 size:<500kb"
+        ))
     }
 }
 
@@ -421,7 +426,7 @@ fn split_cmp(operand: &str) -> Result<(Cmp, &str)> {
 fn parse_date_bound(operand: &str) -> Result<DateBound> {
     let (cmp, date_str) = split_cmp(operand)?;
     let parts: Vec<&str> = date_str.split('-').collect();
-    let bad = || format!("日期 \"{date_str}\" 格式不对，要写成 YYYY-MM-DD 或 YYYY-MM");
+    let bad = || tr!("日期 \"{date_str}\" 格式不对，要写成 YYYY-MM-DD 或 YYYY-MM");
 
     let parse_num =
         |s: &str| -> Result<i64> { s.parse::<i64>().map_err(|_| anyhow::anyhow!(bad())) };
@@ -432,17 +437,17 @@ fn parse_date_bound(operand: &str) -> Result<DateBound> {
         _ => bail!(bad()),
     };
     if !(1..=9999).contains(&year) {
-        bail!("日期 \"{date_str}\" 的年份要在 1..=9999 之间");
+        bail!(tr!("日期 \"{date_str}\" 的年份要在 1..=9999 之间"));
     }
     if !(1..=12).contains(&month) {
-        bail!("日期 \"{date_str}\" 的月份要在 1..=12 之间");
+        bail!(tr!("日期 \"{date_str}\" 的月份要在 1..=12 之间"));
     }
     let dim = days_in_month(year, month as u32);
     if has_day && !(1..=dim as i64).contains(&day) {
-        bail!("日期 \"{date_str}\" 的日要在 1..={dim} 之间");
+        bail!(tr!("日期 \"{date_str}\" 的日要在 1..={dim} 之间"));
     }
 
-    let overflow_err = || anyhow::anyhow!("日期 \"{date_str}\" 超出有效时间戳范围");
+    let overflow_err = || anyhow::anyhow!(tr!("日期 \"{date_str}\" 超出有效时间戳范围"));
     let start_ms = checked_date_to_ms(year, month as u32, day as u32).ok_or_else(overflow_err)?;
     // 同一天/同一月的"下一格"起点：有日就 +1 天（UTC 下一天恒为 86_400_000 毫秒，
     // 没有夏令时/闰秒的坑），没日就跳到次月 1 号。
@@ -468,7 +473,9 @@ fn parse_size_bound(operand: &str) -> Result<SizeBound> {
     let (cmp, rest) = split_cmp(operand)?;
     let rest = rest.trim();
     if rest.is_empty() {
-        bail!("size: 后面要跟体积，例如 size:>10mb 或 size:<500kb");
+        bail!(crate::i18n::tr_str(
+            "size: 后面要跟体积，例如 size:>10mb 或 size:<500kb"
+        ));
     }
 
     // 数字部分：数字和小数点连续段；剩下的当单位。允许 `1.5mb` 这种小数写法。
@@ -478,9 +485,9 @@ fn parse_size_bound(operand: &str) -> Result<SizeBound> {
     let (num_str, unit_str) = rest.split_at(split_at);
     let num: f64 = num_str
         .parse()
-        .map_err(|_| anyhow::anyhow!("体积 \"{rest}\" 里的数字部分无法解析"))?;
+        .map_err(|_| anyhow::anyhow!(tr!("体积 \"{rest}\" 里的数字部分无法解析")))?;
     if num < 0.0 {
-        bail!("体积不能是负数：\"{rest}\"");
+        bail!(tr!("体积不能是负数：\"{rest}\""));
     }
 
     let multiplier: f64 = match unit_str.trim().to_ascii_lowercase().as_str() {
@@ -488,7 +495,9 @@ fn parse_size_bound(operand: &str) -> Result<SizeBound> {
         "k" | "kb" => 1024.0,
         "m" | "mb" => 1024.0 * 1024.0,
         "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
-        other => bail!("不认识的体积单位 \"{other}\"，只支持 kb / mb / gb（或省略按字节）"),
+        other => bail!(tr!(
+            "不认识的体积单位 \"{other}\"，只支持 kb / mb / gb（或省略按字节）"
+        )),
     };
 
     let bytes = (num * multiplier).round();

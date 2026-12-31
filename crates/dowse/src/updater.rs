@@ -55,7 +55,7 @@ struct ApplyCancelledError;
 
 impl std::fmt::Display for ApplyCancelledError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("增量更新批次已响应停止信号取消")
+        f.write_str(crate::i18n::tr_str("增量更新批次已响应停止信号取消"))
     }
 }
 
@@ -93,7 +93,8 @@ impl IndexUpdater {
         // 经由这个 updater，加载一次让运行期监听、对账整体尊重 rules.json
         // （无规则文件时加载到的就是默认值，行为不变）。
         crate::rules::load_active_rules(index_dir);
-        let index = Index::open_in_dir(&data_dir).context("打不开索引目录，先建一次索引再监听")?;
+        let index = Index::open_in_dir(&data_dir)
+            .context(crate::i18n::tr_str("打不开索引目录，先建一次索引再监听"))?;
         register_tokenizers(&index);
         let (_, fields) = build_schema();
         // 50MB 写缓冲：增量场景一批就几个到几千个文件，不用像全量重建那样开 200MB。
@@ -110,15 +111,15 @@ impl IndexUpdater {
     }
 
     fn writer_ref(&self) -> Result<&IndexWriter> {
-        self.writer
-            .as_ref()
-            .context("索引写入端尚未就绪（可能正在重试恢复）")
+        self.writer.as_ref().context(crate::i18n::tr_str(
+            "索引写入端尚未就绪（可能正在重试恢复）",
+        ))
     }
 
     fn writer_mut(&mut self) -> Result<&mut IndexWriter> {
-        self.writer
-            .as_mut()
-            .context("索引写入端尚未就绪（可能正在重试恢复）")
+        self.writer.as_mut().context(crate::i18n::tr_str(
+            "索引写入端尚未就绪（可能正在重试恢复）",
+        ))
     }
 
     fn open_fresh_writer(&self) -> Result<IndexWriter> {
@@ -137,7 +138,7 @@ impl IndexUpdater {
         Err(anyhow::Error::new(
             last_err.expect("WRITER_OPEN_RETRIES >= 1"),
         ))
-        .context("重新打开索引写入端失败")
+        .context(crate::i18n::tr_str("重新打开索引写入端失败"))
     }
 
     fn ensure_writer(&mut self) -> Result<()> {
@@ -404,7 +405,7 @@ impl IndexUpdater {
                         // 纯文本编辑批次不用为这个多写一次文件。
                         OcrQueue::for_index_dir(&index_dir)
                             .save()
-                            .context("保存 OCR 队列状态失败")
+                            .context(crate::i18n::tr_str("保存 OCR 队列状态失败"))
                     } else {
                         Ok(())
                     }
@@ -413,7 +414,7 @@ impl IndexUpdater {
                     this.writer_mut()?
                         .commit()
                         .map(|_| ())
-                        .context("增量提交失败")
+                        .context(crate::i18n::tr_str("增量提交失败"))
                 },
             )?;
             Ok(outcome)
@@ -664,7 +665,7 @@ impl IndexUpdater {
                     if touched_ocr_queue {
                         OcrQueue::for_index_dir(&index_dir)
                             .save()
-                            .context("保存 OCR 队列状态失败")
+                            .context(crate::i18n::tr_str("保存 OCR 队列状态失败"))
                     } else {
                         Ok(())
                     }
@@ -673,7 +674,7 @@ impl IndexUpdater {
                     this.writer_mut()?
                         .commit()
                         .map(|_| ())
-                        .context("增量补扫提交失败")
+                        .context(crate::i18n::tr_str("增量补扫提交失败"))
                 },
             )?;
             Ok((indexed, skipped, skipped_oversize))
@@ -787,7 +788,7 @@ impl IndexUpdater {
             if !applied.is_empty() {
                 this.writer_mut()?
                     .commit()
-                    .context("OCR 批量结果提交失败")?;
+                    .context(crate::i18n::tr_str("OCR 批量结果提交失败"))?;
             }
             Ok(applied)
         })
@@ -807,9 +808,8 @@ impl IndexUpdater {
                 Err(err) if attempt < WRITER_RETRIES && is_transient_writer_killed(&err) => {
                     crate::diag::log_warn(
                         "updater",
-                        format!(
-                            "索引写入端撞上瞬时的杀软扫描冲突（第 {attempt}/{WRITER_RETRIES} 次，\
-                             等待 {delay:?} 后重开写入端重试）: {err:#}"
+                        tr!(
+                            "索引写入端撞上瞬时的杀软扫描冲突（第 {attempt}/{WRITER_RETRIES} 次，等待 {delay:?} 后重开写入端重试）: {err:#}"
                         ),
                     );
                     std::thread::sleep(delay);
@@ -840,7 +840,7 @@ impl IndexUpdater {
                     drop(old_writer);
                     crate::diag::log_warn(
                         "updater",
-                        format!("旧写入端 rollback 失败，已丢弃并改用重开恢复: {rb_err:#}"),
+                        tr!("旧写入端 rollback 失败，已丢弃并改用重开恢复: {rb_err:#}"),
                     );
                     std::thread::sleep(WRITER_OPEN_RETRY_DELAY);
                     self.writer = Some(self.open_fresh_writer()?);
@@ -855,7 +855,7 @@ impl IndexUpdater {
         {
             crate::diag::log_warn(
                 "updater",
-                format!("重开写入端后清理残留段文件失败（继续重试）: {gc_err:#}"),
+                tr!("重开写入端后清理残留段文件失败（继续重试）: {gc_err:#}"),
             );
         }
         Ok(())

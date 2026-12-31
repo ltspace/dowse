@@ -1,0 +1,1643 @@
+# French texts of the dowse command line. See README.md in this folder.
+msgid ""
+msgstr ""
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. English: The index write lock is held by a running dowse-app or dowse watch. Use the desktop settings instead, or stop that process and try again
+msgid "索引写入锁正被后台常驻 dowse-app 或 dowse watch 占用；请通过桌面端设置操作，或先关闭后台监听进程后重试"
+msgstr "Le verrou d'écriture de l'index est détenu par dowse-app ou dowse watch. Passez par les réglages de l'app, ou fermez ce processus puis réessayez"
+
+#. English: Cannot find the user data directory
+msgid "拿不到用户数据目录"
+msgstr "Dossier de données utilisateur introuvable"
+
+#. English: Cannot open the index for writing. Run `dowse index <dir>` first to build an index, or `dowse roots rebuild` if the index version no longer matches after an upgrade
+msgid "打不开索引写入端，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`"
+msgstr "Impossible d'ouvrir l'index en écriture. Lancez d'abord `dowse index <dossier>` pour créer un index, ou `dowse roots rebuild` si la version de l'index ne correspond plus après une mise à jour"
+
+#. English: Refusing to write a temporary directory into the global Dowse index: {} For tests or sandboxes, set the environment variable DOWSE_INDEX_DIR=<isolated index dir>. To write to the global index anyway, add --force.
+msgid "拒绝将临时目录写入全局 Dowse 索引：{}\n测试或沙箱请显式设置环境变量 DOWSE_INDEX_DIR=<隔离索引目录>；\n如确实要写入全局索引，请追加 --force。"
+msgstr "Refus d'écrire un dossier temporaire dans l'index global de Dowse : {}\nPour un test ou un bac à sable, définissez la variable d'environnement DOWSE_INDEX_DIR=<dossier d'index isolé>.\nPour écrire quand même dans l'index global, ajoutez --force."
+
+#. English: Refusing to overwrite a global index with several folders: {} folders are registered, and `dowse index` would drop all of them except `{}`. To add a folder: dowse add "{}" To sync changes: dowse roots reconcile To rebuild all registered folders (e.g. after an upgrade): dowse roots rebuild For isolated tests, set: DOWSE_INDEX_DIR=<isolated index dir> To wipe and rebuild the global index anyway, add --force.
+msgid "拒绝覆盖全局多根目录索引：当前全局索引已注册 {} 个目录，执行 `dowse index` 会清空其余全部目录，仅保留 `{}`。\n新增目录请用：dowse add \"{}\"\n增量对账请用：dowse roots reconcile\n重建全部已注册目录（含版本升级后）请用：dowse roots rebuild\n隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n如确实要清空并重建全局索引，请追加 --force。"
+msgstr "Refus d'écraser un index global contenant plusieurs dossiers : {} dossiers sont enregistrés, et `dowse index` les retirerait tous sauf `{}`.\nPour ajouter un dossier : dowse add \"{}\"\nPour synchroniser les changements : dowse roots reconcile\nPour reconstruire tous les dossiers enregistrés (après une mise à jour par exemple) : dowse roots rebuild\nPour un test isolé, définissez : DOWSE_INDEX_DIR=<dossier d'index isolé>\nPour vider et reconstruire quand même l'index global, ajoutez --force."
+
+#. English: Refusing to replace the folder in the global index: `{existing_shown}` is registered, and `dowse index` would drop it in favor of `{shown}`. To add a folder: dowse add "{shown}" To sync changes: dowse roots reconcile To rebuild all registered folders (e.g. after an upgrade): dowse roots rebuild For isolated tests, set: DOWSE_INDEX_DIR=<isolated index dir> To overwrite and rebuild the global index anyway, add --force.
+msgid "拒绝覆盖全局索引已有根目录：当前全局索引已注册 `{existing_shown}`，执行 `dowse index` 会清空原目录并替换为 `{shown}`。\n新增目录请用：dowse add \"{shown}\"\n增量对账请用：dowse roots reconcile\n重建全部已注册目录（含版本升级后）请用：dowse roots rebuild\n隔离测试请设置：DOWSE_INDEX_DIR=<隔离索引目录>\n如确实要覆盖并重建全局索引，请追加 --force。"
+msgstr "Refus de remplacer le dossier de l'index global : `{existing_shown}` est enregistré, et `dowse index` le remplacerait par `{shown}`.\nPour ajouter un dossier : dowse add \"{shown}\"\nPour synchroniser les changements : dowse roots reconcile\nPour reconstruire tous les dossiers enregistrés (après une mise à jour par exemple) : dowse roots rebuild\nPour un test isolé, définissez : DOWSE_INDEX_DIR=<dossier d'index isolé>\nPour écraser et reconstruire quand même l'index global, ajoutez --force."
+
+#. English: Refusing to write a temporary directory into the global Dowse index: {} For tests or sandboxes, set the environment variable DOWSE_INDEX_DIR=<isolated index dir>.
+msgid "拒绝将临时目录写入全局 Dowse 索引：{}\n测试或沙箱请显式设置环境变量 DOWSE_INDEX_DIR=<隔离索引目录>。"
+msgstr "Refus d'écrire un dossier temporaire dans l'index global de Dowse : {}\nPour un test ou un bac à sable, définissez la variable d'environnement DOWSE_INDEX_DIR=<dossier d'index isolé>."
+
+#. English: Refusing to run a global `dowse watch` on an unregistered folder without an isolated DOWSE_INDEX_DIR: {shown} To add it to the global index, first run: dowse add "{shown}" To debug a temporary folder or run isolated tests, set: DOWSE_INDEX_DIR=<isolated index dir>
+msgid "拒绝在未设置隔离 DOWSE_INDEX_DIR 时对未注册目录启动全局 `dowse watch`：{shown}\n如需将其加入全局索引，请先执行：dowse add \"{shown}\"\n如为临时目录调试或隔离测试，请设置：DOWSE_INDEX_DIR=<隔离索引目录>"
+msgstr "Refus de lancer un `dowse watch` global sur un dossier non enregistré sans DOWSE_INDEX_DIR isolé : {shown}\nPour l'ajouter à l'index global, lancez d'abord : dowse add \"{shown}\"\nPour déboguer un dossier temporaire ou faire un test isolé, définissez : DOWSE_INDEX_DIR=<dossier d'index isolé>"
+
+#. English: limit (-n) must be greater than 0
+msgid "limit (-n) 必须大于 0"
+msgstr "limit (-n) doit être supérieur à 0"
+
+#. English: Target directory does not exist
+msgid "目标目录不存在"
+msgstr "Le dossier cible n'existe pas"
+
+#. English: Indexing: {}
+msgid "索引目标: {}"
+msgstr "Dossier à indexer : {}"
+
+#. English: Folder options: .gitignore={}, offline OCR={}
+msgid "根目录策略: .gitignore={}, 离线 OCR={}"
+msgstr "Options du dossier : .gitignore={}, OCR hors ligne={}"
+
+#. English:   Processed {}/{} files…
+msgid "  已处理 {}/{} 个文件…"
+msgstr "  {}/{} fichiers traités…"
+
+#. English:   Processed {} files…
+msgid "  已处理 {} 个文件…"
+msgstr "  {} fichiers traités…"
+
+#. English: Done: {} files indexed, {} skipped ({} over the size limit), in {:.1}s
+msgid "完成: 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s"
+msgstr "Terminé : {} fichiers indexés, {} ignorés (dont {} trop volumineux), en {:.1} s"
+
+#. English: Done: {} files indexed, {} skipped, in {:.1}s
+msgid "完成: 收录 {} 个文件, 跳过 {} 个, 用时 {:.1}s"
+msgstr "Terminé : {} fichiers indexés, {} ignorés, en {:.1} s"
+
+#. English: The query cannot be empty. Usage: dowse search <word> [more words…]
+msgid "查询词不能为空，用法：dowse search <词> [更多词…]"
+msgstr "La recherche ne peut pas être vide. Utilisation : dowse search <mot> [autres mots…]"
+
+#. English: Unknown sort order "{raw}", using relevance instead.
+msgid "未知的排序方式 \"{raw}\"，已回退到相关性排序。"
+msgstr "Ordre de tri inconnu \"{raw}\", tri par pertinence utilisé à la place."
+
+#. English: No results. The index contains {} documents.
+msgid "没搜到。索引里共 {} 篇文档。"
+msgstr "Aucun résultat. L'index contient {} documents."
+
+#. English: Adding folder: {}
+msgid "增量补扫新根: {}"
+msgstr "Ajout du dossier : {}"
+
+#. English: Done: {} files added, {} skipped ({} over the size limit), in {:.1}s
+msgid "完成: 新增收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s"
+msgstr "Terminé : {} fichiers ajoutés, {} ignorés (dont {} trop volumineux), en {:.1} s"
+
+#. English: Done: {} files added, {} skipped, in {:.1}s
+msgid "完成: 新增收录 {} 个文件, 跳过 {} 个, 用时 {:.1}s"
+msgstr "Terminé : {} fichiers ajoutés, {} ignorés, en {:.1} s"
+
+#. English: No OCR language pack found, skipping text recognition (text in screenshots and images will not be indexed).
+msgid "未检测到可用的 OCR 语言包，跳过图片文字识别（截图/图片文字不会被索引）。"
+msgstr "Aucun module linguistique OCR trouvé : la reconnaissance de texte est ignorée (le texte des captures et des images ne sera pas indexé)."
+
+#. English: OCR done: {} images recognized, {} failed
+msgid "OCR 完成: 识别 {} 张图片，{} 张失败"
+msgstr "OCR terminé : {} images reconnues, {} en échec"
+
+#. English: OCR done: {} images recognized
+msgid "OCR 完成: 识别 {} 张图片"
+msgstr "OCR terminé : {} images reconnues"
+
+#. English: Failed to start the tokio runtime
+msgid "起 tokio runtime 失败"
+msgstr "Échec du démarrage du runtime tokio"
+
+#. English: Failed to start the MCP server
+msgid "MCP server 启动失败"
+msgstr "Échec du démarrage du serveur MCP"
+
+#. English: The MCP server stopped unexpectedly
+msgid "MCP server 异常退出"
+msgstr "Le serveur MCP s'est arrêté de façon inattendue"
+
+#. English: Cannot read the index status. Run `dowse index <dir>` first to build an index, or `dowse roots rebuild` if the index version no longer matches after an upgrade
+msgid "读不到索引状态，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`"
+msgstr "Impossible de lire l'état de l'index. Lancez d'abord `dowse index <dossier>` pour créer un index, ou `dowse roots rebuild` si la version de l'index ne correspond plus après une mise à jour"
+
+#. English: Index location: {}
+msgid "索引位置: {}"
+msgstr "Emplacement de l'index : {}"
+
+#. English: Documents: {}
+msgid "文档总数: {}"
+msgstr "Documents : {}"
+
+#. English: Size on disk: {}
+msgid "落盘体积: {}"
+msgstr "Taille sur le disque : {}"
+
+#. English: just now
+msgid "刚刚"
+msgstr "à l'instant"
+
+#. English: Last updated: {ago}
+msgid "最近更新: {ago}"
+msgstr "Dernière mise à jour : {ago}"
+
+#. English: Registered folders: (none)
+msgid "已注册根目录: (无)"
+msgstr "Dossiers enregistrés : (aucun)"
+
+#. English: Registered folders:
+msgid "已注册根目录:"
+msgstr "Dossiers enregistrés :"
+
+#. English: Index rules:
+msgid "索引规则:"
+msgstr "Règles d'indexation :"
+
+#. English: on
+msgid "开"
+msgstr "oui"
+
+#. English: off
+msgid "关"
+msgstr "non"
+
+#. English: Dry run: {}  (took {} ms)
+msgid "干跑体检: {}  (用时 {} ms)"
+msgstr "Estimation à blanc : {}  (en {} ms)"
+
+#. English: Options used: .gitignore={}, offline OCR={}, oversized plain text={}
+msgid "生效预演策略: .gitignore={}, 离线 OCR={}, 超限纯文本={}"
+msgstr "Options appliquées : .gitignore={}, OCR hors ligne={}, texte brut trop volumineux={}"
+
+#. English: skipped
+msgid "直接跳过"
+msgstr "ignoré"
+
+#. English: first {} KB only
+msgid "仅索前 {} KB"
+msgstr "{} premiers Ko seulement"
+
+#. English:  Would be indexed:
+msgid "\n预计收录:"
+msgstr "\nSerait indexé :"
+
+#. English:   Plain text/code (full text): {} ({})
+msgid "  纯文本/代码(全文): {} 个 ({})"
+msgstr "  Texte brut/code (texte complet) : {} ({})"
+
+#. English:   Oversized plain text (beginning only): {} (original {})
+msgid "  超限纯文本(仅头部): {} 个 (原始 {})"
+msgstr "  Texte brut trop volumineux (début seulement) : {} (taille d'origine {})"
+
+#. English:   Documents (PDF/Office/ipynb): {} ({})
+msgid "  文档(PDF/Office/ipynb): {} 个 ({})"
+msgstr "  Documents (PDF/Office/ipynb) : {} ({})"
+
+#. English:   Images (to OCR): {} ({})
+msgid "  图片(待 OCR): {} 张 ({})"
+msgstr "  Images (à passer à l'OCR) : {} ({})"
+
+#. English:   Estimated index size: ~{}  |  Estimated OCR time: ~{} s
+msgid "  粗估索引体积: ~{}  |  预估 OCR 耗时: ~{} s"
+msgstr "  Taille estimée de l'index : ~{}  |  Durée estimée de l'OCR : ~{} s"
+
+#. English:  Filtered out:
+msgid "\n自动过滤统计:"
+msgstr "\nÉléments filtrés :"
+
+#. English:   Excluded folders: {} | ignored folders: {} | ignored files: {}
+msgid "  排除目录: {} 个 | ignore 目录: {} 个 | ignore 文件: {} 个"
+msgstr "  Dossiers exclus : {} | dossiers ignorés : {} | fichiers ignorés : {}"
+
+#. English:   Excluded extensions: {} | secrets firewall: {} | cloud placeholders: {} | too large: {} | images skipped (OCR off): {} | other unsupported types: {}
+msgid "  排除扩展名: {} 个 | 凭据防火墙: {} 个 | 云盘占位: {} 个 | 超限: {} 个 | 关 OCR 跳过图片: {} 张 | 其它非索引类型: {} 个"
+msgstr "  Extensions exclues : {} | fichiers sensibles : {} | fichiers cloud non téléchargés : {} | trop volumineux : {} | images ignorées (OCR désactivé) : {} | autres types non pris en charge : {}"
+
+#. English:  Subfolders with the most files (Top {}):
+msgid "\n文件最多子目录 (Top {}):"
+msgstr "\nSous-dossiers contenant le plus de fichiers (Top {}) :"
+
+#. English:   {:>6} files ({:>8}, {:>4} images)  {}
+msgid "  {:>6} 文件 ({:>8}, {:>4} 图)  {}"
+msgstr "  {:>6} fichiers ({:>8}, {:>4} images)  {}"
+
+#. English:  Subfolders with the most images (Top {}):
+msgid "\n图片最多子目录 (Top {}):"
+msgstr "\nSous-dossiers contenant le plus d'images (Top {}) :"
+
+#. English:   {:>6} images  ({:>6} files)  {}
+msgid "  {:>6} 图  ({:>6} 文件)  {}"
+msgstr "  {:>6} images  ({:>6} fichiers)  {}"
+
+#. English:  Largest indexable files (Top {}):
+msgid "\n最大可收录文件 (Top {}):"
+msgstr "\nPlus gros fichiers indexables (Top {}) :"
+
+#. English:  Main extensions: {}
+msgid "\n主要扩展名分布: {}"
+msgstr "\nPrincipales extensions : {}"
+
+#. English:  If this looks right, run: dowse add "{}" --gitignore {} --ocr {}
+msgid "\n确认无误后可执行: dowse add \"{}\" --gitignore {} --ocr {}"
+msgstr "\nSi tout vous convient, lancez : dowse add \"{}\" --gitignore {} --ocr {}"
+
+#. English: Pass at least one of --gitignore <true|false>, --ocr <true|false> or --reconcile
+msgid "请至少传入 --gitignore <true|false>、--ocr <true|false> 或 --reconcile"
+msgstr "Indiquez au moins --gitignore <true|false>, --ocr <true|false> ou --reconcile"
+
+#. English: Cannot read the registered folders. Run `dowse index <dir>` first to build an index, or `dowse roots rebuild` if the index version no longer matches after an upgrade
+msgid "读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`"
+msgstr "Impossible de lire les dossiers enregistrés. Lancez d'abord `dowse index <dossier>` pour créer un index, ou `dowse roots rebuild` si la version de l'index ne correspond plus après une mise à jour"
+
+#. English: {} is not a registered folder
+msgid "目录 {} 不是已注册的索引根"
+msgstr "{} n'est pas un dossier enregistré"
+
+#. English: Folder options updated: {}  [.gitignore={}, OCR={}]
+msgid "已更新根目录策略: {}  [.gitignore={}, OCR={}]"
+msgstr "Options du dossier mises à jour : {}  [.gitignore={}, OCR={}]"
+
+#. English: Sync done: {} added / {} updated / {} removed
+msgid "对账完成: 新增 {} / 更新 {} / 清理 {}"
+msgstr "Synchronisation terminée : {} ajoutés / {} mis à jour / {} retirés"
+
+#. English: Tip: add `--reconcile`, or run `dowse add "{}"` again, to update existing files now.
+msgid "提示: 可加 `--reconcile` 或重跑 `dowse add \"{}\"` 立刻同步存量文件。"
+msgstr "Conseil : ajoutez `--reconcile`, ou relancez `dowse add \"{}\"`, pour mettre à jour les fichiers existants tout de suite."
+
+#. English: Folder removed: {} ({} documents deleted from the index)
+msgid "已移除根目录: {}（清理文档 {} 篇）"
+msgstr "Dossier retiré : {} ({} documents supprimés de l'index)"
+
+#. English: Warning: this folder is offline. It stays registered but was not indexed: {} (run `dowse roots reconcile` once it is back)
+msgid "警告: 目录当前离线，已保留注册但未收录: {}（恢复后运行 `dowse roots reconcile`）"
+msgstr "Avertissement : ce dossier est hors ligne. Il reste enregistré mais n'a pas été indexé : {} (lancez `dowse roots reconcile` à son retour)"
+
+#. English: Rebuild done: {} folders, {} files indexed, {} skipped ({} over the size limit), in {:.1}s
+msgid "重建完成: {} 个根目录, 收录 {} 个文件, 跳过 {} 个（其中 {} 个因体积超限）, 用时 {:.1}s"
+msgstr "Reconstruction terminée : {} dossiers, {} fichiers indexés, {} ignorés (dont {} trop volumineux), en {:.1} s"
+
+#. English: Sync done: {}  [{} added / {} updated / {} removed]
+msgid "对账完成: {}  [新增 {} / 更新 {} / 清理 {}]"
+msgstr "Synchronisation terminée : {}  [{} ajoutés / {} mis à jour / {} retirés]"
+
+#. English: Warning: failed to clean up orphaned documents: {err:#}
+msgid "警告: 孤儿文档清理失败: {err:#}"
+msgstr "Avertissement : échec du nettoyage des documents orphelins : {err:#}"
+
+#. English: Warning: skipping missing folder {} (remove it with `dowse roots remove`)
+msgid "警告: 跳过不存在的根目录 {}（可用 `dowse roots remove` 移除）"
+msgstr "Avertissement : dossier introuvable ignoré {} (à retirer avec `dowse roots remove`)"
+
+#. English:   {}  [{} added / {} updated / {} removed]
+msgid "  {}  [新增 {} / 更新 {} / 清理 {}]"
+msgstr "  {}  [{} ajoutés / {} mis à jour / {} retirés]"
+
+#. English: Warning: failed to sync {}: {err:#}
+msgid "警告: 对账 {} 失败: {err:#}"
+msgstr "Avertissement : échec de la synchronisation de {} : {err:#}"
+
+#. English: Full sync done ({} folders, {} missing and skipped): {} added / {} updated / {} removed in total
+msgid "全量对账完成 ({} 个根目录，跳过缺失 {} 个): 合计 新增 {} / 更新 {} / 清理 {}"
+msgstr "Synchronisation complète terminée ({} dossiers, {} introuvables et ignorés) : au total {} ajoutés / {} mis à jour / {} retirés"
+
+#. English: Current index rules:
+msgid "当前索引规则:"
+msgstr "Règles d'indexation actuelles :"
+
+#. English: Rules updated:
+msgid "规则已更新:"
+msgstr "Règles mises à jour :"
+
+#. English:  Note: rebuild the index (dowse index <dir>, or dowse roots rebuild) for rule changes to take full effect. Files already in the index are not re-evaluated automatically.
+msgid "\n提示: 规则修改后需要重建索引（dowse index <目录>）才能完全生效——已在索引里的文件不会被自动重新评估。"
+msgstr "\nRemarque : reconstruisez l'index (dowse index <dossier>, ou dowse roots rebuild) pour que les nouvelles règles s'appliquent entièrement. Les fichiers déjà indexés ne sont pas réévalués automatiquement."
+
+#. English: Built-in rule presets:
+msgid "内置规则预设:"
+msgstr "Préréglages intégrés :"
+
+#. English:  Show details: dowse rules preset show <name>
+msgid "\n查看详情: dowse rules preset show <名称>"
+msgstr "\nVoir le détail : dowse rules preset show <nom>"
+
+#. English: Apply a preset: dowse rules preset apply <name> [--merge]
+msgid "套用预设: dowse rules preset apply <名称> [--merge]"
+msgstr "Appliquer un préréglage : dowse rules preset apply <nom> [--merge]"
+
+#. English: No built-in preset named "{name}". Run `dowse rules preset list` to see the available names
+msgid "未找到内置预设 \"{name}\"，运行 `dowse rules preset list` 查看可用名称"
+msgstr "Aucun préréglage intégré nommé \"{name}\". Lancez `dowse rules preset list` pour voir les noms disponibles"
+
+#. English: Shareable preset exported from local Dowse index rules
+msgid "从本地 Dowse 索引规则导出的可分享预设"
+msgstr "Préréglage à partager, exporté depuis les règles d'indexation locales de Dowse"
+
+#. English: Preset exported to: {}
+msgid "已导出预设到: {}"
+msgstr "Préréglage exporté vers : {}"
+
+#. English: {} preset [{}]: {}
+msgid "已{}预设 [{}]: {}"
+msgstr "{} le préréglage [{}] : {}"
+
+#. English: Merged
+msgid "合并"
+msgstr "Fusion effectuée avec"
+
+#. English: Applied
+msgid "套用"
+msgstr "Règles remplacées par"
+
+#. English:  Suggested options when adding folders: --gitignore {} --ocr {}
+msgid "\n建议新增目录时搭配根策略: --gitignore {} --ocr {}"
+msgstr "\nOptions conseillées pour ajouter des dossiers : --gitignore {} --ocr {}"
+
+#. English: (none)
+msgid "(无)"
+msgstr "(aucun)"
+
+#. English:   Excluded folders: {}
+msgid "  排除目录: {}"
+msgstr "  Dossiers exclus : {}"
+
+#. English:   Excluded extensions: {}
+msgid "  排除扩展名: {}"
+msgstr "  Extensions exclues : {}"
+
+#. English:   Global ignore patterns: {}
+msgid "  全局忽略模式: {}"
+msgstr "  Motifs ignorés partout : {}"
+
+#. English:   Extra text extensions: {}
+msgid "  追加文本扩展名: {}"
+msgstr "  Extensions texte ajoutées : {}"
+
+#. English:   Max file size: {} MB
+msgid "  单文件体积上限: {} MB"
+msgstr "  Taille maximale par fichier : {} Mo"
+
+#. English:   Max plain text size: {mb} MB
+msgid "  纯文本体积上限: {mb} MB"
+msgstr "  Taille maximale du texte brut : {mb} Mo"
+
+#. English:   Max plain text size: same as max file size ({} MB)
+msgid "  纯文本体积上限: 跟随单文件上限 ({} MB)"
+msgstr "  Taille maximale du texte brut : comme la taille par fichier ({} Mo)"
+
+#. English:   Oversized plain text: skipped
+msgid "  超限纯文本处理: 直接跳过"
+msgstr "  Texte brut trop volumineux : ignoré"
+
+#. English:   Oversized plain text: only the first {} KB are indexed
+msgid "  超限纯文本处理: 仅索引前 {} KB"
+msgstr "  Texte brut trop volumineux : seuls les {} premiers Ko sont indexés"
+
+#. English:   Skip cloud files not downloaded: {}
+msgid "  跳过云盘未下载文件: {}"
+msgstr "  Ignorer les fichiers cloud non téléchargés : {}"
+
+#. English: on
+msgid "开启"
+msgstr "oui"
+
+#. English: off
+msgid "关闭"
+msgstr "non"
+
+#. English:   Honor .gitignore / .dowseignore: {}
+msgid "  尊重 .gitignore / .dowseignore: {}"
+msgstr "  Respecter .gitignore / .dowseignore : {}"
+
+#. English: .dowseignore only
+msgid "仅 .dowseignore"
+msgstr ".dowseignore seulement"
+
+#. English: {s} seconds ago
+msgid "{s} 秒前"
+msgstr "il y a {s} secondes"
+
+#. English: {} minutes ago
+msgid "{} 分钟前"
+msgstr "il y a {} minutes"
+
+#. English: {} hours ago
+msgid "{} 小时前"
+msgstr "il y a {} heures"
+
+#. English: {} days ago
+msgid "{} 天前"
+msgstr "il y a {} jours"
+
+#. English: The index has no registered folders. Run `dowse index <dir>` first
+msgid "索引里没有已注册的根目录，先跑 `dowse index <目录>`"
+msgstr "L'index ne contient aucun dossier enregistré. Lancez d'abord `dowse index <dossier>`"
+
+#. English: Watching:
+msgid "监听目录："
+msgstr "Dossiers surveillés :"
+
+#. English: Press Ctrl+C to quit. 
+msgid "按 Ctrl+C 退出。\n"
+msgstr "Appuyez sur Ctrl+C pour quitter.\n"
+
+#. English:  Ctrl+C received, stopping…
+msgid "\n收到 Ctrl+C，正在停止监听…"
+msgstr "\nCtrl+C reçu, arrêt en cours…"
+
+#. English: Failed to install the Ctrl+C handler
+msgid "安装 Ctrl+C 处理器失败"
+msgstr "Échec de l'installation du gestionnaire Ctrl+C"
+
+#. English: OCR queue: {pending} images left
+msgid "OCR 队列剩余 {pending} 张待识别"
+msgstr "File OCR : {pending} images restantes"
+
+#. English:   event  {ev:?}
+msgid "  事件  {ev:?}"
+msgstr "  événement  {ev:?}"
+
+#. English: Batch committed: {batch_size} changes → {} indexed / {} removed / {} skipped
+msgid "提交一批：{batch_size} 项 → 收录 {} / 删除 {} / 跳过 {}"
+msgstr "Lot enregistré : {batch_size} changements → {} indexés / {} retirés / {} ignorés"
+
+#. English: Commit failed (requeued, will retry shortly): {err}
+msgid "提交失败（已退回队列，下个窗口重试）：{err}"
+msgstr "Échec de l'enregistrement (remis en file, nouvel essai sous peu) : {err}"
+
+#. English: Stopped watching.
+msgid "监听已停止。"
+msgstr "Surveillance arrêtée."
+
+#. English: Slow text extraction ({}ms, {} bytes): {}
+msgid "单文件抽取耗时较长 ({}ms, {} bytes): {}"
+msgstr "Extraction de texte lente ({} ms, {} octets) : {}"
+
+#. English: Cannot delete directory {} yet, a handle is still open (retry {attempt}/{REMOVE_DIR_ALL_RETRIES} in {delay:?}): {err}
+msgid "删除目录 {} 遇到句柄未释放（第 {attempt}/{REMOVE_DIR_ALL_RETRIES} 次重试前等待 {delay:?}）: {err}"
+msgstr "Suppression du dossier {} encore impossible, un accès est toujours ouvert (essai {attempt}/{REMOVE_DIR_ALL_RETRIES} dans {delay:?}) : {err}"
+
+#. English: Failed to snapshot the USN cursor ({volume}), not using the MFT fast path: {err:#}
+msgid "拍 USN 游标快照失败（{volume}），MFT 快速路径整体回退: {err:#}"
+msgstr "Échec de la capture du curseur USN ({volume}), voie rapide MFT abandonnée : {err:#}"
+
+#. English: Fast MFT enumeration failed ({volume}), falling back to walking directories: {err:#}
+msgid "MFT 快速枚举失败（{volume}），回退到目录遍历: {err:#}"
+msgstr "Échec de l'énumération rapide MFT ({volume}), retour au parcours des dossiers : {err:#}"
+
+#. English: Fast MFT enumeration ({volume}): {} records on the volume, {} inside the indexed folders
+msgid "MFT 快速枚举（{volume}）：整卷扫到 {} 条记录，落在监听根内 {} 条"
+msgstr "Énumération rapide MFT ({volume}) : {} enregistrements sur le volume, {} dans les dossiers indexés"
+
+#. English: Cannot open the new index for validation: {}
+msgid "暂存索引代际校验打开失败: {}"
+msgstr "Impossible d'ouvrir le nouvel index pour le valider : {}"
+
+#. English: Cannot create a reader for the new index
+msgid "暂存索引代际创建只读 reader 失败"
+msgstr "Impossible de créer un lecteur pour le nouvel index"
+
+#. English: The new index has the wrong number of documents (expected {}, found {})
+msgid "暂存索引代际文档数校验不一致（期望 {}，实际 {}）"
+msgstr "Le nouvel index n'a pas le bon nombre de documents (attendu {}, trouvé {})"
+
+#. English: Directory does not exist: {}
+msgid "目录不存在: {}"
+msgstr "Le dossier n'existe pas : {}"
+
+#. English: No folders are registered
+msgid "当前没有已注册的索引目录"
+msgstr "Aucun dossier n'est enregistré"
+
+#. English: All registered folders are offline or missing, cannot rebuild the index
+msgid "已注册的索引目录当前均离线或不存在，无法重建索引"
+msgstr "Tous les dossiers enregistrés sont hors ligne ou introuvables, impossible de reconstruire l'index"
+
+#. English: The rebuild was interrupted by a temporary write failure (attempt {attempt}/{REBUILD_RETRIES}, often caused by antivirus/EDR scanning new files). Retrying from scratch in {delay:?}, the current index is unaffected: {err:#}
+msgid "全量重建撞上瞬时的索引写入中断（第 {attempt}/{REBUILD_RETRIES} 次，常见于杀毒/EDR 软件实时扫描新建文件），等待 {delay:?} 后在新暂存代际重试（现役索引未受影响）: {err:#}"
+msgstr "La reconstruction a été interrompue par un échec d'écriture temporaire (essai {attempt}/{REBUILD_RETRIES}, souvent dû à un antivirus/EDR qui analyse les nouveaux fichiers). Nouvel essai complet dans {delay:?}, l'index actuel n'est pas touché : {err:#}"
+
+#. English: Failed to clear the temporary index directory
+msgid "清理暂存索引目录失败"
+msgstr "Échec du nettoyage du dossier d'index temporaire"
+
+#. English: Failed to create the temporary index directory: {}
+msgid "创建暂存索引目录失败: {}"
+msgstr "Échec de la création du dossier d'index temporaire : {}"
+
+#. English: Failed to initialize the temporary index: {}
+msgid "初始化暂存索引失败: {}"
+msgstr "Échec de l'initialisation de l'index temporaire : {}"
+
+#. English: Failed to commit the index
+msgid "索引提交失败"
+msgstr "Échec de l'enregistrement de l'index"
+
+#. English: Failed while waiting for the index merge threads
+msgid "等待索引合并线程退出失败"
+msgstr "Échec pendant l'attente de la fusion de l'index"
+
+#. English: Failed to save the OCR queue
+msgid "保存 OCR 队列状态失败"
+msgstr "Échec de la sauvegarde de la file OCR"
+
+#. English: Failed to activate the new index: {}
+msgid "激活新索引代际失败: {}"
+msgstr "Échec de l'activation du nouvel index : {}"
+
+#. English: Target directory does not exist: {}
+msgid "目标目录不存在: {}"
+msgstr "Le dossier cible n'existe pas : {}"
+
+#. English: Cannot read the index metadata {}. The index may be outdated or damaged, please rebuild it
+msgid "读不到索引元数据 {}——索引可能是旧版本或已损坏，请重建索引"
+msgstr "Impossible de lire les métadonnées de l'index {}. L'index est peut-être ancien ou endommagé, reconstruisez-le"
+
+#. English: Cannot parse the index metadata, please rebuild the index
+msgid "索引元数据解析失败，请重建索引"
+msgstr "Métadonnées de l'index illisibles, reconstruisez l'index"
+
+#. English: The index write lock is held by a background watcher or the desktop app (LockBusy): {}
+msgid "索引写入锁正被后台监听或桌面端进程占用 (LockBusy): {}"
+msgstr "Le verrou d'écriture de l'index est détenu par une surveillance en arrière-plan ou par l'app (LockBusy) : {}"
+
+#. English: Failed to open the index write lock file: {}
+msgid "打开索引写入锁文件失败: {}"
+msgstr "Échec de l'ouverture du fichier de verrou d'écriture : {}"
+
+#. English: Timed out waiting for the index metadata lock: {}
+msgid "等待索引元数据互斥锁超时: {}"
+msgstr "Délai dépassé en attendant le verrou des métadonnées de l'index : {}"
+
+#. English: Failed to open the index metadata lock file: {}
+msgid "打开索引元数据互斥锁文件失败: {}"
+msgstr "Échec de l'ouverture du fichier de verrou des métadonnées : {}"
+
+#. English: Failed to create the temporary file: {}
+msgid "创建原子写临时文件失败: {}"
+msgstr "Échec de la création du fichier temporaire : {}"
+
+#. English: Failed to write the temporary file: {}
+msgid "写入原子写临时文件失败: {}"
+msgstr "Échec de l'écriture du fichier temporaire : {}"
+
+#. English: Failed to flush the temporary file: {}
+msgid "刷新原子写临时文件失败: {}"
+msgstr "Échec de la synchronisation du fichier temporaire : {}"
+
+#. English: Failed to replace the file: {}
+msgid "原子替换文件失败: {}"
+msgstr "Échec du remplacement du fichier : {}"
+
+#. English: Failed to replace the index metadata
+msgid "原子替换索引元数据失败"
+msgstr "Échec du remplacement des métadonnées de l'index"
+
+#. English: Invalid generation id in the index metadata: "{gen_id}", please rebuild the index
+msgid "索引元数据中的代际标识无效: \"{gen_id}\"，请重建索引"
+msgstr "Identifiant de génération invalide dans les métadonnées : \"{gen_id}\", reconstruisez l'index"
+
+#. English: Cannot delete the old index {} yet (it may still be in use), will retry later: {err}
+msgid "清理旧索引代际 {} 暂未成功（可能仍有读取句柄），稍后重试: {err}"
+msgstr "Suppression de l'ancien index {} encore impossible (il est peut-être utilisé), nouvel essai plus tard : {err}"
+
+#. English: Failed to save the USN cursor (could not get the metadata lock, {volume}): {err:#}
+msgid "持久化 USN 游标失败（获取元数据锁失败，{volume}）: {err:#}"
+msgstr "Échec de la sauvegarde du curseur USN (verrou des métadonnées indisponible, {volume}) : {err:#}"
+
+#. English: Failed to save the USN cursor (cannot read the index metadata, {volume}): {err:#}
+msgid "持久化 USN 游标失败（读不到索引元数据，{volume}）: {err:#}"
+msgstr "Échec de la sauvegarde du curseur USN (métadonnées de l'index illisibles, {volume}) : {err:#}"
+
+#. English: Failed to save the USN cursor ({volume}): {err:#}
+msgid "持久化 USN 游标失败（{volume}）: {err:#}"
+msgstr "Échec de la sauvegarde du curseur USN ({volume}) : {err:#}"
+
+#. English: Ignored a USN cursor from an older index generation (expected {:?}, current {:?}, volume {volume})
+msgid "拒绝旧代际 USN 游标覆盖新代际（期望 {:?}，当前 {:?}，卷 {volume}）"
+msgstr "Curseur USN d'une ancienne génération de l'index ignoré (attendue {:?}, actuelle {:?}, volume {volume})"
+
+#. English: The index uses schema version {}, but this program needs {}. Please rebuild it: choose "Rebuild all folders" in the desktop app, or run `dowse roots rebuild`. All registered folders are kept.
+msgid "索引 schema 版本是 {}，当前程序需要 {}——字段定义已升级，请重建索引（在桌面端点「重建全部目录」，或运行 `dowse roots rebuild`，会保留全部已注册目录）。"
+msgstr "L'index utilise la version de schéma {}, mais ce programme attend la version {}. Reconstruisez-le : choisissez « Rebuild all folders » dans l'app, ou lancez `dowse roots rebuild`. Tous les dossiers enregistrés sont conservés."
+
+#. English: Failed to read the index metadata {} (stopped to avoid overwriting the existing index)
+msgid "读取索引元数据失败 {}（为避免覆盖已有索引，操作已中止）"
+msgstr "Échec de la lecture des métadonnées de l'index {} (arrêt pour ne pas écraser l'index existant)"
+
+#. English: Failed to read the index metadata {} (stopped to avoid overwriting the registered folders)
+msgid "读取索引元数据失败 {}（为避免覆盖已有根目录配置，操作已中止）"
+msgstr "Échec de la lecture des métadonnées de l'index {} (arrêt pour ne pas écraser les dossiers enregistrés)"
+
+#. English: The index metadata is damaged or has no roots field: {}
+msgid "索引元数据 JSON 损坏或缺少 roots 字段: {}"
+msgstr "Les métadonnées de l'index sont endommagées ou sans champ roots : {}"
+
+#. English: Failed to read the index metadata {}
+msgid "读取索引元数据失败 {}"
+msgstr "Échec de la lecture des métadonnées de l'index {}"
+
+#. English: The folder options in the index metadata are damaged: {}
+msgid "索引元数据里的根目录策略已损坏: {}"
+msgstr "Les options des dossiers dans les métadonnées de l'index sont endommagées : {}"
+
+#. English: {} is already a registered folder
+msgid "目录 {} 已经是索引根，不用重复添加"
+msgstr "{} est déjà un dossier enregistré"
+
+#. English: {} is inside the registered folder {}. Nested folders are not allowed
+msgid "目录 {} 是已有根 {} 的子目录，不允许嵌套添加"
+msgstr "{} se trouve dans le dossier enregistré {}. Les dossiers imbriqués ne sont pas autorisés"
+
+#. English: {} contains the registered folder {}. Nested folders are not allowed
+msgid "目录 {} 是已有根 {} 的父目录，不允许嵌套添加"
+msgstr "{} contient le dossier enregistré {}. Les dossiers imbriqués ne sont pas autorisés"
+
+#. English: Failed to open the volume: {e}
+msgid "打开卷句柄失败: {e}"
+msgstr "Échec de l'ouverture du volume : {e}"
+
+#. English: Failed to resolve the FRN of the folder: {}
+msgid "解析监听根的 FRN 失败: {}"
+msgstr "Échec de la résolution du FRN du dossier : {}"
+
+#. English: FSCTL_ENUM_USN_DATA failed: {err}
+msgid "FSCTL_ENUM_USN_DATA 失败: {err}"
+msgstr "Échec de FSCTL_ENUM_USN_DATA : {err}"
+
+#. English: Failed to open the handle: {e}
+msgid "打开句柄失败: {e}"
+msgstr "Échec de l'ouverture du descripteur : {e}"
+
+#. English: Failed to query file information: {e}
+msgid "查询文件信息失败: {e}"
+msgstr "Échec de la lecture des informations du fichier : {e}"
+
+#. English: limit must be greater than 0
+msgid "limit 必须大于 0"
+msgstr "limit doit être supérieur à 0"
+
+#. English: multi_search accepts at most {} queries, got {}
+msgid "multi_search 最多支持 {} 路子查询，当前传入 {} 路"
+msgstr "multi_search accepte au plus {} recherches, {} reçues"
+
+#. English: multi_search needs at least 1 non-empty query
+msgid "multi_search 至少需要 1 个非空查询词"
+msgstr "multi_search a besoin d'au moins 1 recherche non vide"
+
+#. English: The OCR task was cancelled
+msgid "OCR 任务已响应停止信号取消"
+msgstr "La tâche OCR a été annulée"
+
+#. English: Invalid image size (zero-length side: raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})
+msgid "图片像素尺寸非法（存在 0 边长: raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h}）"
+msgstr "Taille d'image invalide (côté nul : raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+
+#. English: An image side exceeds the safety limit {MAX_OCR_IMAGE_DIMENSION} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})
+msgid "图片单边像素超过安全上限 {MAX_OCR_IMAGE_DIMENSION} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+msgstr "Un côté de l'image dépasse la limite de sécurité {MAX_OCR_IMAGE_DIMENSION} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+
+#. English: The image pixel count exceeds the safety limit {MAX_OCR_IMAGE_PIXELS} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})
+msgid "图片总像素超过安全上限 {MAX_OCR_IMAGE_PIXELS} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+msgstr "Le nombre de pixels de l'image dépasse la limite de sécurité {MAX_OCR_IMAGE_PIXELS} (raw={raw_w}x{raw_h}, oriented={oriented_w}x{oriented_h})"
+
+#. English: {} (WinRT operation timed out after 30s)
+msgid "{}（等待 WinRT 异步操作超过 30s 超时）"
+msgstr "{} (opération WinRT interrompue après 30 s)"
+
+#. English: Failed to create the OCR engine (there may be no language pack): {e}
+msgid "创建 OCR 引擎失败（可能没有任何语言包）: {e}"
+msgstr "Échec de la création du moteur OCR (aucun module linguistique, peut-être) : {e}"
+
+#. English: Failed to open the {label} file {}
+msgid "打开{label}失败 {}"
+msgstr "Échec de l'ouverture du fichier {label} {}"
+
+#. English: Failed to read the {label} file metadata {}
+msgid "读取{label}元数据失败 {}"
+msgstr "Échec de la lecture des métadonnées du fichier {label} {}"
+
+#. English: The {label} file is over the size limit: {} ({len} bytes)
+msgid "{label}体积超过上限 {} ({len} bytes)"
+msgstr "Le fichier {label} dépasse la taille limite : {} ({len} octets)"
+
+#. English: Failed to read the {label} file {}
+msgid "读取{label}字节失败 {}"
+msgstr "Échec de la lecture du fichier {label} {}"
+
+#. English: The {label} file is over the size limit: {}
+msgid "{label}体积超过上限 {}"
+msgstr "Le fichier {label} dépasse la taille limite : {}"
+
+#. English: image
+msgid "图片"
+msgstr "image"
+
+#. English: Failed to create the in-memory image stream {}
+msgid "创建图片内存流失败 {}"
+msgstr "Échec de la création du flux mémoire de l'image {}"
+
+#. English: Failed to decode the image {}
+msgid "解码图片失败 {}"
+msgstr "Échec du décodage de l'image {}"
+
+#. English: Failed to read the image width {}: {e}
+msgid "读取图片宽度失败 {}: {e}"
+msgstr "Échec de la lecture de la largeur de l'image {} : {e}"
+
+#. English: Failed to read the image height {}: {e}
+msgid "读取图片高度失败 {}: {e}"
+msgstr "Échec de la lecture de la hauteur de l'image {} : {e}"
+
+#. English: The image size exceeds the safety limits {}
+msgid "图片像素尺寸超出安全阈值 {}"
+msgstr "La taille de l'image dépasse les limites de sécurité {}"
+
+#. English: Failed to load the image bitmap {}
+msgid "加载图片位图失败 {}"
+msgstr "Échec du chargement du bitmap de l'image {}"
+
+#. English: OCR failed {}
+msgid "OCR 识别失败 {}"
+msgstr "Échec de l'OCR {}"
+
+#. English: Failed to read the OCR text {}: {e}
+msgid "读取 OCR 文本失败 {}: {e}"
+msgstr "Échec de la lecture du texte OCR {} : {e}"
+
+#. English: Failed to create the image crop transform {}: {e}
+msgid "创建图片裁剪变换失败 {}: {e}"
+msgstr "Échec de la création du recadrage de l'image {} : {e}"
+
+#. English: Failed to set the scaled width {}: {e}
+msgid "设置缩放宽度失败 {}: {e}"
+msgstr "Échec du réglage de la largeur {} : {e}"
+
+#. English: Failed to set the scaled height {}: {e}
+msgid "设置缩放高度失败 {}: {e}"
+msgstr "Échec du réglage de la hauteur {} : {e}"
+
+#. English: Failed to set the scaling mode {}: {e}
+msgid "设置缩放插值失败 {}: {e}"
+msgstr "Échec du réglage du mode de mise à l'échelle {} : {e}"
+
+#. English: Failed to set the tile area {}: {e}
+msgid "设置切片区域失败 {}: {e}"
+msgstr "Échec du réglage de la zone de découpe {} : {e}"
+
+#. English: Failed to crop image tile {}/{} {}
+msgid "裁剪图片切片 {}/{} 失败 {}"
+msgstr "Échec du découpage du morceau {}/{} de l'image {}"
+
+#. English: OCR failed on image tile {}/{} {}
+msgid "OCR 识别切片 {}/{} 失败 {}"
+msgstr "Échec de l'OCR sur le morceau {}/{} de l'image {}"
+
+#. English: Failed to extract the OCR lines of a tile {}: {e}
+msgid "提取切片 OCR 行失败 {}: {e}"
+msgstr "Échec de l'extraction des lignes OCR d'un morceau {} : {e}"
+
+#. English: Failed to create the in-memory PDF stream {}
+msgid "创建 PDF 内存流失败 {}"
+msgstr "Échec de la création du flux mémoire du PDF {}"
+
+#. English: Failed to load the PDF {}
+msgid "加载 PDF 失败 {}"
+msgstr "Échec du chargement du PDF {}"
+
+#. English: Failed to check whether the PDF is encrypted {}: {e}
+msgid "检查 PDF 加密属性失败 {}: {e}"
+msgstr "Échec de la vérification du chiffrement du PDF {} : {e}"
+
+#. English: Failed to read the PDF page count {}: {e}
+msgid "读取 PDF 页数失败 {}: {e}"
+msgstr "Échec de la lecture du nombre de pages du PDF {} : {e}"
+
+#. English: Failed to render or OCR PDF page {} {}
+msgid "PDF 第 {} 页渲染或 OCR 失败 {}"
+msgstr "Échec du rendu ou de l'OCR de la page {} du PDF {}"
+
+#. English: OCR is only supported on Windows
+msgid "OCR 仅支持 Windows"
+msgstr "L'OCR n'est pris en charge que sous Windows"
+
+#. English: System OCR is not supported on this platform
+msgid "当前平台不支持系统 OCR"
+msgstr "L'OCR du système n'est pas pris en charge sur cette plateforme"
+
+#. English: This file crashed OCR {} times in a row, marking it as failed: {}
+msgid "检测到文件连续 {} 次在 OCR 识别途中非正常中断，自动隔离标记为失败: {}"
+msgstr "Ce fichier a fait planter l'OCR {} fois de suite, il est marqué en échec : {}"
+
+#. English: Failed to write the OCR queue
+msgid "写 OCR 队列状态失败"
+msgstr "Échec de l'écriture de la file OCR"
+
+#. English: Failed to write the OCR crash log {}: {err}
+msgid "写入 OCR 在途崩溃账本失败 {}: {err}"
+msgstr "Échec de l'écriture du journal des plantages OCR {} : {err}"
+
+#. English: Cannot parse the OCR queue, treating it as empty {}: {err}
+msgid "OCR 队列状态解析失败，按空队列处理 {}: {err}"
+msgstr "File OCR illisible, considérée comme vide {} : {err}"
+
+#. English: No OCR language pack found, OCR is disabled (text in screenshots and images will not be indexed)
+msgid "未检测到可用的 OCR 语言包，OCR 管线已停用（截图/图片文字不会被索引）"
+msgstr "Aucun module linguistique OCR trouvé, OCR désactivé (le texte des captures et des images ne sera pas indexé)"
+
+#. English: After waiting {:?} for OCR to stop, {} workers are still running. Blocking their commits and detaching them
+msgid "OCR 管线停止等待满 {:?} 仍有 {} 个 worker 未退出，关闭提交闸门并安全分离线程"
+msgstr "Après {:?} d'attente de l'arrêt de l'OCR, {} tâches tournent encore. Leurs écritures sont bloquées et elles sont détachées"
+
+#. English: Failed to save the queue while stopping OCR: {err:#}
+msgid "OCR 管线停止时队列落盘失败: {err:#}"
+msgstr "Échec de la sauvegarde de la file à l'arrêt de l'OCR : {err:#}"
+
+#. English: Failed to save the OCR queue progress: {err:#}
+msgid "OCR 队列进度落盘失败: {err:#}"
+msgstr "Échec de la sauvegarde de l'avancement de l'OCR : {err:#}"
+
+#. English: An OCR worker could not create its engine and is stopping: {err:#}
+msgid "OCR worker 创建引擎失败，该 worker 退出: {err:#}"
+msgstr "Une tâche OCR n'a pas pu créer son moteur et s'arrête : {err:#}"
+
+#. English: This file repeatedly crashed OCR and was marked as failed: {}
+msgid "文件此前连续在 OCR 途中引发非正常中断，已自动隔离标记失败: {}"
+msgstr "Ce fichier a fait planter l'OCR à répétition et a été marqué en échec : {}"
+
+#. English: Skipping a cloud image that is not downloaded (no download is triggered): {}
+msgid "跳过云端占位图片（未下载到本地，不触发自动下载）: {}"
+msgstr "Image cloud non téléchargée ignorée (aucun téléchargement n'est déclenché) : {}"
+
+#. English: OCR error, marked as failed (skipped for now, retried on rebuild) {}: {err:#}
+msgid "OCR 识别出错，记为失败（本次跳过，重建时可重试）{}: {err:#}"
+msgstr "Erreur OCR, marqué en échec (ignoré pour l'instant, nouvel essai à la reconstruction) {} : {err:#}"
+
+#. English: OCR crashed on a file, marked as failed {}: {msg}
+msgid "OCR worker 捕获单文件识别 panic，已隔离标记失败 {}: {msg}"
+msgstr "L'OCR a planté sur un fichier, marqué en échec {} : {msg}"
+
+#. English: Failed to write OCR results to the index, {} images were requeued: {err:#}
+msgid "OCR 批量结果写入索引失败，{} 张退回队列下次重试: {err:#}"
+msgstr "Échec de l'écriture des résultats OCR dans l'index, {} images remises en file : {err:#}"
+
+#. English: Workspace with several code repositories: honors .gitignore, skips build output and lock files, limits plain text to 2 MB (only the first 32 KB of larger CSV/JSON files are indexed). Image OCR is best left off
+msgid "多仓研发工作区：尊重 .gitignore，屏蔽构建产物与锁文件，纯文本上限 2 MB（超限 CSV/JSON 仅索引前 32 KB 头部），默认建议关闭图片 OCR"
+msgstr "Espace de travail avec plusieurs dépôts de code : respecte .gitignore, ignore les fichiers générés et les fichiers de verrouillage, limite le texte brut à 2 Mo (seuls les 32 premiers Ko des CSV/JSON plus gros sont indexés). OCR des images désactivé de préférence"
+
+#. English: Documents and screenshots: offline OCR for images and scanned PDFs, does not use .gitignore, keeps the 20 MB document limit and indexes the first 32 KB of oversized text
+msgid "文档与截图资料库：开启图片与扫描件 PDF 离线 OCR，不依赖 .gitignore，保留 20 MB 文档上限与 32 KB 超限文本头部索引"
+msgstr "Documents et captures d'écran : OCR hors ligne des images et des PDF numérisés, sans .gitignore, limite de 20 Mo par document et indexation des 32 premiers Ko du texte trop volumineux"
+
+#. English: Mixed workspace: code repositories plus everyday documents and screenshots. Skips common build output and lock files, limits plain text to 2 MB (beginning only above that), OCR and .gitignore on by default
+msgid "混合工作区：兼顾代码仓与日常文档/截图，屏蔽常见构建产物与锁文件、纯文本上限 2 MB（超限仅索头部），默认开启 OCR 与 .gitignore"
+msgstr "Espace mixte : dépôts de code, documents courants et captures d'écran. Ignore les fichiers générés et les fichiers de verrouillage courants, limite le texte brut à 2 Mo (début seulement au-delà), OCR et .gitignore activés par défaut"
+
+#. English: Minimal code workspace: code-workspace without any csv/tsv/log data or log files. Only source code and design documents are indexed
+msgid "极简无噪研发工作区：在 code-workspace 基础上彻底排除 csv/tsv/log 数据与日志文件，仅索引源码与设计文档"
+msgstr "Espace de code minimal : code-workspace sans aucun fichier de données ou journal csv/tsv/log. Seuls le code source et les documents de conception sont indexés"
+
+#. English: Failed to create the export directory: {}
+msgid "创建预设导出目录失败: {}"
+msgstr "Échec de la création du dossier d'export : {}"
+
+#. English: Failed to serialize the rule preset
+msgid "序列化规则预设失败"
+msgstr "Échec de la sérialisation du préréglage"
+
+#. English: Failed to write the preset file: {}
+msgid "写入预设文件失败: {}"
+msgstr "Échec de l'écriture du fichier de préréglage : {}"
+
+#. English: Failed to read the preset file: {}
+msgid "读取预设文件失败: {}"
+msgstr "Échec de la lecture du fichier de préréglage : {}"
+
+#. English: The preset file is not valid JSON: {}
+msgid "预设文件不是合法 JSON: {}"
+msgstr "Le fichier de préréglage n'est pas un JSON valide : {}"
+
+#. English: Failed to parse the preset: {}
+msgid "解析预设结构失败: {}"
+msgstr "Échec de l'analyse du préréglage : {}"
+
+#. English: Failed to parse the rules JSON: {}
+msgid "解析裸规则 JSON 失败: {}"
+msgstr "Échec de l'analyse du JSON de règles : {}"
+
+#. English: Imported from a rules file
+msgid "从规则文件导入"
+msgstr "Importé depuis un fichier de règles"
+
+#. English: The query only contains connectors such as OR / NOT, with nothing to search for
+msgid "查询里只有 OR / NOT 之类的连接词，没有实际的检索条件"
+msgstr "La recherche ne contient que des connecteurs comme OR / NOT, sans rien à chercher"
+
+#. English: NOT must be followed by a word to exclude, e.g. `budget NOT draft`
+msgid "NOT 后面缺少要排除的词，例如 `限流 NOT 废弃`"
+msgstr "NOT doit être suivi d'un mot à exclure, par exemple `budget NOT brouillon`"
+
+#. English: path: must be followed by a path keyword, e.g. `path:reports` or `path:"my documents"`
+msgid "path: 后面要跟路径关键词，例如 `path:报告` 或 `path:\"我的 文档\"`"
+msgstr "path: doit être suivi d'un mot du chemin, par exemple `path:rapports` ou `path:\"mes documents\"`"
+
+#. English: {field}: must be followed by text to search for, e.g. `text:dog` or `text:"dark mode"`
+msgid "{field}: 后面要跟正文关键词，例如 `text:dog` 或 `text:\"dark mode\"`"
+msgstr "{field}: doit être suivi d'un texte à chercher, par exemple `text:chien` ou `text:\"mode sombre\"`"
+
+#. English: The filter "{operand}" needs a comparison: >, >=, < or <=, e.g. mtime:>2026-01-01 or size:<500kb
+msgid "过滤条件 \"{operand}\" 缺少比较符，要写成 >、>=、< 或 <=，例如 mtime:>2026-01-01 或 size:<500kb"
+msgstr "Le filtre \"{operand}\" doit contenir une comparaison : >, >=, < ou <=, par exemple mtime:>2026-01-01 ou size:<500kb"
+
+#. English: Invalid date "{date_str}", use YYYY-MM-DD or YYYY-MM
+msgid "日期 \"{date_str}\" 格式不对，要写成 YYYY-MM-DD 或 YYYY-MM"
+msgstr "Date \"{date_str}\" invalide, utilisez AAAA-MM-JJ ou AAAA-MM"
+
+#. English: The year in "{date_str}" must be in 1..=9999
+msgid "日期 \"{date_str}\" 的年份要在 1..=9999 之间"
+msgstr "L'année de \"{date_str}\" doit être comprise dans 1..=9999"
+
+#. English: The month in "{date_str}" must be in 1..=12
+msgid "日期 \"{date_str}\" 的月份要在 1..=12 之间"
+msgstr "Le mois de \"{date_str}\" doit être compris dans 1..=12"
+
+#. English: The day in "{date_str}" must be in 1..={dim}
+msgid "日期 \"{date_str}\" 的日要在 1..={dim} 之间"
+msgstr "Le jour de \"{date_str}\" doit être compris dans 1..={dim}"
+
+#. English: The date "{date_str}" is outside the supported range
+msgid "日期 \"{date_str}\" 超出有效时间戳范围"
+msgstr "La date \"{date_str}\" est hors de la plage prise en charge"
+
+#. English: size: must be followed by a size, e.g. size:>10mb or size:<500kb
+msgid "size: 后面要跟体积，例如 size:>10mb 或 size:<500kb"
+msgstr "size: doit être suivi d'une taille, par exemple size:>10mb ou size:<500kb"
+
+#. English: Cannot read the number in the size "{rest}"
+msgid "体积 \"{rest}\" 里的数字部分无法解析"
+msgstr "Nombre illisible dans la taille \"{rest}\""
+
+#. English: A size cannot be negative: "{rest}"
+msgid "体积不能是负数：\"{rest}\""
+msgstr "Une taille ne peut pas être négative : \"{rest}\""
+
+#. English: Unknown size unit "{other}", use kb / mb / gb (or no unit for bytes)
+msgid "不认识的体积单位 \"{other}\"，只支持 kb / mb / gb（或省略按字节）"
+msgstr "Unité de taille inconnue \"{other}\", utilisez kb / mb / gb (ou aucune unité pour des octets)"
+
+#. English: The folder is offline or not accessible. Sync was skipped to protect its indexed documents: {}
+msgid "索引根目录当前离线或不可访问，已跳过对账以保护存量索引: {}"
+msgstr "Le dossier est hors ligne ou inaccessible. Synchronisation ignorée pour protéger ses documents indexés : {}"
+
+#. English: Failed to save the OCR queue after the startup sync
+msgid "保存启动对账补排的 OCR 队列状态失败"
+msgstr "Échec de la sauvegarde de la file OCR après la synchronisation de démarrage"
+
+#. English: The folder does not exist or is offline: {}
+msgid "根目录不存在或当前离线不可达: {}"
+msgstr "Le dossier n'existe pas ou est hors ligne : {}"
+
+#. English: Cannot parse the rules file {}, using the default rules this time: {err}
+msgid "规则文件 {} 解析失败，本次回落到默认规则: {err}"
+msgstr "Fichier de règles {} illisible, règles par défaut utilisées cette fois : {err}"
+
+#. English: Failed to write the rules file
+msgid "写规则文件失败"
+msgstr "Échec de l'écriture du fichier de règles"
+
+#. English: Cannot open the index. Run `dowse index <dir>` first to build one
+msgid "打不开索引目录，先跑 `dowse index <目录>` 建一次索引"
+msgstr "Impossible d'ouvrir l'index. Lancez d'abord `dowse index <dossier>` pour en créer un"
+
+#. English: The query is too long ({} bytes, the limit is {} bytes)
+msgid "查询串过长（{} 字节，上限 {} 字节）"
+msgstr "La recherche est trop longue ({} octets, la limite est de {} octets)"
+
+#. English: text: "{}" contains nothing to search for (only punctuation or spaces?)
+msgid "text: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）"
+msgstr "text: \"{}\" ne contient rien à chercher (seulement de la ponctuation ou des espaces ?)"
+
+#. English: path: "{}" contains nothing to search for (only punctuation or spaces?)
+msgid "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）"
+msgstr "path: \"{}\" ne contient rien à chercher (seulement de la ponctuation ou des espaces ?)"
+
+#. English: path_prefix cannot be empty
+msgid "path_prefix 不能为空"
+msgstr "path_prefix ne peut pas être vide"
+
+#. English: Failed to reload the index reader
+msgid "索引 reader 重载失败"
+msgstr "Échec du rechargement du lecteur d'index"
+
+#. English: max_chars must be greater than 0
+msgid "max_chars 必须大于 0"
+msgstr "max_chars doit être supérieur à 0"
+
+#. English: A UNC path_prefix needs at least a server and a share name, e.g. \\\\server\\share
+msgid "UNC path_prefix 至少需要包含服务器与共享名，例如 \\\\server\\share"
+msgstr "Un path_prefix UNC doit contenir au moins un serveur et un partage, par exemple \\\\serveur\\partage"
+
+#. English: path_prefix cannot be empty or only refer to the current directory
+msgid "path_prefix 不能为空或仅含当前目录符号"
+msgstr "path_prefix ne peut pas être vide ni désigner seulement le dossier courant"
+
+#. English: storage_dir in the config file {} is not a string
+msgid "配置文件 {} 中的 storage_dir 不是字符串"
+msgstr "storage_dir dans le fichier de configuration {} n'est pas une chaîne"
+
+#. English: Cannot parse the config file: {}
+msgid "解析配置文件 JSON 失败: {}"
+msgstr "Fichier de configuration illisible : {}"
+
+#. English: Failed to read the config file: {}
+msgid "读取配置文件失败: {}"
+msgstr "Échec de la lecture du fichier de configuration : {}"
+
+#. English: Failed to read the storage location from the config after several attempts, using the default location: {err:#}
+msgid "读取存储目录配置失败（已短退避重试，回退默认路径）: {err:#}"
+msgstr "Échec de la lecture de l'emplacement de stockage après plusieurs essais, emplacement par défaut utilisé : {err:#}"
+
+#. English: Invalid generation id in the source index metadata: {gen_id:?}
+msgid "源索引元数据中的代际标识非法: {gen_id:?}"
+msgstr "Identifiant de génération invalide dans les métadonnées de l'index source : {gen_id:?}"
+
+#. English: The active generation of the source index does not exist: {}
+msgid "源索引激活代际目录不存在，校验失败: {}"
+msgstr "La génération active de l'index source n'existe pas : {}"
+
+#. English: Failed to create the temporary target index directory: {}
+msgid "创建目标索引暂存目录失败: {}"
+msgstr "Échec de la création du dossier temporaire de l'index cible : {}"
+
+#. English: Failed to read the source index directory: {}
+msgid "读取源索引目录失败: {}"
+msgstr "Échec de la lecture du dossier de l'index source : {}"
+
+#. English: Failed to compute the path inside the index
+msgid "计算索引子路径失败"
+msgstr "Échec du calcul du chemin dans l'index"
+
+#. English: Failed to create the subdirectory: {}
+msgid "创建子目录失败: {}"
+msgstr "Échec de la création du sous-dossier : {}"
+
+#. English: Failed to copy an index file: {} -> {}
+msgid "复制索引文件失败: {} -> {}"
+msgstr "Échec de la copie d'un fichier de l'index : {} -> {}"
+
+#. English: Failed to read the directory: {}
+msgid "读取目录失败: {}"
+msgstr "Échec de la lecture du dossier : {}"
+
+#. English: The new storage location is the same as the current one, nothing to move
+msgid "目标存储位置与当前存储位置相同，无需迁移"
+msgstr "Le nouvel emplacement de stockage est identique à l'actuel, rien à déplacer"
+
+#. English: Invalid target storage path: {}
+msgid "无效的目标存储路径: {}"
+msgstr "Chemin de stockage cible invalide : {}"
+
+#. English: The index cannot be moved inside its own directory or to an overlapping path
+msgid "不能将索引迁移到当前索引目录内部或重叠嵌套路径"
+msgstr "L'index ne peut pas être déplacé dans son propre dossier ni vers un chemin qui le recouvre"
+
+#. English: Cannot create the target storage directory: {}
+msgid "无法创建目标存储目录: {}"
+msgstr "Impossible de créer le dossier de stockage cible : {}"
+
+#. English: The target directory is not writable: {}
+msgid "目标目录不可写: {}"
+msgstr "Le dossier cible n'est pas accessible en écriture : {}"
+
+#. English: The target directory still contains old index files from a previous move, in use by another process (such as MCP). Close that process and try again: {}
+msgid "目标目录残留上次迁出未释放的旧索引文件且仍被外部进程（如 MCP）占用，请关闭占用进程后重试: {}"
+msgstr "Le dossier cible contient encore d'anciens fichiers d'index d'un déplacement précédent, utilisés par un autre processus (MCP par exemple). Fermez ce processus puis réessayez : {}"
+
+#. English: The target directory already contains index data ({}). Choose an empty directory or clean it up first
+msgid "目标目录已存在索引数据（{}），请选择空白目录或先手动清理后再迁移"
+msgstr "Le dossier cible contient déjà des données d'index ({}). Choisissez un dossier vide ou nettoyez-le d'abord"
+
+#. English: Not enough free space on the target disk (at least {} needed, {} available)
+msgid "目标磁盘可用空间不足（需要至少 {}，当前剩余 {}）"
+msgstr "Espace libre insuffisant sur le disque cible (au moins {} nécessaires, {} disponibles)"
+
+#. English: The source index metadata is not valid
+msgid "源索引元数据校验失败"
+msgstr "Les métadonnées de l'index source ne sont pas valides"
+
+#. English: Cannot move the index, invalid generation id in the source metadata: {gen_id:?}
+msgid "源索引元数据中的代际标识非法，迁移校验失败: {gen_id:?}"
+msgstr "Déplacement impossible, identifiant de génération invalide dans les métadonnées source : {gen_id:?}"
+
+#. English: Cannot move the index, the source is damaged (no valid Tantivy metadata file): {}
+msgid "源索引目录损坏（缺少有效的 Tantivy 元数据文件），迁移校验失败: {}"
+msgstr "Déplacement impossible, l'index source est endommagé (aucun fichier de métadonnées Tantivy valide) : {}"
+
+#. English: Cannot open the source index for validation
+msgid "源索引打开校验失败"
+msgstr "Impossible d'ouvrir l'index source pour le valider"
+
+#. English: Failed to copy an index state file: {} -> {}
+msgid "复制索引状态文件失败: {} -> {}"
+msgstr "Échec de la copie d'un fichier d'état de l'index : {} -> {}"
+
+#. English: Failed to put the target index directory in place: {} -> {}
+msgid "提交目标索引目录失败: {} -> {}"
+msgstr "Échec de la mise en place du dossier de l'index cible : {} -> {}"
+
+#. English: Failed to put a target state file in place: {} -> {}
+msgid "提交目标状态文件失败: {} -> {}"
+msgstr "Échec de la mise en place d'un fichier d'état cible : {} -> {}"
+
+#. English: The target index metadata is not valid
+msgid "目标索引元数据校验失败"
+msgstr "Les métadonnées de l'index cible ne sont pas valides"
+
+#. English: The target index does not have the same folders as the source index
+msgid "目标索引根目录列表与源索引不一致"
+msgstr "L'index cible n'a pas les mêmes dossiers que l'index source"
+
+#. English: Cannot open the target index for validation
+msgid "目标索引打开校验失败"
+msgstr "Impossible d'ouvrir l'index cible pour le valider"
+
+#. English: The target index has the wrong number of documents (expected {}, found {})
+msgid "目标索引文档数校验不一致（期望 {}，实际 {}）"
+msgstr "L'index cible n'a pas le bon nombre de documents (attendu {}, trouvé {})"
+
+#. English: The start time ({since}) cannot be later than the end time ({until})
+msgid "起始时间 ({since}) 不能晚于截止时间 ({until})"
+msgstr "La date de début ({since}) ne peut pas être postérieure à la date de fin ({until})"
+
+#. English: Unknown kind "{other}", use "image" / "text" / "all"
+msgid "未知的 kind 值 \"{other}\"，只支持 \"image\" / \"text\" / \"all\""
+msgstr "kind inconnu \"{other}\", utilisez \"image\" / \"text\" / \"all\""
+
+#. English: The update batch was cancelled
+msgid "增量更新批次已响应停止信号取消"
+msgstr "Le lot de mises à jour a été annulé"
+
+#. English: Cannot open the index. Build an index before watching
+msgid "打不开索引目录，先建一次索引再监听"
+msgstr "Impossible d'ouvrir l'index. Créez un index avant de lancer la surveillance"
+
+#. English: The index writer is not ready yet (it may be recovering)
+msgid "索引写入端尚未就绪（可能正在重试恢复）"
+msgstr "L'écriture dans l'index n'est pas encore prête (reprise en cours, peut-être)"
+
+#. English: Failed to reopen the index for writing
+msgid "重新打开索引写入端失败"
+msgstr "Échec de la réouverture de l'index en écriture"
+
+#. English: Failed to commit the update
+msgid "增量提交失败"
+msgstr "Échec de l'enregistrement de la mise à jour"
+
+#. English: Failed to commit the added folder
+msgid "增量补扫提交失败"
+msgstr "Échec de l'enregistrement du dossier ajouté"
+
+#. English: Failed to commit the OCR results
+msgid "OCR 批量结果提交失败"
+msgstr "Échec de l'enregistrement des résultats OCR"
+
+#. English: The index writer hit a temporary antivirus conflict (attempt {attempt}/{WRITER_RETRIES}, reopening in {delay:?}): {err:#}
+msgid "索引写入端撞上瞬时的杀软扫描冲突（第 {attempt}/{WRITER_RETRIES} 次，等待 {delay:?} 后重开写入端重试）: {err:#}"
+msgstr "L'écriture dans l'index a rencontré un conflit temporaire avec l'antivirus (essai {attempt}/{WRITER_RETRIES}, réouverture dans {delay:?}) : {err:#}"
+
+#. English: Failed to roll back the old index writer, reopening a new one: {rb_err:#}
+msgid "旧写入端 rollback 失败，已丢弃并改用重开恢复: {rb_err:#}"
+msgstr "Échec de l'annulation de l'ancienne écriture, ouverture d'une nouvelle : {rb_err:#}"
+
+#. English: Failed to clean up leftover index files after reopening (retrying anyway): {gc_err:#}
+msgid "重开写入端后清理残留段文件失败（继续重试）: {gc_err:#}"
+msgstr "Échec du nettoyage des fichiers résiduels après réouverture (nouvel essai quand même) : {gc_err:#}"
+
+#. English: Failed to create the USN Journal
+msgid "创建 USN Journal 失败"
+msgstr "Échec de la création du journal USN"
+
+#. English: Failed to query the USN Journal
+msgid "查询 USN Journal 失败"
+msgstr "Échec de la lecture de l'état du journal USN"
+
+#. English: Failed to query or create the USN Journal
+msgid "查询/创建 USN Journal 失败"
+msgstr "Échec de la lecture ou de la création du journal USN"
+
+#. English: FSCTL_READ_USN_JOURNAL failed: {e}
+msgid "FSCTL_READ_USN_JOURNAL 失败: {e}"
+msgstr "Échec de FSCTL_READ_USN_JOURNAL : {e}"
+
+#. English: Failed to commit the changes replayed from the USN Journal
+msgid "游标补账提交失败"
+msgstr "Échec de l'enregistrement des changements relus dans le journal USN"
+
+#. English: Failed to open the volume {vol}: {e}
+msgid "打开卷句柄失败 {vol}: {e}"
+msgstr "Échec de l'ouverture du volume {vol} : {e}"
+
+#. English: MFT enumeration failed before replaying the USN Journal: {vol}
+msgid "游标补账前的 MFT 枚举失败: {vol}"
+msgstr "Échec de l'énumération MFT avant la relecture du journal USN : {vol}"
+
+#. English: {vol}: valid cursor, path table rebuilt from the MFT ({} entries), replaying changes
+msgid "{vol}: 游标有效，MFT 重建路径表（{} 条）后按游标回放补账"
+msgstr "{vol} : curseur valide, table des chemins reconstruite depuis la MFT ({} entrées), relecture des changements"
+
+#. English: {vol}: replay done, {} records read, {} indexed / {} removed / {} skipped
+msgid "{vol}: 游标补账完成，读 {} 条记录，收录 {} / 删除 {} / 跳过 {}"
+msgstr "{vol} : relecture terminée, {} enregistrements lus, {} indexés / {} retirés / {} ignorés"
+
+#. English: {vol}: no usable cursor (first start or expired), doing a full sync by modification time
+msgid "{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账"
+msgstr "{vol} : aucun curseur utilisable (premier démarrage ou expiré), synchronisation complète par date de modification"
+
+#. English: Startup sync of {} failed: {err:#}
+msgid "启动对账 {} 失败: {err:#}"
+msgstr "Échec de la synchronisation de démarrage de {} : {err:#}"
+
+#. English: MFT enumeration failed while setting up the fast path: {vol}
+msgid "建立快速路径基线的 MFT 枚举失败: {vol}"
+msgstr "Échec de l'énumération MFT à la mise en place de la voie rapide : {vol}"
+
+#. English: {vol}: new USN cursor set (path table of {} entries rebuilt from the MFT)
+msgid "{vol}: 已建立新的 USN 游标基线（MFT 重建路径表 {} 条）"
+msgstr "{vol} : nouveau curseur USN défini (table de {} chemins reconstruite depuis la MFT)"
+
+#. English: USN event source: {vol} has no usable starting state (no MFT enumeration or replay), skipping
+msgid "USN 事件源：{vol} 没有可用的起始状态（未做过 MFT 枚举/游标补账），跳过"
+msgstr "Source d'événements USN : {vol} n'a pas d'état de départ utilisable (ni énumération MFT ni relecture), ignoré"
+
+#. English: Error reading the USN Journal ({vol}): {err:#}. Leaving the fast path and catching up the slow way
+msgid "USN Journal 读取出错（{vol}）：{err:#}，退出快车道并触发慢车道降级补账"
+msgstr "Erreur de lecture du journal USN ({vol}) : {err:#}. Abandon de la voie rapide et rattrapage par la voie lente"
+
+#. English: Failed to read the USN Journal while running ({vol})
+msgid "USN Journal 运行期读取失败 ({vol})"
+msgstr "Échec de la lecture du journal USN en cours d'exécution ({vol})"
+
+#. English: Test environment (cfg(test) or DOWSE_FORCE_SLOW_LANE), forcing the slow path
+msgid "测试环境（cfg(test) 或 DOWSE_FORCE_SLOW_LANE 逃生舱），强制走慢车道"
+msgstr "Environnement de test (cfg(test) ou DOWSE_FORCE_SLOW_LANE), voie lente imposée"
+
+#. English: {volume}: NTFS with administrator rights, using the MFT/USN fast path
+msgid "{volume}: NTFS + 管理员权限，启用 MFT/USN 快速路径"
+msgstr "{volume} : NTFS avec droits administrateur, voie rapide MFT/USN utilisée"
+
+#. English: {}: using the standard walkdir + notify path ({reason})
+msgid "{}: 走现有 walkdir + notify 路径（{reason}）"
+msgstr "{} : méthode standard walkdir + notify utilisée ({reason})"
+
+#. English: cannot determine the volume root
+msgid "解析不出卷根路径"
+msgstr "racine du volume introuvable"
+
+#. English: volume mounted in a folder or without a standard drive letter ({}), using the standard method
+msgid "子目录挂载卷或非标准盘符根（{}），改用通用索引与监听路径"
+msgstr "volume monté dans un dossier ou sans lettre de lecteur standard ({}), méthode standard utilisée"
+
+#. English: failed to read the volume's file system information
+msgid "读取卷文件系统信息失败"
+msgstr "échec de la lecture du système de fichiers du volume"
+
+#. English: not an NTFS volume ({fs_name})
+msgid "非 NTFS 卷（{fs_name}）"
+msgstr "volume non NTFS ({fs_name})"
+
+#. English: no administrator rights, using the standard method with no loss of features: {err}
+msgid "未获管理员权限，该卷改用通用索引方式，功能不受影响: {err}"
+msgstr "pas de droits administrateur, méthode standard utilisée sans perte de fonctionnalité : {err}"
+
+#. English: not running on Windows
+msgid "非 Windows 平台"
+msgstr "plateforme autre que Windows"
+
+#. English: File watcher error: {err}
+msgid "文件监听回调出错: {err}"
+msgstr "Erreur de la surveillance des fichiers : {err}"
+
+#. English: Failed to create the file watcher
+msgid "创建文件监听器失败"
+msgstr "Échec de la création de la surveillance des fichiers"
+
+#. English: The folder is offline or not accessible
+msgid "目录当前离线或不可访问"
+msgstr "Le dossier est hors ligne ou inaccessible"
+
+#. English: Failed to watch the folder: {}
+msgid "监听目录失败: {}"
+msgstr "Échec de la surveillance du dossier : {}"
+
+#. English: Skipping a folder that cannot be watched (it will be picked up when it is back) {}: {err:#}
+msgid "跳过无法监听的根目录（待上线后自动热补挂）{}: {err:#}"
+msgstr "Dossier impossible à surveiller, ignoré (il sera repris à son retour) {} : {err:#}"
+
+#. English: An offline folder is back and is being watched again: {}
+msgid "离线根目录已恢复在线并热补挂监听: {}"
+msgstr "Un dossier hors ligne est de retour et de nouveau surveillé : {}"
+
+#. English: An offline folder is back but cannot be watched yet, will retry {}: {err:#}
+msgid "离线根目录探测恢复但挂载监听暂未成功，稍后重试 {}: {err:#}"
+msgstr "Un dossier hors ligne est de retour mais pas encore surveillable, nouvel essai plus tard {} : {err:#}"
+
+#. English: Failed to sync a folder that came back {}: {err:#}
+msgid "热补挂根目录对账失败 {}: {err:#}"
+msgstr "Échec de la synchronisation d'un dossier revenu en ligne {} : {err:#}"
+
+#. English: Failed to clean up orphaned documents: {err:#}
+msgid "孤儿文档清理失败: {err:#}"
+msgstr "Échec du nettoyage des documents orphelins : {err:#}"
+
+#. English: Failed to read the registered folders, skipping the orphan cleanup to protect the index: {err:#}
+msgid "读取已注册根目录列表失败，跳过本次孤儿文档清理以保护存量索引: {err:#}"
+msgstr "Échec de la lecture des dossiers enregistrés, nettoyage des orphelins ignoré pour protéger l'index : {err:#}"
+
+#. English: Failed to set up the fast path, using walkdir + notify for this run: {err:#}
+msgid "快速路径初始化失败，本次运行整体退回 walkdir + notify: {err:#}"
+msgstr "Échec de la mise en place de la voie rapide, walkdir + notify utilisé pour cette session : {err:#}"
+
+#. English: The slow-path watcher stopped: {err:#}
+msgid "慢车道监听退出: {err:#}"
+msgstr "La surveillance par la voie lente s'est arrêtée : {err:#}"
+
+#. English: Failed to create the slow-path watcher: {err:#}
+msgid "慢车道监听器创建失败: {err:#}"
+msgstr "Échec de la création de la surveillance par la voie lente : {err:#}"
+
+#. English: The fast path stopped unexpectedly, syncing and continuing with walkdir + notify: {err:#}
+msgid "快车道异常退出，自动补跑对账并切入 walkdir + notify 慢车道继续监听: {err:#}"
+msgstr "La voie rapide s'est arrêtée de façon inattendue, synchronisation puis poursuite avec walkdir + notify : {err:#}"
+
+#. English: Failed to catch up {} after leaving the fast path: {rec_err:#}
+msgid "快车道降级补账 {} 失败: {rec_err:#}"
+msgstr "Échec du rattrapage de {} après l'abandon de la voie rapide : {rec_err:#}"
+
+#. English: Dowse: full-disk local search for Windows
+msgid "探水杖：Windows 本地全盘搜索"
+msgstr "Dowse : recherche locale sur tout le disque pour Windows"
+
+#. English: Display language (zh / en / fr). Default: the DOWSE_LANG environment variable, then the system language
+msgid "界面语言（zh / en / fr）；不传则看环境变量 DOWSE_LANG，再看系统界面语言"
+msgstr "Langue d'affichage (zh / en / fr). Par défaut : la variable d'environnement DOWSE_LANG, puis la langue du système"
+
+#. English: Build a new index from scratch for one folder
+msgid "全量重建索引"
+msgstr "Créer un nouvel index à partir de zéro pour un dossier"
+
+#. English: Folder to index
+msgid "要索引的目录"
+msgstr "Dossier à indexer"
+
+#. English: Whether this folder honors .gitignore (true/false, default: the global rule)
+msgid "覆写该根目录是否尊重 .gitignore（true/false，不传则跟随全局规则）"
+msgstr "Respecter .gitignore pour ce dossier (true/false, par défaut : la règle globale)"
+
+#. English: Whether to run offline OCR on images and scanned PDFs in this folder (true/false, default: on)
+msgid "覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）"
+msgstr "Activer l'OCR hors ligne des images et des PDF numérisés de ce dossier (true/false, activé par défaut)"
+
+#. English: Allow replacing a global index with other folders, or writing a temporary directory into it
+msgid "确认覆盖已有多根目录全局索引或允许将临时目录写入全局索引"
+msgstr "Autoriser le remplacement d'un index global contenant d'autres dossiers, ou l'écriture d'un dossier temporaire dans cet index"
+
+#. English: Add a folder to the existing index without touching the other registered folders (`index` rebuilds everything from scratch)
+msgid "增量补扫：往已有索引里再加一个根目录，只索引这个新目录，不动其它已注册的根 （对比 `index` 会删掉整个索引从头重建）"
+msgstr "Ajouter un dossier à l'index existant sans toucher aux autres dossiers enregistrés (`index` recrée tout à partir de zéro)"
+
+#. English: Folder to add and index
+msgid "要新增并索引的目录"
+msgstr "Dossier à ajouter et à indexer"
+
+#. English: Dry run: estimate what would be indexed and find the largest folders and files, without reading contents or running OCR
+msgid "干跑体检：只扫目录元数据，不读内容、不跑 OCR，秒级预估即将收录规模与大户目录/文件"
+msgstr "Estimation à blanc : évaluer ce qui serait indexé et repérer les plus gros dossiers et fichiers, sans lire les contenus ni lancer l'OCR"
+
+#. English: Folder to inspect
+msgid "要体检的目录"
+msgstr "Dossier à examiner"
+
+#. English: Whether the dry run honors .gitignore (true/false, default: the current rule)
+msgid "预演时是否尊重 .gitignore（true/false，不传则沿用当前规则）"
+msgstr "Respecter .gitignore pendant l'estimation (true/false, par défaut : la règle actuelle)"
+
+#. English: Whether the dry run includes image OCR (true/false, default: on)
+msgid "预演时是否启用图片 OCR（true/false，默认开启）"
+msgstr "Inclure l'OCR des images dans l'estimation (true/false, activé par défaut)"
+
+#. English: How many of the largest folders and files to show
+msgid "Top N 大户目录与最大文件展示条数"
+msgstr "Nombre de plus gros dossiers et fichiers à afficher"
+
+#. English: Print the full report as JSON
+msgid "以 JSON 格式输出完整体检报告"
+msgstr "Afficher le rapport complet en JSON"
+
+#. English: Show or change the options of registered folders (.gitignore / offline OCR), or manage those folders
+msgid "查看或修改各已注册根目录的独立策略（.gitignore / 离线 OCR 开关）"
+msgstr "Voir ou modifier les options des dossiers enregistrés (.gitignore / OCR hors ligne), ou gérer ces dossiers"
+
+#. English: List the registered folders and their current options
+msgid "列出所有已注册根目录及其当前生效策略"
+msgstr "Lister les dossiers enregistrés et leurs options actuelles"
+
+#. English: Change the .gitignore / offline OCR options of a registered folder
+msgid "更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关"
+msgstr "Modifier les options .gitignore / OCR hors ligne d'un dossier enregistré"
+
+#. English: Path of the registered folder
+msgid "已注册的根目录路径"
+msgstr "Chemin du dossier enregistré"
+
+#. English: Whether to honor .gitignore (true/false)
+msgid "是否尊重 .gitignore（true/false）"
+msgstr "Respecter .gitignore (true/false)"
+
+#. English: Whether to run offline OCR (true/false)
+msgid "是否启用离线 OCR（true/false）"
+msgstr "Activer l'OCR hors ligne (true/false)"
+
+#. English: Sync this folder right after the change (drops images excluded from OCR, adds newly allowed files)
+msgid "更新策略后立即对该根目录跑一次增量对账（清理被关停的 OCR 图片或补入新放行文件）"
+msgstr "Synchroniser ce dossier juste après la modification (retire les images exclues de l'OCR, ajoute les fichiers désormais autorisés)"
+
+#. English: Remove a registered folder from the index, with its documents and options (also works if the folder no longer exists on disk)
+msgid "从索引中移除指定的已注册根目录（清理其全部已收录文档与关联策略；目录已从磁盘删除时也可移除）"
+msgstr "Retirer un dossier enregistré de l'index, avec ses documents et ses options (fonctionne aussi si le dossier n'existe plus sur le disque)"
+
+#. English: Path of the registered folder to remove
+msgid "要移除的已注册根目录路径"
+msgstr "Chemin du dossier enregistré à retirer"
+
+#. English: Sync one folder, or all registered folders that exist, with the files added, changed or deleted on disk
+msgid "对指定根目录（省略时对全部已注册且仍存在的根目录）执行一次增量对账，追平离线期间的新增/修改/删除文件"
+msgstr "Synchroniser un dossier, ou tous les dossiers enregistrés présents, avec les fichiers ajoutés, modifiés ou supprimés sur le disque"
+
+#. English: Registered folder to sync (default: all of them)
+msgid "可选：仅对账指定已注册根目录；省略则依次对账全部已注册根目录"
+msgstr "Dossier enregistré à synchroniser (par défaut : tous)"
+
+#. English: Rebuild all registered folders from scratch and keep their options (after an upgrade changes the index version, or if the index is damaged). Offline folders stay registered, and interrupting the rebuild keeps the previous setup
+msgid "从零重建全部已注册根目录（升级后索引版本不符或索引损坏时用），保留各根策略； 离线目录保留注册，中途中断不影响原有配置"
+msgstr "Reconstruire tous les dossiers enregistrés à partir de zéro en gardant leurs options (si une mise à jour change la version de l'index, ou si l'index est endommagé). Les dossiers hors ligne restent enregistrés, et une interruption conserve la configuration précédente"
+
+#. English: Search the index
+msgid "搜索已建好的索引"
+msgstr "Rechercher dans l'index"
+
+#. English: Words to search for. Separate words with spaces or commas (all must match), and use "..." for an exact phrase. Operators: text:word / content:word (body or OCR text only), path:word (in the path), mtime:>2026-01-01 / mtime:<=2026-07 (modification date, > >= < <=, YYYY-MM-DD or YYYY-MM), size:>10mb / size:<500kb (kb/mb/gb), uppercase OR between groups, -word or NOT word to exclude. Quote values with spaces, e.g. text:"dark mode" or path:"my documents"
+msgid "查询词，支持空格/逗号分隔多标签（AND）和 \"短语\"。还支持内联操作符： text:关键词 / content:关键词（仅匹配正文或图片 OCR 文字）、path:关键词（按路径）、 mtime:>2026-01-01 / mtime:<=2026-07（按修改日期，比较符 > >= < <=，日期 YYYY-MM-DD 或 YYYY-MM）、 size:>10mb / size:<500kb（按体积，单位 kb/mb/gb）、大写 OR 分组（组内为 AND）、 -词 或 NOT 词 排除；带空格的操作数加引号，如 text:\"dark mode\" 或 path:\"我的 文档\""
+msgstr "Mots à chercher. Séparez-les par des espaces ou des virgules (tous doivent correspondre) et utilisez \"...\" pour une expression exacte. Opérateurs : text:mot / content:mot (contenu ou texte OCR seulement), path:mot (dans le chemin), mtime:>2026-01-01 / mtime:<=2026-07 (date de modification, > >= < <=, AAAA-MM-JJ ou AAAA-MM), size:>10mb / size:<500kb (kb/mb/gb), OR en majuscules entre deux groupes, -mot ou NOT mot pour exclure. Mettez entre guillemets les valeurs avec espaces, par exemple text:\"mode sombre\" ou path:\"mes documents\""
+
+#. English: Maximum number of results
+msgid "最多返回几条"
+msgstr "Nombre maximal de résultats"
+
+#. English: Only keep these extensions (no dot, comma-separated, e.g. md,pdf,txt)
+msgid "只保留这些扩展名的结果（不含点，逗号分隔，如 md,pdf,txt）"
+msgstr "Ne garder que ces extensions (sans point, séparées par des virgules, par exemple md,pdf,txt)"
+
+#. English: Leave out these extensions (no dot, comma-separated, e.g. csv,log,json)
+msgid "排除这些扩展名的结果（不含点，逗号分隔，如 csv,log,json）"
+msgstr "Écarter ces extensions (sans point, séparées par des virgules, par exemple csv,log,json)"
+
+#. English: Sort order: relevance (default) / mtime_desc / mtime_asc / size_desc
+msgid "排序方式：relevance（默认）/ mtime_desc / mtime_asc / size_desc"
+msgstr "Ordre de tri : relevance (par défaut) / mtime_desc / mtime_asc / size_desc"
+
+#. English: Show the index location, document count, size on disk, registered folders, last update and current rules
+msgid "查看索引概况：位置、文档总数、落盘体积、已注册根目录、最近更新时间、当前规则"
+msgstr "Afficher l'emplacement de l'index, le nombre de documents, la taille sur le disque, les dossiers enregistrés, la dernière mise à jour et les règles actuelles"
+
+#. English: Show, change, import or export the index rules (with built-in presets)
+msgid "查看、修改或导入/导出索引规则（含内置工作区预设）"
+msgstr "Voir, modifier, importer ou exporter les règles d'indexation (avec des préréglages intégrés)"
+
+#. English: Show the current index rules
+msgid "打印当前生效的索引规则"
+msgstr "Afficher les règles d'indexation actuelles"
+
+#. English: Change the index rules (rebuild the index for them to take full effect). Only the options you pass are changed, and lists are replaced as a whole
+msgid "修改索引规则（改完需要重建索引才完全生效）。只给出的项被改动，未给出的 项保持原值；列表类选项按\"整体替换\"语义处理。"
+msgstr "Modifier les règles d'indexation (reconstruisez l'index pour qu'elles s'appliquent entièrement). Seules les options indiquées changent, et les listes sont remplacées en entier"
+
+#. English: Folder names to exclude (comma-separated), replaces the current list
+msgid "排除目录名列表（逗号分隔），整体替换现有列表"
+msgstr "Noms de dossiers à exclure (séparés par des virgules), remplace la liste actuelle"
+
+#. English: Extensions to exclude (comma-separated, no dot, e.g. csv,tsv,log), replaces the current list
+msgid "排除扩展名列表（逗号分隔，不含点，如 csv,tsv,log），整体替换现有列表"
+msgstr "Extensions à exclure (séparées par des virgules, sans point, par exemple csv,tsv,log), remplace la liste actuelle"
+
+#. English: Global ignore patterns (comma-separated, .gitignore syntax, e.g. *.min.js,Cargo.lock), replaces the current list
+msgid "全局忽略模式列表（逗号分隔，兼容 .gitignore 语法，如 *.min.js,Cargo.lock），整体替换现有列表"
+msgstr "Motifs à ignorer partout (séparés par des virgules, syntaxe .gitignore, par exemple *.min.js,Cargo.lock), remplace la liste actuelle"
+
+#. English: Extra text extensions (comma-separated, no dot), replaces the current list
+msgid "追加的文本扩展名列表（逗号分隔，不含点），整体替换现有列表"
+msgstr "Extensions texte supplémentaires (séparées par des virgules, sans point), remplace la liste actuelle"
+
+#. English: Maximum file size (MB)
+msgid "单文件体积上限（MB）"
+msgstr "Taille maximale par fichier (Mo)"
+
+#. English: Separate size limit for plain text, code and data files (MB, 0 to use the file size limit)
+msgid "纯文本/代码/数据文件的独立体积上限（MB；传 0 清空并跟随单文件上限）"
+msgstr "Limite de taille propre aux fichiers texte, de code et de données (Mo, 0 pour suivre la limite par fichier)"
+
+#. English: How many KB to index at the start of oversized text, code and data files (default 32, 0 to skip those files)
+msgid "超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）"
+msgstr "Nombre de Ko à indexer au début des fichiers texte, de code et de données trop volumineux (32 par défaut, 0 pour ignorer ces fichiers)"
+
+#. English: Whether to skip cloud files that are not downloaded (true/false)
+msgid "是否跳过未下载到本地的云盘占位文件（true/false）"
+msgstr "Ignorer les fichiers cloud non téléchargés (true/false)"
+
+#. English: Whether to honor .gitignore (true/false, .dowseignore always applies)
+msgid "是否尊重 .gitignore 规则（true/false；.dowseignore 始终生效）"
+msgstr "Respecter .gitignore (true/false, .dowseignore s'applique toujours)"
+
+#. English: Show or apply the built-in rule presets
+msgid "查看或套用内置规则预设"
+msgstr "Voir ou appliquer les préréglages intégrés"
+
+#. English: List the built-in presets
+msgid "列出全部内置规则预设"
+msgstr "Lister les préréglages intégrés"
+
+#. English: Show the full content of a built-in preset
+msgid "查看指定内置预设的完整内容"
+msgstr "Afficher le contenu complet d'un préréglage intégré"
+
+#. English: Preset name (e.g. code-workspace / docs-archive / hybrid / minimal-clean)
+msgid "预设名称（如 code-workspace / docs-archive / hybrid / minimal-clean）"
+msgstr "Nom du préréglage (par exemple code-workspace / docs-archive / hybrid / minimal-clean)"
+
+#. English: Apply a built-in preset to the current index rules
+msgid "套用指定的内置预设到当前索引规则"
+msgstr "Appliquer un préréglage intégré aux règles d'indexation actuelles"
+
+#. English: Merge lists with the current rules instead of replacing everything
+msgid "与当前规则的列表项合并（并集），而非整份覆盖"
+msgstr "Fusionner les listes avec les règles actuelles au lieu de tout remplacer"
+
+#. English: Export the current rules to a JSON preset you can share
+msgid "将当前规则导出为可分享的 JSON 预设文件"
+msgstr "Exporter les règles actuelles vers un préréglage JSON à partager"
+
+#. English: Path of the JSON file to write
+msgid "导出的 JSON 文件路径"
+msgstr "Chemin du fichier JSON à écrire"
+
+#. English: Preset name (default: the file name)
+msgid "写入预设文件的名称（默认取文件名）"
+msgstr "Nom du préréglage (par défaut : le nom du fichier)"
+
+#. English: Preset description
+msgid "写入预设文件的场景说明"
+msgstr "Description du préréglage"
+
+#. English: Import rules from a JSON preset (or a plain rules.json)
+msgid "从 JSON 预设文件（或裸 rules.json）导入规则"
+msgstr "Importer des règles depuis un préréglage JSON (ou un simple rules.json)"
+
+#. English: Path of the JSON file to import
+msgid "要导入的 JSON 文件路径"
+msgstr "Chemin du fichier JSON à importer"
+
+#. English: Merge lists with the current rules instead of replacing everything
+msgid "以增量合并（并集）方式导入列表类规则，而非整份覆盖"
+msgstr "Fusionner les listes avec les règles actuelles au lieu de tout remplacer"
+
+#. English: Watch files in the foreground and print events and committed batches as they happen (for debugging), Ctrl+C to quit
+msgid "前台运行文件监听，实时打印收到的事件和防抖后提交的批次（调试用），Ctrl+C 退出"
+msgstr "Surveiller les fichiers au premier plan et afficher en direct les événements et les lots enregistrés (pour le débogage), Ctrl+C pour quitter"
+
+#. English: Folder to watch (default: the registered folders)
+msgid "要监听的目录；不给就用上次建索引时注册的根目录"
+msgstr "Dossier à surveiller (par défaut : les dossiers enregistrés)"
+
+#. English: Start the read-only MCP server (stdio), which gives AI agents access to the local index
+msgid "启动只读 MCP server（stdio 传输），把本地索引暴露给 AI agent"
+msgstr "Lancer le serveur MCP en lecture seule (stdio), qui donne accès à l'index local aux agents IA"
+
+#. English: Example:
+msgid "示例："
+msgstr "Exemple :"
+
+#. English: Usage:
+msgid "Usage:"
+msgstr "Utilisation :"
+
+#. English: Commands
+msgid "Commands"
+msgstr "Commandes"
+
+#. English: Print help
+msgid "Print help"
+msgstr "Afficher l'aide"
+
+#. English: Print version
+msgid "Print version"
+msgstr "Afficher la version"
