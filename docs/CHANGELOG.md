@@ -10,11 +10,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **CLI in English and French**: Messages, errors, logs and `--help` are now available in English and French as well as Chinese. The CLI follows the Windows display language (English when it is neither Chinese nor French); override it with `--lang en|fr|zh` or the `DOWSE_LANG` environment variable. The desktop app and the text returned by MCP tools are unchanged.
 
+### Changed
+
+- **Finding files is much faster**: Folder syncs, `index` and `add` now list several folders at once and query each file only once, without administrator rights. dowse uses a quarter of the CPU's threads, up to 8, and at most 2 on a hard disk drive.
+
 ### Fixed
 
 - **No more hang with an idle NTFS drive**: Quitting the app, rebuilding, or changing folders no longer waits for the next change on a drive that dowse follows through its NTFS change journal.
 - **Syncs stay fast with many recognized pictures**: Adding an image or scanned PDF no longer goes through the whole list of pictures already sent to OCR. The time per image used to grow with the length of that list.
-
 - **OCR no longer stalls when folders change**: Creating or deleting a folder whose name looks like a Windows short name (`ABC~1`) made dowse query the disk for every picture in the OCR list, which blocked OCR and live updates. With 240,000 pictures, each such folder took more than 30 seconds; any folder now takes about 0.04 seconds.
 
 ## [1.5.3] - 2026-12-31

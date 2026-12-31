@@ -12,7 +12,6 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tantivy::{Index, IndexWriter, doc};
-use walkdir::WalkDir;
 
 use crate::cursor::{UsnCursor, VolumeKey};
 use crate::extract::{extract_text_with, is_extractable_with};
@@ -205,39 +204,7 @@ pub(crate) fn walk_index_files_under_root_with_ignore(
     rules: std::sync::Arc<crate::rules::IndexRules>,
     respect_gitignore: bool,
 ) -> impl Iterator<Item = PathBuf> {
-    let mut ignore = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
-        scope_root,
-        respect_gitignore,
-        &rules.ignore_patterns,
-    );
-    WalkDir::new(start_dir)
-        .into_iter()
-        .filter_entry(move |e| {
-            // 云盘占位目录/文件（OneDrive / iCloud / 群晖 Drive 未下载到本地的占位项）
-            // 在进入目录或交出文件路径前就剪掉，绝不触发云盘自动下载（Issue #81）。
-            if rules.skip_cloud_placeholders && crate::cloud::dir_entry_is_cloud_placeholder(e) {
-                return false;
-            }
-            // 根目录是显式指定的扫描起点，目录名排除规则不适用于它——否则 filter_entry
-            // 会让 walkdir 连根都不下钻，整棵树静默扫出 0 个文件。
-            if e.depth() == 0 {
-                return true;
-            }
-            if e.path_is_symlink() || crate::cloud::is_symlink_path(e.path()) {
-                return false;
-            }
-            if e.file_type().is_dir() {
-                let name = e.file_name().to_string_lossy();
-                return !(rules.is_dir_excluded(&name) || ignore.is_ignored(e.path(), true));
-            }
-            if e.file_type().is_file() {
-                return !ignore.is_ignored(e.path(), false);
-            }
-            true
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.path().to_path_buf())
+    crate::scan::scan(start_dir, scope_root, rules, respect_gitignore, Some).flatten()
 }
 
 /// 按卷能力探测选文件清单的产出方式：NTFS + 管理员权限就用 MFT 快速枚举，
@@ -306,6 +273,8 @@ pub(crate) fn collect_index_files_with_options_and_progress(
             path: files.last().cloned().unwrap_or_default(),
         });
     }
+    // 多个线程扫出来的顺序每次不同；排好序，每次建出来的索引才一样。
+    files.sort_unstable();
     (files, HashMap::new())
 }
 
@@ -382,6 +351,9 @@ fn collect_via_mft(
 /// 取毫秒而不是秒：同一秒内内容变了但字节数没变的编辑，秒级 mtime 会漏掉。
 /// 拿不到元数据（文件刚被删等）返回 None，调用方自己决定当 (0,0) 还是跳过。
 pub(crate) fn file_stat(path: &Path) -> Option<(i64, u64)> {
+    if let Some(stat) = crate::cloud::quick_file_stat(path) {
+        return Some(stat);
+    }
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()

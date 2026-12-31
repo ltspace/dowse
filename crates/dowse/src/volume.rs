@@ -188,6 +188,19 @@ pub(crate) fn open_volume_handle(
     platform::open_volume_handle(volume)
 }
 
+/// `path` 在机械硬盘上。查不出来（网络盘、部分 U 盘）当作不是。
+pub(crate) fn is_on_spinning_disk(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        volume_key(path).is_some_and(|volume| platform::has_seek_penalty(&volume))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use std::path::Path;
@@ -266,6 +279,49 @@ mod platform {
                 FILE_ATTRIBUTE_NORMAL,
                 None,
             )
+        }
+    }
+
+    /// 只查询设备属性，不需要读权限，也就不需要管理员。
+    pub(super) fn has_seek_penalty(volume: &str) -> bool {
+        use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::{
+            DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+            STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+        };
+
+        let device: Vec<u16> = format!("\\\\.\\{volume}\0").encode_utf16().collect();
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceSeekPenaltyProperty,
+            QueryType: PropertyStandardQuery,
+            ..Default::default()
+        };
+        let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+        let mut returned = 0u32;
+        unsafe {
+            let Ok(handle) = CreateFileW(
+                PCWSTR(device.as_ptr()),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            ) else {
+                return false;
+            };
+            let asked = DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some((&raw const query).cast()),
+                size_of_val(&query) as u32,
+                Some((&raw mut answer).cast()),
+                size_of_val(&answer) as u32,
+                Some(&mut returned),
+                None,
+            );
+            let _ = CloseHandle(handle);
+            asked.is_ok() && answer.IncursSeekPenalty != 0
         }
     }
 

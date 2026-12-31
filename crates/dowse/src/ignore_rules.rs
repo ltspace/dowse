@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// 单条解析后的 ignore 规则。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +154,37 @@ impl IgnoreMatcher {
         ignored
     }
 
+    /// 从目录 `start` 开始逐层往下扫；它本身或某个上级目录被忽略时返回 `None`。
+    pub(crate) fn enter(mut self, start: &Path) -> Option<DirIgnore> {
+        let mut ignore = DirIgnore {
+            respect_gitignore: self.respect_gitignore,
+            in_scope: true,
+            global: Arc::new(std::mem::take(&mut self.global_rules)),
+            rel: String::new(),
+            levels: None,
+        };
+        let normalized = crate::meta::best_effort_normalize(start);
+        let Ok(rel) = normalized.strip_prefix(&self.scope_root) else {
+            ignore.in_scope = false;
+            return Some(ignore);
+        };
+        let mut dir = self.scope_root.clone();
+        for comp in rel.components() {
+            let Component::Normal(name) = comp else {
+                continue;
+            };
+            self.ensure_dir_loaded(&dir);
+            ignore.push_rules(self.cache.remove(&dir).unwrap_or_default());
+            let name_text = name.to_string_lossy();
+            if ignore.is_ignored(&name_text, true) {
+                return None;
+            }
+            ignore = ignore.child(&name_text);
+            dir.push(name);
+        }
+        Some(ignore)
+    }
+
     fn ensure_dir_loaded(&mut self, dir: &Path) {
         if self.cache.contains_key(dir) {
             return;
@@ -168,6 +200,110 @@ impl IgnoreMatcher {
             rules.extend(parse_ignore_file(&content));
         }
         self.cache.insert(dir.to_path_buf(), rules);
+    }
+}
+
+/// 一个目录里生效的忽略规则。扫描时跟着目录往下传，结论与
+/// [`IgnoreMatcher::is_ignored`] 一致，前提是被忽略的目录不再往下走。
+#[derive(Clone)]
+pub(crate) struct DirIgnore {
+    respect_gitignore: bool,
+    /// 不在作用域内的目录什么都不忽略。
+    in_scope: bool,
+    global: Arc<Vec<IgnoreRule>>,
+    /// 这个目录相对作用域起点的路径，以 `/` 结尾；起点本身为空。
+    rel: String,
+    levels: Option<Arc<Level>>,
+}
+
+/// 某一层目录的忽略文件。
+struct Level {
+    /// 这一层目录的路径占 [`DirIgnore::rel`] 开头多少字节。
+    rel_len: usize,
+    rules: Vec<IgnoreRule>,
+    parent: Option<Arc<Level>>,
+}
+
+fn fold_case(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
+impl DirIgnore {
+    /// 读入目录 `dir` 自己的忽略文件。`names` 是目录里的全部名字，没有就不去试着打开。
+    pub(crate) fn load<'a>(&mut self, dir: &Path, names: impl Iterator<Item = &'a str>) {
+        if !self.in_scope {
+            return;
+        }
+        let (mut git, mut dowse) = (false, false);
+        for name in names {
+            let same =
+                |file: &str| name == file || (cfg!(windows) && name.eq_ignore_ascii_case(file));
+            git |= self.respect_gitignore && same(".gitignore");
+            dowse |= same(".dowseignore");
+        }
+        let mut rules = Vec::new();
+        // `.dowseignore` 后加载，好覆盖同目录的 `.gitignore`。
+        for (present, file) in [(git, ".gitignore"), (dowse, ".dowseignore")] {
+            if present && let Ok(content) = std::fs::read_to_string(dir.join(file)) {
+                rules.extend(parse_ignore_file(&content));
+            }
+        }
+        self.push_rules(rules);
+    }
+
+    fn push_rules(&mut self, rules: Vec<IgnoreRule>) {
+        if !rules.is_empty() {
+            self.levels = Some(Arc::new(Level {
+                rel_len: self.rel.len(),
+                rules,
+                parent: self.levels.take(),
+            }));
+        }
+    }
+
+    /// 子目录 `name` 继承的规则。
+    pub(crate) fn child(&self, name: &str) -> Self {
+        let mut child = self.clone();
+        child.rel.push_str(&fold_case(name));
+        child.rel.push('/');
+        child
+    }
+
+    /// 目录里名为 `name` 的条目是否被忽略。
+    pub(crate) fn is_ignored(&self, name: &str, is_dir: bool) -> bool {
+        if !self.in_scope || (self.levels.is_none() && self.global.is_empty()) {
+            return false;
+        }
+        let path = format!("{}{}", self.rel, fold_case(name));
+        let basename = &path[self.rel.len()..];
+        // 后面的规则说了算，所以倒着找，第一条匹配的就是结论。
+        let verdict = |rules: &[IgnoreRule], rel_len: usize| {
+            rules
+                .iter()
+                .rev()
+                .filter(|rule| is_dir || !rule.dir_only)
+                .find(|rule| {
+                    let target = if rule.anchored {
+                        &path[rel_len..]
+                    } else {
+                        basename
+                    };
+                    glob_match(&rule.pattern, target)
+                })
+                .map(|rule| !rule.negated)
+        };
+        let mut level = self.levels.as_deref();
+        while let Some(current) = level {
+            if let Some(ignored) = verdict(&current.rules, current.rel_len) {
+                return ignored;
+            }
+            level = current.parent.as_deref();
+        }
+        verdict(&self.global, 0).unwrap_or(false)
     }
 }
 
