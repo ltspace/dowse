@@ -10,6 +10,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **CLI in English and French**: Messages, errors, logs and `--help` are now available in English and French as well as Chinese. The CLI follows the Windows display language (English when it is neither Chinese nor French); override it with `--lang en|fr|zh` or the `DOWSE_LANG` environment variable. The desktop app and the text returned by MCP tools are unchanged.
 
+### Fixed
+
+- **No more hang with an idle NTFS drive**: Quitting the app, rebuilding, or changing folders no longer waits for the next change on a drive that dowse follows through its NTFS change journal.
+
 ## [1.5.3] - 2026-12-31
 
 ### Added
