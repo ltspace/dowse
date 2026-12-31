@@ -1302,6 +1302,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "directories",
+ "dowse-macros",
  "encoding_rs",
  "flate2",
  "notify",
@@ -1347,6 +1348,10 @@ dependencies = [
  "tauri-plugin-single-instance",
  "windows 0.101.0",
 ]
+
+[[package]]
+name = "dowse-macros"
+version = "0.1.0"
 
 [[package]]
 name = "dpi"

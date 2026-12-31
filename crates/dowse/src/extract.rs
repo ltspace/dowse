@@ -345,7 +345,7 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
     if elapsed >= std::time::Duration::from_secs(3) {
         crate::diag::log_warn(
             "extract",
-            format!(
+            tr!(
                 "单文件抽取耗时较长 ({}ms, {} bytes): {}",
                 elapsed.as_millis(),
                 meta.len(),

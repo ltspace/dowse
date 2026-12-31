@@ -67,6 +67,7 @@ dowse mcp
 - 工作区防污染与可分享预设：尊重 `.gitignore` / `.dowseignore`、`exclude_exts`、超限纯文本仅索引前 32 KB 头部、`dowse inspect` 干跑体检、单根 `.gitignore`/OCR 策略与 4 套内置 JSON 预设（`code-workspace` / `docs-archive` / `hybrid` / `minimal-clean`）
 - 分代原子全量重建、增量索引与文件变更实时监听，默认跳过未下载的云盘占位文件，并内置不可绕过的密钥防火墙（阻断 `.env*`/私钥）
 - 与桌面端自动共享自定义索引存储目录（也支持 `DOWSE_INDEX_DIR` 覆写）
+- 命令行界面支持中文 / 英文 / 法文：默认跟随系统语言，可用 `--lang` 或 `DOWSE_LANG` 指定
 - NTFS/USN 快速索引与图片 OCR（Windows）
 - 作为只读 MCP 服务对接 AI 客户端（`multi_search` RRF 融合、`recent_files` 时间线、`exclude_ext`/`exclude_path` 过滤、`first_line`/`first_page` 锚点及快照分段跳读）
 

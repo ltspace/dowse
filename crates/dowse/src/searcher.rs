@@ -791,8 +791,9 @@ impl Searcher {
         // 先校验 schema 版本并解析当前激活代际目录（兼容旧版平铺与 #52 代际布局）。
         let data_dir = crate::meta::active_tantivy_dir(index_dir)?;
         let registered_roots = crate::meta::registered_roots(index_dir).unwrap_or_default();
-        let index = Index::open_in_dir(&data_dir)
-            .context("打不开索引目录，先跑 `dowse index <目录>` 建一次索引")?;
+        let index = Index::open_in_dir(&data_dir).context(crate::i18n::tr_str(
+            "打不开索引目录，先跑 `dowse index <目录>` 建一次索引",
+        ))?;
         register_tokenizers(&index);
 
         let (_, fields) = build_schema();
@@ -992,14 +993,14 @@ impl Searcher {
         filters: SearchFilters<'_>,
     ) -> Result<SearchPage> {
         if limit == 0 {
-            bail!("limit 必须大于 0");
+            bail!(crate::i18n::tr_str("limit 必须大于 0"));
         }
         if query_str.len() > MAX_QUERY_BYTES {
-            bail!(
+            bail!(tr!(
                 "查询串过长（{} 字节，上限 {} 字节）",
                 query_str.len(),
                 MAX_QUERY_BYTES
-            );
+            ));
         }
         let (retrieval_query, snippet_query) = self.build_queries(query_str)?;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, retrieval_query)];
@@ -1422,11 +1423,11 @@ impl Searcher {
 
     fn build_queries(&self, query_str: &str) -> Result<(Box<dyn Query>, Box<dyn Query>)> {
         if query_str.len() > MAX_QUERY_BYTES {
-            bail!(
+            bail!(tr!(
                 "查询串过长（{} 字节，上限 {} 字节）",
                 query_str.len(),
                 MAX_QUERY_BYTES
-            );
+            ));
         }
         let parsed = query::parse(query_str)?;
         if !parsed.has_operators {
@@ -1528,10 +1529,10 @@ impl Searcher {
         let content = self.fields.content;
         let tokens = query_tokens(&text.operand);
         if tokens.is_empty() {
-            bail!(
+            bail!(tr!(
                 "text: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 text.operand
-            );
+            ));
         }
 
         let make_content_query = || -> Result<Box<dyn Query>> {
@@ -1592,10 +1593,10 @@ impl Searcher {
 
         let has_cjk = path.operand.chars().any(crate::tokenizer::is_cjk);
         if tokens.is_empty() && !has_cjk {
-            bail!(
+            bail!(tr!(
                 "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 path.operand
-            );
+            ));
         }
 
         let mut branches: Vec<(Occur, Box<dyn Query>)> = Vec::new();
@@ -1640,10 +1641,10 @@ impl Searcher {
         }
 
         if branches.is_empty() {
-            bail!(
+            bail!(tr!(
                 "path: 操作数 \"{}\" 里没有可检索的内容（全是标点/空白？）",
                 path.operand
-            );
+            ));
         }
         if branches.len() == 1 {
             Ok(branches.pop().expect("len == 1").1)
@@ -1683,7 +1684,7 @@ impl Searcher {
     pub(crate) fn build_path_prefix_query(&self, raw_prefix: &str) -> Result<Box<dyn Query>> {
         let trimmed = raw_prefix.trim();
         if trimmed.is_empty() {
-            bail!("path_prefix 不能为空");
+            bail!(crate::i18n::tr_str("path_prefix 不能为空"));
         }
         let (root_kind, _) = parse_prefix_root_and_components(trimmed)?;
         let primary_pattern = path_prefix_regex_pattern(trimmed)?;
@@ -1772,7 +1773,9 @@ impl Searcher {
     /// 不可变、读写可跨进程共存，但 reader 不会自己感知到别的进程提交了新段。
     /// 调用方（MCP 工具处理函数）应在每次请求前调用一次，保证读到浮窗侧最新的索引状态。
     pub fn reload(&self) -> Result<()> {
-        self.reader.reload().context("索引 reader 重载失败")?;
+        self.reader
+            .reload()
+            .context(crate::i18n::tr_str("索引 reader 重载失败"))?;
         if let Some(ref dir) = self.index_dir
             && let Ok(fresh_roots) = crate::meta::registered_roots(dir)
         {
@@ -1882,7 +1885,7 @@ impl Searcher {
         max_chars: usize,
     ) -> Result<Option<IndexedContentChunk>> {
         if max_chars == 0 {
-            bail!("max_chars 必须大于 0");
+            bail!(crate::i18n::tr_str("max_chars 必须大于 0"));
         }
         let searcher = self.reader.searcher();
         let Some((_, addr)) = self.resolve_indexed_path(&searcher, path)? else {
@@ -1935,11 +1938,11 @@ impl Searcher {
     /// ```
     pub fn preview(&self, path: &str, query_str: &str) -> Result<Option<PreviewHit>> {
         if query_str.len() > MAX_QUERY_BYTES {
-            bail!(
+            bail!(tr!(
                 "查询串过长（{} 字节，上限 {} 字节）",
                 query_str.len(),
                 MAX_QUERY_BYTES
-            );
+            ));
         }
         let searcher = self.reader.searcher();
         let typeahead_prefix = typeahead_prefix_token(query_str);
@@ -2048,11 +2051,11 @@ impl Searcher {
         max_windows: usize,
     ) -> Result<Option<PreviewDetail>> {
         if query_str.len() > MAX_QUERY_BYTES {
-            bail!(
+            bail!(tr!(
                 "查询串过长（{} 字节，上限 {} 字节）",
                 query_str.len(),
                 MAX_QUERY_BYTES
-            );
+            ));
         }
         let searcher = self.reader.searcher();
         let Some((_, addr)) = self.resolve_indexed_path(&searcher, path)? else {
@@ -2534,7 +2537,7 @@ enum PrefixRoot {
 fn parse_prefix_root_and_components(raw: &str) -> Result<(PrefixRoot, Vec<&str>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("path_prefix 不能为空");
+        bail!(crate::i18n::tr_str("path_prefix 不能为空"));
     }
 
     let (root, rest) = if let Some(after_verbatim) = trimmed
@@ -2599,10 +2602,14 @@ fn parse_prefix_root_and_components(raw: &str) -> Result<(PrefixRoot, Vec<&str>)
     }
 
     if root == PrefixRoot::Unc && components.len() < 2 {
-        bail!("UNC path_prefix 至少需要包含服务器与共享名，例如 \\\\server\\share");
+        bail!(crate::i18n::tr_str(
+            "UNC path_prefix 至少需要包含服务器与共享名，例如 \\\\server\\share"
+        ));
     }
     if root == PrefixRoot::Relative && components.is_empty() {
-        bail!("path_prefix 不能为空或仅含当前目录符号");
+        bail!(crate::i18n::tr_str(
+            "path_prefix 不能为空或仅含当前目录符号"
+        ));
     }
     Ok((root, components))
 }

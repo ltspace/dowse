@@ -839,18 +839,26 @@ async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
     let index_dir_arg = index_dir.to_string_lossy().into_owned();
 
     // 1) CLI `dowse search <q> -n 0` 必须友好拦截且不 panic
-    let zero_out = Command::new(mcp_binary())
-        .args(["search", "wave5_probe_token", "-n", "0"])
-        .env("DOWSE_INDEX_DIR", &index_dir_arg)
-        .output()
-        .await
-        .expect("执行 CLI search -n 0 失败");
-    assert!(!zero_out.status.success());
-    let zero_stderr = String::from_utf8_lossy(&zero_out.stderr);
-    assert!(
-        zero_stderr.contains("limit (-n) 必须大于 0"),
-        "CLI -n 0 应报友好错误，实际 stderr: {zero_stderr}"
-    );
+    //    （提示语言跟随 DOWSE_LANG）
+    for (lang, expected) in [
+        ("zh", "limit (-n) 必须大于 0"),
+        ("en", "limit (-n) must be greater than 0"),
+        ("fr", "limit (-n) doit être supérieur à 0"),
+    ] {
+        let zero_out = Command::new(mcp_binary())
+            .args(["search", "wave5_probe_token", "-n", "0"])
+            .env("DOWSE_INDEX_DIR", &index_dir_arg)
+            .env("DOWSE_LANG", lang)
+            .output()
+            .await
+            .expect("执行 CLI search -n 0 失败");
+        assert!(!zero_out.status.success());
+        let zero_stderr = String::from_utf8_lossy(&zero_out.stderr);
+        assert!(
+            zero_stderr.contains(expected),
+            "CLI -n 0 应报友好错误（{lang}），实际 stderr: {zero_stderr}"
+        );
+    }
 
     // 2) CLI `--ext .rs` 自动剥前导点精准命中
     let dot_ext_out = Command::new(mcp_binary())
@@ -872,6 +880,7 @@ async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
         let lock_out = Command::new(mcp_binary())
             .args(["roots", "reconcile"])
             .env("DOWSE_INDEX_DIR", &index_dir_arg)
+            .env("DOWSE_LANG", "zh")
             .output()
             .await
             .expect("执行 CLI roots reconcile 失败");
@@ -898,7 +907,9 @@ async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
     let client = ()
         .serve(
             TokioChildProcess::new(Command::new(mcp_binary()).configure(|cmd| {
-                cmd.arg("mcp").env("DOWSE_INDEX_DIR", &index_dir_arg);
+                cmd.arg("mcp")
+                    .env("DOWSE_INDEX_DIR", &index_dir_arg)
+                    .env("DOWSE_LANG", "fr");
             }))
             .expect("构造子进程 transport 失败"),
         )
@@ -1005,6 +1016,23 @@ async fn wave5_cli_and_mcp_hardening_regressions_e2e() {
         )
         .await;
     assert!(long_res.is_err(), "超长 query 应返回 invalid_params");
+
+    // 4d-2) 库内错误经 MCP 返回时语言固定，不随 DOWSE_LANG=fr 变化
+    let bad_size = client
+        .call_tool(
+            CallToolRequestParams::new("search").with_arguments(
+                serde_json::json!({ "query": "size:abc" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await;
+    let bad_size = format!("{bad_size:?}");
+    assert!(
+        bad_size.contains("缺少比较符") && !bad_size.contains("comparaison"),
+        "MCP 错误文案不应随用户界面语言变化: {bad_size}"
+    );
 
     // 4e) 子进程存活无虞，后续 index_status 正常返回
     let st_res = client

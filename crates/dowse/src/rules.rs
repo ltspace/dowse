@@ -348,7 +348,7 @@ pub fn load_rules(index_dir: &Path) -> IndexRules {
         Err(err) => {
             crate::diag::log_warn(
                 "rules",
-                format!(
+                tr!(
                     "规则文件 {} 解析失败，本次回落到默认规则: {err}",
                     crate::display_path(&path.to_string_lossy())
                 ),
@@ -379,7 +379,7 @@ pub fn save_rules(index_dir: &Path, rules: &IndexRules) -> Result<()> {
     rules.normalize();
     let path = rules_path(index_dir);
     let bytes = serde_json::to_vec_pretty(&rules)?;
-    crate::meta::atomic_write_file(&path, &bytes).context("写规则文件失败")?;
+    crate::meta::atomic_write_file(&path, &bytes).context(crate::i18n::tr_str("写规则文件失败"))?;
     Ok(())
 }
 

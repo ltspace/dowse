@@ -243,7 +243,7 @@ pub fn inspect_dir_with_index(
     let start = Instant::now();
     let root = target_dir
         .canonicalize()
-        .with_context(|| format!("目标目录不存在: {}", target_dir.display()))?;
+        .with_context(|| tr!("目标目录不存在: {}", target_dir.display()))?;
     let effective_respect_gitignore = opts.respect_gitignore.unwrap_or(rules.respect_gitignore);
     let effective_ocr_enabled = opts.ocr_enabled.unwrap_or(true);
     let top_n = opts.top_n;
