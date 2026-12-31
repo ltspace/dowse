@@ -3,6 +3,7 @@
 //! `#[cfg(windows)]` 限定，理由同 mft.rs，这里不重复标注）。
 
 use std::collections::{HashMap, HashSet};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -16,7 +17,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdType, GetFinalPathNameByHandleW,
     OpenFileById,
 };
-use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::IO::{CancelSynchronousIo, DeviceIoControl};
 use windows::Win32::System::Ioctl::{
     CREATE_USN_JOURNAL_DATA, FSCTL_CREATE_USN_JOURNAL, FSCTL_QUERY_USN_JOURNAL,
     FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
@@ -38,9 +39,10 @@ const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// 生效，不追求精确，够用就行。
 const DEFAULT_JOURNAL_MAX_SIZE: u64 = 32 * 1024 * 1024;
 const DEFAULT_JOURNAL_ALLOCATION_DELTA: u64 = 4 * 1024 * 1024;
-/// 实时监听时 FSCTL_READ_USN_JOURNAL 的阻塞超时（秒）。没有新变更时最多等
-/// 这么久就返回一次，好让读取线程有机会看一眼 stop 标志、及时退出。
+/// 实时监听时 FSCTL_READ_USN_JOURNAL 隔多久（秒）看一次有没有新记录。到点没有记录
+/// 它并不返回，而是接着等下一轮，所以停止时要靠 [`join_cancelling_io`] 打断。
 const LIVE_READ_TIMEOUT_SECS: u64 = 1;
+const CANCEL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Win32 HANDLE 本质是进程句柄表里的一个不透明整数，不是需要 Rust 借用检查器
 /// 关心的真实内存指针——跨线程传递、从另一个线程发起 Win32 调用是微软自己
@@ -860,14 +862,44 @@ impl Drop for UsnGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         for handle in self.handles.drain(..) {
-            let _ = handle.join();
+            join_cancelling_io(handle);
         }
     }
+}
+
+/// 等线程结束，同时打断它正卡着的同步读取。线程可能刚好还没进入读取，所以要反复打断。
+fn join_cancelling_io(thread: JoinHandle<()>) {
+    while !thread.is_finished() {
+        // 没有正在进行的读取时会报错，不用管。
+        let _ = unsafe { CancelSynchronousIo(HANDLE(thread.as_raw_handle())) };
+        std::thread::sleep(CANCEL_INTERVAL);
+    }
+    let _ = thread.join();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_stuck_in_a_read_can_be_joined() {
+        let (mut reader, _writer) = std::io::pipe().unwrap();
+        let thread = std::thread::spawn(move || {
+            // 永远等不到数据，只有被打断才会返回。
+            let _ = std::io::Read::read(&mut reader, &mut [0u8; 1]);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (done, joined) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            join_cancelling_io(thread);
+            let _ = done.send(());
+        });
+        assert!(
+            joined
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok()
+        );
+    }
 
     #[test]
     fn outcome_to_events_emits_upsert_dir_without_synchronous_disk_walk() {
