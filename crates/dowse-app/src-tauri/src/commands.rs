@@ -914,6 +914,8 @@ pub fn set_rules(
 #[derive(Serialize)]
 pub struct SettingsDto {
     pub hotkey: String,
+    /// 当前键盘布局下各键位的键帽字符，供前端把 `hotkey` 显示成用户看到的样子。
+    pub key_labels: std::collections::HashMap<String, String>,
     pub autostart_enabled: bool,
     pub lang: String,
     pub theme: String,
@@ -931,6 +933,7 @@ pub async fn get_config(app: tauri::AppHandle) -> Result<SettingsDto, String> {
         let autostart_enabled = crate::msix::refresh_autostart_cache(&app);
         Ok(SettingsDto {
             hotkey: cfg.hotkey,
+            key_labels: crate::hotkey::key_labels(),
             autostart_enabled,
             lang: cfg.lang,
             theme: cfg.theme,
@@ -961,14 +964,17 @@ pub fn set_hotkey(app: tauri::AppHandle, hotkey: String) -> Result<(), String> {
     let new_sc: Shortcut = hotkey
         .parse()
         .map_err(|e| format!("快捷键格式无法识别：{e}"))?;
+    let new_sc =
+        crate::hotkey::resolve(new_sc).ok_or("当前键盘布局下这个键不能用作全局快捷键，请换一个")?;
     let state = app.state::<HotkeyState>();
     let old_sc = *state.0.lock().expect("hotkey mutex poisoned");
     // 没变化直接成功：避免"退了再注册同一个键"的无谓抖动，也兜住前端重复提交。
-    if new_sc == old_sc {
+    // 但启动时没抢到的键不算"没变化"，要真的再注册一次，别谎报成功。
+    let gs = app.global_shortcut();
+    if new_sc == old_sc && gs.is_registered(new_sc) {
         return Ok(());
     }
 
-    let gs = app.global_shortcut();
     // 先退旧键。旧键当初可能压根没注册上（比如启动时就被占用），unregister
     // 报错无所谓，忽略。
     let _ = gs.unregister(old_sc);

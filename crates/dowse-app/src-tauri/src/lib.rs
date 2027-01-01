@@ -5,6 +5,7 @@ mod context_menu;
 mod editor;
 mod file_icons;
 mod highlight;
+mod hotkey;
 mod i18n;
 mod indexing_status;
 mod logging;
@@ -65,7 +66,9 @@ pub fn run() {
     // 而不是消失在 GUI 子系统没有控制台的黑洞里（见 logging.rs 的文档）。
     logging::init();
 
-    let toggle = parse_shortcut(&config::load().hotkey);
+    // 配置里存的是物理键位，注册前按当前键盘布局换算（见 hotkey.rs）。
+    let physical = parse_shortcut(&config::load().hotkey);
+    let toggle = hotkey::resolve(physical).unwrap_or(physical);
 
     tauri::Builder::default()
         // Register first: a second launch must not create another tray,

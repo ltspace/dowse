@@ -32,7 +32,7 @@
 	import IndexingStrip from '../lib/components/IndexingStrip.svelte';
 	import SettingsPanel from '../lib/components/SettingsPanel.svelte';
 	import FolderInspectModal from '../lib/components/FolderInspectModal.svelte';
-	import { formatHotkey } from '../lib/hotkey';
+	import { formatHotkey, setLayoutLabels } from '../lib/hotkey';
 	import { t } from '../lib/i18n';
 	import { easeOutCubic, easeOutExpo } from '../lib/transitions';
 	import {
@@ -1210,6 +1210,7 @@
 		api
 			.getConfig()
 			.then((cfg) => {
+				setLayoutLabels(cfg?.key_labels);
 				if (cfg?.hotkey) hotkeyLabel = formatHotkey(cfg.hotkey);
 				if (typeof cfg?.pinned === 'boolean') pinned = cfg.pinned;
 				if (typeof cfg?.ui_scale === 'number') uiScale = normalizeUiScale(cfg.ui_scale);

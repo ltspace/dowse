@@ -124,6 +124,8 @@ export type ThemeOption = 'auto' | 'light' | 'dark';
 /// 语义不同的 `autostart_user_disabled`），字段名保持 snake_case 跟其它 DTO 一致。
 export interface AppSettings {
 	hotkey: string;
+	/** 当前键盘布局下各键位的键帽字符（"Backquote" -> "²"）。 */
+	key_labels?: Record<string, string>;
 	autostart_enabled: boolean;
 	lang: LangOption;
 	theme: ThemeOption;
