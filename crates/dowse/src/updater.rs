@@ -424,7 +424,7 @@ impl IndexUpdater {
                 }
                 if crate::drives::is_under_any(&change.path, &unreachable)
                     || (change.op == PendingOp::RemoveTree
-                        && registered.contains(&change.path)
+                        && crate::drives::matches_any_root(&change.path, &registered)
                         && crate::reconcile::is_root_accessible(&change.path))
                 {
                     // 盘不在，或者拔下后又插回来了：文件并没有被删除。
@@ -615,7 +615,7 @@ impl IndexUpdater {
     ) -> Result<()> {
         let lost = crate::drives::unreachable_roots(&self.index_dir)
             .into_iter()
-            .find(|root| !known_missing.contains(root) && touched(root));
+            .find(|root| !crate::drives::matches_any_root(root, known_missing) && touched(root));
         if let Some(root) = lost {
             self.reopen_writer()?;
             return Err(crate::drives::drive_lost(&root));

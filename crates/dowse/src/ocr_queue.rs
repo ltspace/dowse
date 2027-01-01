@@ -626,7 +626,8 @@ impl OcrQueue {
         let root_online: Vec<(&Path, bool)> = roots
             .iter()
             .map(|r| {
-                let online = !unreachable.contains(r) && crate::cloud::path_exists_no_follow(r);
+                let online = !crate::drives::matches_any_root(r, &unreachable)
+                    && crate::cloud::path_exists_no_follow(r);
                 (r.as_path(), online)
             })
             .collect();
