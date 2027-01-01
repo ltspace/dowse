@@ -97,6 +97,9 @@ pub struct Strings {
     pub hotkey_layout_error: &'static str,
     pub hotkey_not_saved_error: &'static str,
     pub hotkey_taken_error: &'static str,
+    /// `{}` 处填盘符。
+    pub drive_not_connected_error: &'static str,
+    pub file_missing_error: &'static str,
 }
 
 const ZH: Strings = Strings {
@@ -137,6 +140,8 @@ const ZH: Strings = Strings {
     hotkey_layout_error: "当前键盘布局下这个键不能用作全局快捷键，请换一个",
     hotkey_not_saved_error: "快捷键已即时生效，但写入配置失败（重启后会回到旧键）：",
     hotkey_taken_error: "这个组合键可能已被其它程序占用，注册失败：",
+    drive_not_connected_error: "磁盘 {} 未连接",
+    file_missing_error: "文件已被移动或删除",
 };
 
 const EN: Strings = Strings {
@@ -177,6 +182,8 @@ const EN: Strings = Strings {
     hotkey_layout_error: "this key cannot be used in a global shortcut with the current keyboard layout. Choose another one",
     hotkey_not_saved_error: "the new shortcut works now, but it could not be saved and will be lost at the next start: ",
     hotkey_taken_error: "another program may already use this shortcut: ",
+    drive_not_connected_error: "drive {} is not connected",
+    file_missing_error: "the file was moved or deleted",
 };
 
 /// 当前语言对应的整张文案表。

@@ -242,9 +242,24 @@ fn validate_local_file_target(raw: &str) -> Result<&Path, String> {
         return Err("仅允许打开本地绝对文件路径".to_string());
     }
     if !path.is_file() {
-        return Err("目标文件不存在".to_string());
+        return Err(missing_file_message(path));
     }
     Ok(path)
+}
+
+/// 文件打不开的原因，写给用户看：盘没接上，还是文件被移动或删除了。
+fn missing_file_message(path: &Path) -> String {
+    let strings = crate::i18n::strings();
+    // 最后一个祖先就是盘根（`E:\`）或网络共享根。
+    match path.ancestors().last() {
+        Some(drive) if !drive.exists() => {
+            let drive = dowse::display_path(&drive.to_string_lossy());
+            strings
+                .drive_not_connected_error
+                .replace("{}", drive.trim_end_matches('\\'))
+        }
+        _ => strings.file_missing_error.to_string(),
+    }
 }
 
 /// 判断目标路径是否命中可直接由 Windows Shell 解释执行的高危脚本/可执行文件扩展名集合
@@ -1746,6 +1761,30 @@ mod tests {
             assert!(
                 validate_local_file_target(bad).is_err(),
                 "must reject unsafe or non-file target: {bad}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_files_say_why() {
+        let strings = crate::i18n::strings();
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            missing_file_message(&dir.join("dowse-no-such-file.txt")),
+            strings.file_missing_error
+        );
+
+        let Some(free) = ('D'..='Z').find(|c| !Path::new(&format!(r"{c}:\")).exists()) else {
+            return;
+        };
+        for prefix in ["", r"\\?\"] {
+            let file = format!(r"{prefix}{free}:\photos\a.jpg");
+            assert_eq!(
+                missing_file_message(Path::new(&file)),
+                strings
+                    .drive_not_connected_error
+                    .replace("{}", &format!("{free}:"))
             );
         }
     }
