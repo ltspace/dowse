@@ -236,6 +236,11 @@ impl OcrQueue {
         }
     }
 
+    /// `path` 所在的盘是否没连接（或者盘符被别的盘占了）。
+    pub(crate) fn is_drive_missing(&self, path: &Path) -> bool {
+        crate::drives::is_under_any(path, &crate::drives::unreachable_roots(&self.index_dir))
+    }
+
     /// 若该路径在给定 (mtime,size) 下已经**成功**识别过，返回缓存的双形态 content，
     /// 免去重新 OCR——全量重建索引时最常走到这条路径。
     ///
@@ -617,9 +622,13 @@ impl OcrQueue {
             return;
         }
 
+        let unreachable = crate::drives::unreachable_roots(&self.index_dir);
         let root_online: Vec<(&Path, bool)> = roots
             .iter()
-            .map(|r| (r.as_path(), crate::cloud::path_exists_no_follow(r)))
+            .map(|r| {
+                let online = !unreachable.contains(r) && crate::cloud::path_exists_no_follow(r);
+                (r.as_path(), online)
+            })
             .collect();
 
         let (mut to_evict, to_stat) = {

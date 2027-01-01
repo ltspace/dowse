@@ -101,9 +101,33 @@ pub struct IndexMeta {
     /// 游标回放只看得到变化过的文件，不会回头处理存量；要等一次成功的 `reconcile` 才能划掉。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resync_roots: Vec<PathBuf>,
+    /// 各根目录所在卷的标识（见 [`crate::volume::volume_id`]），键是 [`normalize_path_key`]。
+    /// 旧索引没有这一项，下次同步成功时补上。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub root_volumes: HashMap<String, String>,
 }
 
 impl IndexMeta {
+    /// 某个根目录建索引时所在卷的标识。
+    pub(crate) fn volume_of_root(&self, root: &Path) -> Option<&str> {
+        self.root_volumes
+            .get(&normalize_path_key(root))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn set_volume_of_root(&mut self, root: &Path, id: Option<String>) {
+        let key = normalize_path_key(root);
+        match id {
+            Some(id) => self.root_volumes.insert(key, id),
+            None => self.root_volumes.remove(&key),
+        };
+    }
+
+    /// `root` 所在的卷是否在线、是否还是原来那个。
+    pub(crate) fn volume_presence(&self, root: &Path) -> crate::volume::VolumePresence {
+        crate::volume::volume_presence(root, self.volume_of_root(root))
+    }
+
     /// 查询某个根目录对应的独立策略；若未单独配置则返回全 `None` 默认态。
     pub(crate) fn options_for_root(&self, root: &Path) -> RootOptions {
         for (k, opts) in &self.root_options {
@@ -829,14 +853,21 @@ pub fn recoverable_roots_from_meta(index_dir: &Path) -> Result<Option<Vec<PathBu
     Ok(Some(parsed.roots))
 }
 
-/// 同 [`recoverable_roots_from_meta`]，并带回各根的独立策略；元数据不存在时返回空列表。
-pub(crate) fn recoverable_roots_with_options(
-    index_dir: &Path,
-) -> Result<Vec<(PathBuf, RootOptions)>> {
+/// 从元数据里恢复出来的一个根。
+pub(crate) struct RecoverableRoot {
+    pub path: PathBuf,
+    pub opts: RootOptions,
+    pub volume: Option<String>,
+}
+
+/// 同 [`recoverable_roots_from_meta`]，并带回各根的独立策略和卷标识；元数据不存在时返回空列表。
+pub(crate) fn recoverable_roots_with_options(index_dir: &Path) -> Result<Vec<RecoverableRoot>> {
     #[derive(Deserialize)]
     struct MinimalOptionsMeta {
         #[serde(default)]
         root_options: HashMap<String, RootOptions>,
+        #[serde(default)]
+        root_volumes: HashMap<String, String>,
     }
 
     let Some(roots) = recoverable_roots_from_meta(index_dir)? else {
@@ -856,7 +887,11 @@ pub(crate) fn recoverable_roots_with_options(
                 .find(|(key, _)| same_root_path(Path::new(key), &root))
                 .map(|(_, opts)| *opts)
                 .unwrap_or_default();
-            (root, opts)
+            RecoverableRoot {
+                volume: parsed.root_volumes.get(&normalize_path_key(&root)).cloned(),
+                path: root,
+                opts,
+            }
         })
         .collect())
 }
@@ -1145,7 +1180,37 @@ pub(crate) fn append_root(index_dir: &Path, root: &Path) -> Result<()> {
     } else {
         meta.roots.push(root.to_path_buf());
     }
+    meta.set_volume_of_root(root, crate::volume::volume_id(root));
     save_meta(index_dir, &meta)
+}
+
+/// 给还没有卷标识的根补上标识（旧版本建的索引）。已有标识的一律不动：标识对不上说明
+/// 换了盘，不能悄悄认下来。
+pub(crate) fn remember_volumes(index_dir: &Path, roots: &[PathBuf]) -> Result<()> {
+    let unknown = |meta: &IndexMeta| -> Vec<PathBuf> {
+        meta.roots
+            .iter()
+            .filter(|r| meta.volume_of_root(r).is_none())
+            .filter(|r| roots.iter().any(|root| lexical_same_path(root, r)))
+            .cloned()
+            .collect()
+    };
+    if unknown(&load_meta(index_dir)?).is_empty() {
+        return Ok(());
+    }
+    let _lock = acquire_meta_lock(index_dir)?;
+    let mut meta = load_meta(index_dir)?;
+    let mut changed = false;
+    for root in unknown(&meta) {
+        if let Some(id) = crate::volume::volume_id(&root) {
+            meta.set_volume_of_root(&root, Some(id));
+            changed = true;
+        }
+    }
+    if changed {
+        save_meta(index_dir, &meta)?;
+    }
+    Ok(())
 }
 
 /// 候选根是否已经**精确**注册过（按 [`same_root_path`] 归一后跟某个已有根相等）。
@@ -1213,6 +1278,7 @@ pub(crate) fn register_root_with_cursors_and_options(
         let prev_opts = meta.options_for_root(root);
         meta.set_options_for_root(root, prev_opts);
     }
+    meta.set_volume_of_root(root, crate::volume::volume_id(root));
     for (vol, cursor) in usn_cursors {
         meta.usn_cursors.entry(vol).or_insert(cursor);
     }
@@ -1280,6 +1346,9 @@ pub(crate) fn remove_root_from_meta(index_dir: &Path, root: &Path) -> Result<()>
     meta.root_options
         .retain(|k, _| !same_root_path(Path::new(k), root));
     meta.resync_roots.retain(|r| !same_root_path(r, root));
+    let kept: std::collections::HashSet<String> =
+        meta.roots.iter().map(|r| normalize_path_key(r)).collect();
+    meta.root_volumes.retain(|k, _| kept.contains(k));
     save_meta(index_dir, &meta)
 }
 
@@ -1321,6 +1390,7 @@ mod tests {
                 active_generation: None,
                 root_options: HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
 
@@ -1354,6 +1424,7 @@ mod tests {
                 active_generation: None,
                 root_options: HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
 
@@ -1616,6 +1687,7 @@ mod tests {
                 active_generation: None,
                 root_options: HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
         assert_eq!(
@@ -1678,6 +1750,7 @@ mod tests {
                 active_generation: Some("../escape".to_string()),
                 root_options: HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
         assert_eq!(
@@ -1696,6 +1769,7 @@ mod tests {
                 active_generation: None,
                 root_options: HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
         assert_eq!(

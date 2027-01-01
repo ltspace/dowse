@@ -241,24 +241,39 @@ fn validate_local_file_target(raw: &str) -> Result<&Path, String> {
     if !path.is_absolute() {
         return Err("仅允许打开本地绝对文件路径".to_string());
     }
+    // 盘符被别的盘占用时，同一路径下可能碰巧有另一个文件，不能打开它。
+    if let Ok(index_dir) = crate::config::index_dir()
+        && let Some(message) = unavailable_message(dowse::path_availability(&index_dir, path), path)
+    {
+        return Err(message);
+    }
     if !path.is_file() {
-        return Err(missing_file_message(path));
+        return Err(crate::i18n::strings().file_missing_error.to_string());
     }
     Ok(path)
 }
 
-/// 文件打不开的原因，写给用户看：盘没接上，还是文件被移动或删除了。
-fn missing_file_message(path: &Path) -> String {
+/// 文件打不开的原因，写给用户看；能打开时为 `None`。
+fn unavailable_message(availability: dowse::PathAvailability, path: &Path) -> Option<String> {
+    use dowse::PathAvailability as A;
     let strings = crate::i18n::strings();
-    // 最后一个祖先就是盘根（`E:\`）或网络共享根。
-    match path.ancestors().last() {
-        Some(drive) if !drive.exists() => {
-            let drive = dowse::display_path(&drive.to_string_lossy());
-            strings
-                .drive_not_connected_error
-                .replace("{}", drive.trim_end_matches('\\'))
+    let drive = || drive_label(path);
+    match availability {
+        A::Available => None,
+        A::DriveNotConnected => Some(strings.drive_not_connected_error.replace("{}", &drive())),
+        A::DifferentDrive => Some(strings.different_drive_error.replace("{}", &drive())),
+        A::Missing => Some(strings.file_missing_error.to_string()),
+    }
+}
+
+/// `E:`；网络路径是 `\\server\share`。
+fn drive_label(path: &Path) -> String {
+    let clean = dowse::display_path(&path.to_string_lossy());
+    match Path::new(&clean).components().next() {
+        Some(std::path::Component::Prefix(prefix)) => {
+            prefix.as_os_str().to_string_lossy().into_owned()
         }
-        _ => strings.file_missing_error.to_string(),
+        _ => clean,
     }
 }
 
@@ -1767,26 +1782,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn missing_files_say_why() {
-        let strings = crate::i18n::strings();
-        let dir = std::env::temp_dir();
-        assert_eq!(
-            missing_file_message(&dir.join("dowse-no-such-file.txt")),
-            strings.file_missing_error
-        );
-
-        let Some(free) = ('D'..='Z').find(|c| !Path::new(&format!(r"{c}:\")).exists()) else {
-            return;
-        };
-        for prefix in ["", r"\\?\"] {
-            let file = format!(r"{prefix}{free}:\photos\a.jpg");
-            assert_eq!(
-                missing_file_message(Path::new(&file)),
-                strings
-                    .drive_not_connected_error
-                    .replace("{}", &format!("{free}:"))
+    fn unavailable_files_say_why() {
+        use dowse::PathAvailability as A;
+        let file = Path::new(r"\\?\E:\photos\a.jpg");
+        assert_eq!(unavailable_message(A::Available, file), None);
+        for availability in [A::DriveNotConnected, A::DifferentDrive] {
+            let message = unavailable_message(availability, file).unwrap();
+            assert!(
+                message.contains("E:") && !message.contains("{}"),
+                "{message}"
             );
+            assert!(!message.contains(r"\\?\"), "{message}");
         }
+        let missing = unavailable_message(A::Missing, file).unwrap();
+        assert_eq!(missing, crate::i18n::strings().file_missing_error);
+        assert_eq!(drive_label(Path::new(r"\\nas\media\a.jpg")), r"\\nas\media");
     }
 
     #[test]

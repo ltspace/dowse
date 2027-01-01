@@ -693,10 +693,11 @@ pub fn watch_roots_auto(
         }
     }
 
+    let unreachable = crate::drives::unreachable_roots(index_dir);
     let mut fast_roots = Vec::new();
     let mut slow_roots = Vec::new();
     for root in roots {
-        if !crate::reconcile::is_root_accessible(root) {
+        if unreachable.contains(root) || !crate::reconcile::is_root_accessible(root) {
             // 启动时离线/被删的根目录直接归入慢车道，交由 NotifyGuard::offline_roots 定期探测并在重新挂载后热补挂对账，
             // 同时避免单个离线目录拖垮同卷健康根的 MFT/USN 快车道初始化。
             slow_roots.push(root.clone());
@@ -713,7 +714,13 @@ pub fn watch_roots_auto(
         None
     } else {
         match crate::usn::bootstrap_fast_roots(index_dir, &fast_roots, &updater, &stop) {
-            Ok(starts) => Some(starts),
+            Ok(starts) => {
+                // 游标有效时不经过对账，在这里给旧索引补上卷标识。
+                if let Err(err) = crate::meta::remember_volumes(index_dir, &fast_roots) {
+                    crate::diag::log_warn("watch", format!("{err:#}"));
+                }
+                Some(starts)
+            }
             Err(err) => {
                 // 诚实降级不只是"探测阶段没权限就走慢车道"：真正 bootstrap
                 // 时才暴露的问题（比如探测和 bootstrap 之间权限被收回）

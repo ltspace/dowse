@@ -525,6 +525,15 @@ fn worker_loop(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .mark_dirty_non_item();
                         }
+                        // 盘不在，不算识别失败：盘回来后对账会重新排队。
+                        Ok(Err(_)) if queue.is_drive_missing(&path) => {
+                            queue.discard_in_flight(&path, mtime, size);
+                            shared_batch
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .mark_dirty_non_item();
+                            on_progress(queue.pending_len());
+                        }
                         Ok(Err(err)) => {
                             crate::diag::log_warn(
                                 "ocr",
