@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use dowse::{DEFAULT_WORKERS, IndexUpdater, OcrPipeline, watch_roots_auto};
 use tauri::{AppHandle, Emitter, Manager};
@@ -59,6 +60,31 @@ impl WatchController {
             stop.store(true, Ordering::Relaxed);
             let _ = handle.join();
         }
+    }
+
+    /// 退出程序专用：置停止位后最多等 `timeout`，返回后台线程是否已经收尾。
+    ///
+    /// 不能像 [`Self::stop`] 那样无限期 join：启动对账要走完整棵目录树才会看停止位，
+    /// 监听整块磁盘时可能是好几分钟，期间进程一直赖在内存里。超时后直接结束进程是
+    /// 安全的：未提交的索引写入会被丢弃，OCR 队列是原子落盘，下次启动对账会补齐。
+    pub fn stop_within(&self, timeout: Duration) -> bool {
+        let running = self
+            .inner
+            .lock()
+            .expect("watch controller mutex poisoned")
+            .take();
+        let Some(Running { stop, handle }) = running else {
+            return true;
+        };
+        stop.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + timeout;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
     }
 }
 
@@ -157,6 +183,36 @@ fn report_ocr_progress(app: &AppHandle, pending: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn controller_with(body: impl FnOnce(Arc<AtomicBool>) + Send + 'static) -> WatchController {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let handle = std::thread::spawn(move || body(thread_stop));
+        WatchController {
+            inner: Mutex::new(Some(Running { stop, handle })),
+        }
+    }
+
+    #[test]
+    fn stop_within_gives_up_on_a_thread_that_ignores_the_stop_flag() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let controller = controller_with(move |_| {
+            let _ = wait.recv();
+        });
+        assert!(!controller.stop_within(Duration::from_millis(50)));
+        drop(release);
+    }
+
+    #[test]
+    fn stop_within_waits_for_a_cooperative_thread() {
+        let controller = controller_with(|stop| {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        assert!(controller.stop_within(Duration::from_secs(5)));
+        assert!(controller.stop_within(Duration::ZERO), "没在跑时是空操作");
+    }
 
     fn make_roots(count: usize) -> Vec<PathBuf> {
         (0..count)
