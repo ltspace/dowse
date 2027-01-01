@@ -34,7 +34,7 @@
 	} from '../types';
 	import { t, LANG_OVERRIDE_KEY } from '../i18n';
 	import { applyThemePreference, getThemePreference } from '../theme';
-	import { formatHotkey } from '../hotkey';
+	import { formatHotkey, setLayoutLabels } from '../hotkey';
 	import { middleEllipsis } from '../pathTruncate';
 	import { buildRootLabels } from '../rootDisplay';
 	import { scrollFade } from '../scrollFade';
@@ -787,6 +787,7 @@
 		api
 			.getConfig()
 			.then((cfg) => {
+				setLayoutLabels(cfg.key_labels);
 				hotkeyLabel = formatHotkey(cfg.hotkey);
 				autostartEnabled = cfg.autostart_enabled;
 				lang = cfg.lang;

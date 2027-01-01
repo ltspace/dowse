@@ -33,7 +33,15 @@ const CODE_LABELS: Record<string, string> = {
 	ArrowRight: '→'
 };
 
+// 当前键盘布局的键帽字符，由 get_config 带回；没拿到时用上面的美式默认值。
+let layoutLabels: Record<string, string> = {};
+
+export function setLayoutLabels(labels: Record<string, string> | undefined): void {
+	layoutLabels = labels ?? {};
+}
+
 function labelOf(segment: string): string {
+	if (layoutLabels[segment]) return layoutLabels[segment];
 	if (CODE_LABELS[segment]) return CODE_LABELS[segment];
 	// keyboard_types::Code 的序列化命名规律：KeyA -> A，Digit1 -> 1。
 	if (/^Key[A-Z]$/.test(segment)) return segment.slice(3);
