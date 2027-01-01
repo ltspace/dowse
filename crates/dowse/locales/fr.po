@@ -1653,3 +1653,43 @@ msgstr "Afficher l'aide"
 #. English: Print version
 msgid "Print version"
 msgstr "Afficher la version"
+
+#. English: Scanning files
+msgid "扫描文件"
+msgstr "Recherche des fichiers"
+
+#. English: Indexing
+msgid "索引"
+msgstr "Indexation"
+
+#. English: Saving the index
+msgid "保存索引"
+msgstr "Enregistrement"
+
+#. English: Optimizing the index
+msgid "整理索引"
+msgstr "Optimisation"
+
+#. English: Checking the index
+msgid "检查索引"
+msgstr "Vérification de l'index"
+
+#. English: Removing the folder
+msgid "移除目录"
+msgstr "Retrait du dossier"
+
+#. English: Inspecting
+msgid "体检目录"
+msgstr "Inspection"
+
+#. English: OCR on images
+msgid "OCR 识别图片"
+msgstr "OCR des images"
+
+#. English: , about {} left
+msgid ", 剩余约 {}"
+msgstr ", reste environ {}"
+
+#. English: {} images are still waiting for OCR. The desktop app or `dowse watch` will process them in the background.
+msgid "还有 {} 张图片待识别，由桌面应用或 `dowse watch` 在后台继续处理。"
+msgstr "{} images attendent encore l'OCR. L'application ou `dowse watch` les traitera en arrière-plan."

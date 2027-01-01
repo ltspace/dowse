@@ -304,7 +304,7 @@ impl IndexUpdater {
     /// 每处理 `PROGRESS_INTERVAL` 个文件就报一次累计处理数和当前文件路径——
     /// 多根索引（里程碑 7）"添加根"操作本质就是对新根整目录做一次 UpsertTree，
     /// 复用这条路径的同时需要把过程直播给前端（设计文档"进度直播复用现有
-    /// 整套"），单文件的 `Upsert`/删除类操作数量级小，不单独计进度。
+    /// 整套"）。整批都是单文件变更时（启动对账可能有几万条）按条数计进度，总数已知。
     ///
     /// 撞上杀软扫描瞬时冲突（见 `commit_with_retry` 文档）时整批重做——
     /// `upsert_one`/`delete_exact`/`delete_tree` 全部是"先删后加"或者按 term
@@ -393,6 +393,11 @@ impl IndexUpdater {
             let mut outcome = BatchOutcome::default();
             let mut touched_ocr_queue = false;
             let mut processed = 0usize;
+            // 整批都是单文件变更（启动对账）时总数是确定的；含目录展开时事先不知道。
+            let total = (!batch
+                .iter()
+                .any(|change| matches!(change.op, PendingOp::UpsertTree)))
+            .then_some(batch.len());
             // 实时监听的批次多半只有一两个文件，不值得查硬盘类型。
             let several = batch.len() > 1 || batch.iter().any(|c| c.op == PendingOp::UpsertTree);
             let threads = if several {
@@ -413,6 +418,14 @@ impl IndexUpdater {
                     read.map_err(|Stopped| anyhow::Error::new(ApplyCancelledError))?;
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     return Err(anyhow::Error::new(ApplyCancelledError));
+                }
+                if total.is_some() && processed.is_multiple_of(PROGRESS_INTERVAL) {
+                    on_progress(IndexProgress {
+                        stage: IndexStage::Indexing,
+                        processed,
+                        total,
+                        path: change.path.clone(),
+                    });
                 }
                 match change.op {
                     PendingOp::Upsert => {
@@ -535,12 +548,15 @@ impl IndexUpdater {
                         );
                     }
                 }
+                if total.is_some() {
+                    processed += 1;
+                }
             }
             if processed > 0 {
                 on_progress(IndexProgress {
                     stage: IndexStage::Committing,
                     processed,
-                    total: None,
+                    total,
                     path: PathBuf::new(),
                 });
             }

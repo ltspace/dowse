@@ -131,6 +131,7 @@ pub use indexer::{
 };
 pub use inspect::{
     DirBucketStat, ExtBreakdownStat, FileSizeStat, InspectOptions, InspectReport, inspect_dir,
+    inspect_dir_with_progress,
 };
 pub use meta::{
     IndexMetaState, RootOptions, active_tantivy_dir, all_root_options, assert_no_root_nesting,
@@ -143,13 +144,15 @@ pub use multi_search::{
 };
 pub use ocr::is_available;
 pub use ocr_queue::OcrQueue;
-pub use ocr_worker::{DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue};
+pub use ocr_worker::{
+    DEFAULT_WORKERS, OcrDrainStats, OcrPipeline, drain_ocr_queue, drain_ocr_queue_with_progress,
+};
 pub use pinyin::pinyin_match_char_ranges;
 pub use presets::{
     RulePreset, builtin_presets, export_preset_to_file, find_builtin_preset, load_preset_from_file,
     merge_rules,
 };
-pub use reconcile::{ReconcileStats, reconcile, reconcile_orphans};
+pub use reconcile::{ReconcileStats, reconcile, reconcile_orphans, reconcile_with_progress};
 pub use roots::{
     AddRootStats, RemoveRootStats, add_root, add_root_with_progress, index_root_incremental,
     index_root_incremental_with_options_and_progress, index_root_incremental_with_progress,

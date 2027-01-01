@@ -135,22 +135,37 @@ pub fn format_log_line(level: LogLevel, component: &str, msg: &str) -> String {
     format_log_line_with_ts(&ts, level, component, msg)
 }
 
+type StderrGuard = fn(&mut dyn FnMut());
+static STDERR_GUARD: std::sync::OnceLock<StderrGuard> = std::sync::OnceLock::new();
+
+/// 登记一个包住每次日志输出的函数，让占用着终端当前行的宿主（命令行的进度条）
+/// 有机会先把那一行擦掉。只有第一次登记生效。
+pub fn set_stderr_guard(guard: StderrGuard) {
+    let _ = STDERR_GUARD.set(guard);
+}
+
+fn emit(level: LogLevel, component: &str, msg: impl Display) {
+    let line = format_log_line(level, component, &msg.to_string());
+    let mut write = || eprintln!("{line}");
+    match STDERR_GUARD.get() {
+        Some(guard) => guard(&mut write),
+        None => write(),
+    }
+}
+
 /// 输出一条 `INFO` 级别诊断日志到 `stderr`。
 pub fn log_info(component: &str, msg: impl Display) {
-    let text = msg.to_string();
-    eprintln!("{}", format_log_line(LogLevel::Info, component, &text));
+    emit(LogLevel::Info, component, msg);
 }
 
 /// 输出一条 `WARN` 级别诊断日志到 `stderr`。
 pub fn log_warn(component: &str, msg: impl Display) {
-    let text = msg.to_string();
-    eprintln!("{}", format_log_line(LogLevel::Warn, component, &text));
+    emit(LogLevel::Warn, component, msg);
 }
 
 /// 输出一条 `ERROR` 级别诊断日志到 `stderr`。
 pub fn log_error(component: &str, msg: impl Display) {
-    let text = msg.to_string();
-    eprintln!("{}", format_log_line(LogLevel::Error, component, &text));
+    emit(LogLevel::Error, component, msg);
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use tantivy::{ReloadPolicy, TantivyDocument};
 
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
-use crate::indexer::file_stat;
+use crate::indexer::{IndexProgress, IndexStage, SCAN_PROGRESS_INTERVAL, file_stat};
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
 use crate::scan::scan;
@@ -52,6 +52,16 @@ pub(crate) fn is_root_accessible(root: &Path) -> bool {
 /// 完全独立的只读 reader，对账进行时索引照常可搜、不会被锁死（旧数据可搜好过不可搜）。
 /// 宿主应把本函数放后台线程、在挂上实时监听之前先跑一遍。
 pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileStats> {
+    reconcile_with_progress(root, updater, |_| {})
+}
+
+/// 同 [`reconcile`]，多一个进度回调：比对阶段报 `Scanning`（已比对的文件数，总数未知），
+/// 有差异要落地时报 `Indexing`（差异总数已知），最后报一次 `Committing`。
+pub fn reconcile_with_progress(
+    root: &Path,
+    updater: &mut IndexUpdater,
+    mut on_progress: impl FnMut(IndexProgress),
+) -> Result<ReconcileStats> {
     if !is_root_accessible(root) {
         anyhow::bail!(tr!(
             "索引根目录当前离线或不可访问，已跳过对账以保护存量索引: {}",
@@ -66,6 +76,14 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
             root.display()
         ));
     }
+
+    let scanning = |processed: usize, path: PathBuf| IndexProgress {
+        stage: IndexStage::Scanning,
+        processed,
+        total: None,
+        path,
+    };
+    on_progress(scanning(0, root.to_path_buf()));
 
     // 1. 快照索引里 root 下每篇文档的 (mtime, size)
     let indexed = snapshot_indexed(updater, root)?;
@@ -110,7 +128,12 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
         }
     };
     let files = scan(root, root, rules.clone(), respect_gitignore, wanted).flatten();
+    let mut compared = 0usize;
     for (path, mtime, size) in files {
+        compared += 1;
+        if compared.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
+            on_progress(scanning(compared, path.clone()));
+        }
         let norm_key = crate::meta::normalize_path_key(&path);
         match indexed.get(&norm_key) {
             None => {
@@ -172,7 +195,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     }
     remove_batch.extend(upsert_batch);
     if !remove_batch.is_empty() {
-        updater.apply(&remove_batch)?;
+        updater.apply_with_progress(&remove_batch, on_progress)?;
     }
     crate::meta::finish_resync(&index_dir, root, root_opts)?;
     Ok(stats)
@@ -295,6 +318,37 @@ fn snapshot_indexed(
 mod tests {
     use super::*;
     use tantivy::doc;
+
+    #[test]
+    fn reconcile_reports_each_stage_with_the_number_of_changes() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-reconcile-progress-")
+            .tempdir()?;
+        std::fs::write(root.path().join("old.md"), "old")?;
+        let root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &root)?;
+        std::fs::remove_file(root.join("old.md"))?;
+        for i in 0..60 {
+            std::fs::write(root.join(format!("{i}.md")), "new")?;
+        }
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let mut seen = Vec::new();
+        reconcile_with_progress(&root, &mut updater, |p| {
+            seen.push((p.stage, p.processed, p.total));
+        })?;
+        assert_eq!(
+            seen,
+            [
+                (IndexStage::Scanning, 0, None),
+                (IndexStage::Indexing, 0, Some(61)),
+                (IndexStage::Indexing, 50, Some(61)),
+                (IndexStage::Committing, 61, Some(61)),
+            ]
+        );
+        Ok(())
+    }
 
     #[test]
     fn reconcile_purges_legacy_indexed_sensitive_paths() -> Result<()> {
