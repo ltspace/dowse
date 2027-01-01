@@ -625,10 +625,7 @@ fn run_watch_loop_with_guard(
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let rec_res = {
-                    let mut up_guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::reconcile::reconcile(&recovered_root, &mut up_guard)
-                };
+                let rec_res = crate::reconcile::reconcile_shared(&recovered_root, &updater);
                 match rec_res {
                     Ok(stats) => {
                         on_progress(WatchProgress::Committed {
@@ -899,8 +896,7 @@ pub fn watch_roots_auto(
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
+            if let Err(err) = crate::reconcile::reconcile_shared(root, &updater) {
                 crate::diag::log_warn(
                     "watch",
                     tr!(
@@ -946,8 +942,7 @@ pub fn watch_roots_auto(
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
+                    if let Err(err) = crate::reconcile::reconcile_shared(root, &updater) {
                         crate::diag::log_warn(
                             "watch",
                             tr!(
@@ -1039,10 +1034,9 @@ fn run_fast_with_slow_fallback(
                 if stop_for_fallback.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let mut guard = updater_for_fallback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Err(rec_err) = crate::reconcile::reconcile(root, &mut guard) {
+                if let Err(rec_err) =
+                    crate::reconcile::reconcile_shared(root, &updater_for_fallback)
+                {
                     crate::diag::log_warn(
                         "watch",
                         tr!(

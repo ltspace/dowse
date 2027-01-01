@@ -15,6 +15,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Faster, lighter folder sync**: Comparing a folder with the index no longer reads the stored text of every file, and keeps a short fingerprint per file in memory instead of its full path. OCR keeps running while a drive is being compared.
 - **Removable drives keep their index**: dowse now remembers which drive each folder was indexed from, using the volume serial number rather than the drive letter. When another drive takes the same letter, its files are neither indexed nor used to remove the documents of the original drive. Unplugging a drive while dowse is running or syncing no longer empties its index, and pictures waiting for OCR are no longer marked as failed. Folders indexed before this change are covered after their next sync, so connect each drive once under its current letter. A reformatted drive counts as a new one: remove its folder and add it again.
 - **Quit really quits**: The app now closes within a few seconds. It used to stay in memory until the startup sync was done, which could take minutes when whole drives are indexed. An interrupted sync resumes at the next start.
 - **Global shortcut on non-US keyboards**: The shortcut is now registered for the key that was pressed, whatever the keyboard layout, and shown with its real label. On a French keyboard, `Alt+²` now works; dowse used to register `Alt+ù` instead. Restart the app after changing keyboard layouts.
