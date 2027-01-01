@@ -1706,6 +1706,26 @@ msgstr "{} se trouve maintenant sur un autre disque. Le dossier a été ignoré 
 msgid "处理途中磁盘断开，未改动索引: {}"
 msgstr "Le disque a été débranché en cours de route, l'index n'a pas été modifié : {}"
 
+#. English: Drive letter changed: {} → {}
+msgid "盘符已变化: {} → {}"
+msgstr "Lettre de disque modifiée : {} → {}"
+
 #. English: Warning: skipping missing folder {shown} (remove it with `dowse roots remove`)
 msgid "警告: 跳过不存在的根目录 {shown}（可用 `dowse roots remove` 移除）"
 msgstr "Avertissement : dossier introuvable ignoré {shown} (à retirer avec `dowse roots remove`)"
+
+#. English: The drive of {from} is now at {to}, but that path belongs to another registered folder, so it is not synced. Give one of the drives another letter
+msgid "{from} 所在的盘现在是 {to}，但这个路径已经属于另一个已注册目录，暂不同步。请给其中一个盘换个盘符"
+msgstr "Le disque de {from} se trouve maintenant sur {to}, mais ce chemin appartient à un autre dossier enregistré : il n'est pas synchronisé. Changez la lettre d'un des deux disques"
+
+#. English: Drive letter changed: {} → {} ({documents} documents updated in total)
+msgid "盘符已变化: {} → {}（共更新 {documents} 篇文档）"
+msgstr "Lettre de disque modifiée : {} → {} ({documents} documents mis à jour au total)"
+
+#. English: Failed to update the drive letter in the index
+msgid "更新盘符失败"
+msgstr "Échec de la mise à jour de la lettre du disque dans l'index"
+
+#. English: Failed to update a drive letter, will retry later: {err:#}
+msgid "更新盘符失败，稍后重试: {err:#}"
+msgstr "Échec de la mise à jour d'une lettre de disque, nouvel essai plus tard : {err:#}"

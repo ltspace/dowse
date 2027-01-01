@@ -333,6 +333,8 @@ pub enum WatchProgress {
     },
     /// 提交失败，这批已退回队列、下个窗口重试。
     CommitFailed(String),
+    /// 某个根目录的盘换了盘符，索引里的路径已经改好。
+    RootMoved(crate::drives::RootMove),
 }
 
 /// 监听主循环：把事件源 → 防抖队列 → 增量更新器串起来，阻塞运行直到 stop 置位。
@@ -614,6 +616,10 @@ fn flush_batch_with_backoff(
     }
 }
 
+fn log_move_failure(err: &anyhow::Error) {
+    crate::diag::log_warn("watch", tr!("更新盘符失败，稍后重试: {err:#}"));
+}
+
 /// 按卷判定自动选监听路径的入口（里程碑 6）：每个根探测 NTFS + 管理员权限，
 /// 拿得到就走 MFT/USN 快车道，拿不到就走现有的 walkdir + notify 慢车道
 /// （设计文档第一节）。CLI 的 `dowse watch` 和托盘常驻程序的监听线程都应该
@@ -663,6 +669,25 @@ pub fn watch_roots_auto(
 ) -> Result<()> {
     // 清理上次全量重建异常中断残留的暂存代际或旧代际目录（Issue #52）。
     crate::meta::cleanup_stale_generations(index_dir);
+
+    // 先跟上盘符变化，再清理孤儿：否则改到一半的文档会被当成孤儿删掉。
+    let mut roots = roots.to_vec();
+    let moved = {
+        let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+        crate::drives::follow_moved_drives(&mut guard)
+    };
+    match moved {
+        Ok(moves) => {
+            for m in moves {
+                if let Some(root) = roots.iter_mut().find(|root| **root == m.from) {
+                    root.clone_from(&m.to);
+                }
+                on_progress(WatchProgress::RootMoved(m));
+            }
+        }
+        Err(err) => log_move_failure(&err),
+    }
+    let roots = &roots[..];
 
     // 孤儿文档清理（多根索引，里程碑 7 + RED-WATCH-02）：
     // 调用方可能只传入局部单目录切片（如 `dowse watch D:\repo-a`），必须先把 `meta.json`

@@ -121,7 +121,7 @@ mod usn_translate;
 mod volume;
 mod watch;
 
-pub use drives::{PathAvailability, path_availability};
+pub use drives::{PathAvailability, RootMove, follow_moved_drives, path_availability};
 pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};

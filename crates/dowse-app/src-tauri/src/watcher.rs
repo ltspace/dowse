@@ -157,7 +157,14 @@ fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: A
 
     // 挂实时监听，阻塞到 stop 置位。提交后 Searcher 的 reader 自动重载，
     // 所以不用往前端推事件，搜索结果自然就追上了。
-    if let Err(err) = watch_roots_auto(&index_dir, &roots, updater, stop, |_progress| {}) {
+    let moved_app = app.clone();
+    let moved_index = index_dir.clone();
+    let on_progress = move |progress| {
+        if let dowse::WatchProgress::RootMoved(moved) = progress {
+            on_root_moved(&moved_app, &moved_index, &moved);
+        }
+    };
+    if let Err(err) = watch_roots_auto(&index_dir, &roots, updater, stop, on_progress) {
         crate::logging::log_error("watch", &format!("文件监听退出: {err:#}"));
     }
 
@@ -168,6 +175,25 @@ fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: A
         pipeline.stop();
     }
     crate::logging::log_info("watch", "常驻监听已停止");
+}
+
+/// 某个根目录的盘换了盘符：放行新路径的图片预览，让搜索端认得新的根列表，刷新托盘菜单。
+fn on_root_moved(app: &AppHandle, index_dir: &std::path::Path, moved: &dowse::RootMove) {
+    crate::logging::log_info(
+        "watch",
+        &format!(
+            "盘符已变化: {} → {}",
+            dowse::display_path(&moved.from.to_string_lossy()),
+            dowse::display_path(&moved.to.to_string_lossy()),
+        ),
+    );
+    crate::rebuild::sync_asset_protocol_roots(app, index_dir);
+    if let Some(searcher) = app.state::<crate::state::SearchState>().acquire(index_dir)
+        && let Err(err) = searcher.reload()
+    {
+        crate::logging::log_warn("watch", &format!("刷新根目录列表失败: {err:#}"));
+    }
+    crate::tray::refresh_menu(app);
 }
 
 /// OCR worker 池每写回一批结果就调一次：更新 `IndexingStatus`（窗口下次呼出

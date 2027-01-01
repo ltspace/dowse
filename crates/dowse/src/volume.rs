@@ -4,7 +4,7 @@
 //! 变化。诚实降级：拿不到卷句柄（非管理员）就静默走慢车道，不报错、不崩溃。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use crate::cursor::VolumeKey;
@@ -191,6 +191,27 @@ pub(crate) fn volume_id(path: &Path) -> Option<String> {
     platform::volume_id(path)
 }
 
+/// 在别的盘符上找标识为 `id` 的卷，返回 `root` 在那里对应的路径。通常是零个或一个；
+/// 克隆出来的盘标识相同，可能有多个。
+pub(crate) fn locations_on_volume(root: &Path, id: &str) -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(simulated) = simulated::locations_on_volume(root, id) {
+        return simulated;
+    }
+    let raw = root.to_string_lossy();
+    // 盘符在开头，或者紧跟在 `\\?\` 之后。
+    let at = if raw.starts_with(r"\\?\") { 4 } else { 0 };
+    let bytes = raw.as_bytes();
+    if !(bytes.get(at).is_some_and(u8::is_ascii_alphabetic) && bytes.get(at + 1) == Some(&b':')) {
+        return Vec::new();
+    }
+    platform::mounted_letters()
+        .into_iter()
+        .filter(|letter| volume_id(Path::new(&format!(r"{letter}:\"))).as_deref() == Some(id))
+        .map(|letter| PathBuf::from(format!("{}{letter}{}", &raw[..at], &raw[at + 1..])))
+        .collect()
+}
+
 /// 根目录相对于它所在的卷处在什么状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VolumePresence {
@@ -247,8 +268,8 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-        GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-        OPEN_EXISTING,
+        GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+        GetVolumePathNameW, OPEN_EXISTING,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
@@ -296,6 +317,15 @@ mod platform {
         fn drop(&mut self) {
             let _ = unsafe { SetThreadErrorMode(self.0, None) };
         }
+    }
+
+    pub(super) fn mounted_letters() -> Vec<char> {
+        let mask = unsafe { GetLogicalDrives() };
+        ('A'..='Z')
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, letter)| letter)
+            .collect()
     }
 
     pub(super) fn volume_id(path: &Path) -> Option<String> {
@@ -505,6 +535,10 @@ mod platform {
         None
     }
 
+    pub(super) fn mounted_letters() -> Vec<char> {
+        Vec::new()
+    }
+
     pub(super) fn probe(_root: &Path) -> RootCapability {
         RootCapability::Fallback {
             reason: crate::i18n::tr_str("非 Windows 平台").to_string(),
@@ -527,6 +561,20 @@ pub(crate) mod simulated {
         mounts.push((mount.to_path_buf(), id.map(str::to_string)));
     }
 
+    pub(super) fn locations_on_volume(root: &Path, id: &str) -> Option<Vec<PathBuf>> {
+        let mounts = MOUNTS.lock().unwrap();
+        let rest = mounts
+            .iter()
+            .find_map(|(m, _)| crate::meta::relative_components_inside(root, m))?;
+        Some(
+            mounts
+                .iter()
+                .filter(|(_, current)| current.as_deref() == Some(id))
+                .map(|(m, _)| rest.iter().fold(m.clone(), |path, name| path.join(name)))
+                .collect(),
+        )
+    }
+
     pub(super) fn volume_id(path: &Path) -> Option<Option<String>> {
         let mounts = MOUNTS.lock().unwrap();
         mounts
@@ -539,7 +587,6 @@ pub(crate) mod simulated {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[cfg(windows)]
     #[test]

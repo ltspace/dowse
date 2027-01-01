@@ -3,9 +3,11 @@
 //! "文件都删了"，或者把另一个盘的文件算到这个根名下。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Result, bail};
 
+use crate::IndexUpdater;
 use crate::volume::VolumePresence;
 
 /// 一个已收录路径现在能不能打开，不能的话是为什么。
@@ -87,6 +89,129 @@ pub(crate) fn unreachable_roots(index_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// 一个根目录换了路径：同一个盘，现在是另一个盘符。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootMove {
+    /// 索引里记着的路径。
+    pub from: PathBuf,
+    /// 现在的路径。
+    pub to: PathBuf,
+}
+
+/// `path` 在某个换了路径的根里面时，返回它的新路径。
+pub(crate) fn rebase(path: &Path, moves: &[RootMove]) -> Option<PathBuf> {
+    moves.iter().find_map(|m| {
+        let rest = crate::meta::relative_components_inside(path, &m.from)?;
+        let mut moved = m.to.clone();
+        moved.extend(rest);
+        Some(moved)
+    })
+}
+
+/// 找出盘还在、但盘符变了的根。`roots` 是全部已注册根和它们的卷标识；给了 `only` 就只看
+/// 其中这些根。拿不准的（克隆盘标识相同、新路径已被别的根占用）一律不动。
+pub(crate) fn find_moves(
+    roots: &[(PathBuf, Option<String>)],
+    only: Option<&[PathBuf]>,
+) -> Vec<RootMove> {
+    let mut moves = Vec::new();
+    for (root, id) in roots {
+        let Some(id) = id else { continue };
+        if only.is_some_and(|only| !only.contains(root))
+            || crate::volume::volume_presence(root, Some(id)) == VolumePresence::Here
+        {
+            continue;
+        }
+        let mut found = crate::volume::locations_on_volume(root, id);
+        found.retain(|path| crate::reconcile::is_root_accessible(path));
+        if let [to] = &found[..] {
+            moves.push(RootMove {
+                from: root.clone(),
+                to: to.clone(),
+            });
+        }
+    }
+    // 去掉一个冲突的之后，它的旧路径又会挡住别人，所以要反复检查。
+    loop {
+        let blocked = moves.iter().position(|m| {
+            roots.iter().any(|(other, _)| {
+                if *other == m.from {
+                    return false;
+                }
+                let other = moves
+                    .iter()
+                    .find(|o| o.from == *other)
+                    .map_or(other, |o| &o.to);
+                crate::meta::path_is_same_or_inside(other, &m.to)
+                    || crate::meta::path_is_same_or_inside(&m.to, other)
+            })
+        });
+        let Some(blocked) = blocked else {
+            return moves;
+        };
+        warn_blocked_once(&moves.remove(blocked));
+    }
+}
+
+/// 监听期间每隔几秒就会再查一次，同一个冲突只提醒一回。
+fn warn_blocked_once(blocked: &RootMove) {
+    static WARNED: Mutex<Vec<RootMove>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if warned.contains(blocked) {
+        return;
+    }
+    warned.push(blocked.clone());
+    let (from, to) = (
+        crate::display_path(&blocked.from.to_string_lossy()),
+        crate::display_path(&blocked.to.to_string_lossy()),
+    );
+    crate::diag::log_warn(
+        "drives",
+        tr!(
+            "{from} 所在的盘现在是 {to}，但这个路径已经属于另一个已注册目录，暂不同步。请给其中一个盘换个盘符"
+        ),
+    );
+}
+
+/// 跟上盘符的变化：已注册目录的盘换了盘符，就把索引里的路径改过去，不重新读取文件。
+/// 返回改动过的根。同步之前调用；没有变化时几乎没有开销。
+pub fn follow_moved_drives(updater: &mut IndexUpdater) -> Result<Vec<RootMove>> {
+    follow(updater, None)
+}
+
+/// 同 [`follow_moved_drives`]，只处理 `only` 里的根。
+pub(crate) fn follow(
+    updater: &mut IndexUpdater,
+    only: Option<&[PathBuf]>,
+) -> Result<Vec<RootMove>> {
+    let index_dir = updater.index_dir().to_path_buf();
+    let meta = crate::meta::load_meta(&index_dir)?;
+    let roots: Vec<_> = meta
+        .roots
+        .iter()
+        .map(|root| (root.clone(), meta.volume_of_root(root).map(str::to_string)))
+        .collect();
+    let moves = find_moves(&roots, only);
+    if moves.is_empty() {
+        return Ok(moves);
+    }
+    // 先改文档、后改元数据。中间崩溃的话，元数据还记着旧路径，下次启动会再走一遍这里：
+    // 旧路径下已经没有文档，只剩元数据要改。
+    let documents = updater.move_roots(&moves)?;
+    crate::meta::move_roots(&index_dir, &moves)?;
+    for m in &moves {
+        crate::diag::log_info(
+            "drives",
+            tr!(
+                "盘符已变化: {} → {}（共更新 {documents} 篇文档）",
+                crate::display_path(&m.from.to_string_lossy()),
+                crate::display_path(&m.to.to_string_lossy())
+            ),
+        );
+    }
+    Ok(moves)
+}
+
 /// `path` 是否在 `roots` 之一里面。
 pub(crate) fn is_under_any(path: &Path, roots: &[PathBuf]) -> bool {
     roots
@@ -114,7 +239,7 @@ mod tests {
     use super::*;
     use crate::events::{PendingChange, PendingOp};
     use crate::volume::simulated;
-    use crate::{IndexUpdater, Searcher, add_root, rebuild_index, reconcile};
+    use crate::{Searcher, add_root, rebuild_index, reconcile};
 
     struct Fixture {
         _sandbox: tempfile::TempDir,
@@ -251,6 +376,156 @@ mod tests {
         reconcile(&f.root, &mut f.updater)?;
         let meta = crate::meta::load_meta(&f.index_dir)?;
         assert_eq!(meta.volume_of_root(&f.root), Some("0000a021"));
+        Ok(())
+    }
+
+    /// 把 `f` 的盘挪到 `to`，相当于换了盘符。
+    fn replug(f: &Fixture, id: &str, to: &str) -> Result<PathBuf> {
+        let drive = f.drive.with_file_name(to);
+        std::fs::rename(&f.drive, &drive)?;
+        simulated::mount(&f.drive, None);
+        simulated::mount(&drive, Some(id));
+        Ok(drive)
+    }
+
+    #[test]
+    fn a_new_drive_letter_is_followed_without_reading_files() -> Result<()> {
+        let mut f = fixture("0000b001")?;
+        // 长正文、短正文、已识别的图片、独立策略，都要跟过去。
+        let long = format!("longtoken {}", "长正文 ".repeat(200));
+        std::fs::create_dir_all(f.root.join("sub"))?;
+        std::fs::write(f.root.join("sub").join("Long.md"), &long)?;
+        reconcile(&f.root, &mut f.updater)?;
+        let opts = crate::RootOptions {
+            ocr_enabled: Some(false),
+            ..Default::default()
+        };
+        crate::set_root_options(&f.index_dir, &f.root, opts)?;
+        let queue = crate::OcrQueue::for_index_dir(&f.index_dir);
+        queue.mark_processed(f.root.join("scan.png"), 1, 2, "recognized".into());
+        queue.enqueue(f.root.join("todo.png"), 3, 4);
+        queue.enqueue(f.root.join("busy.png"), 5, 6);
+        assert!(queue.pop_pending().is_some(), "一张正在识别");
+
+        let new_root = replug(&f, "0000b001", "drive-f")?.join("docs");
+        // 内容换掉、时间不同：只要没去读文件，搜到的仍是旧内容。
+        std::fs::write(new_root.join("usb.md"), "changedtoken")?;
+        let moves = follow_moved_drives(&mut f.updater)?;
+        assert_eq!(
+            moves,
+            vec![RootMove {
+                from: f.root.clone(),
+                to: new_root.clone(),
+            }]
+        );
+        assert_eq!(hits(&f.index_dir, "usbtoken"), 1);
+        assert_eq!(hits(&f.index_dir, "changedtoken"), 0);
+
+        let searcher = Searcher::open(&f.index_dir)?;
+        let long_path = new_root.join("sub").join("Long.md");
+        for query in ["longtoken", "Long", "path:drive-f longtoken"] {
+            let found = searcher.search(query, 10)?;
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(Path::new(&found[0].path), long_path);
+        }
+        assert_eq!(hits(&f.index_dir, "localtoken"), 1, "其它根不受影响");
+
+        let meta = crate::meta::load_meta(&f.index_dir)?;
+        assert!(meta.roots.contains(&new_root) && !meta.roots.contains(&f.root));
+        assert_eq!(meta.options_for_root(&new_root), opts);
+        // 改过策略还没对账的标记也要跟过去。
+        assert_eq!(meta.resync_roots, std::slice::from_ref(&new_root));
+        assert_eq!(meta.volume_of_root(&new_root), Some("0000b001"));
+        assert_eq!(meta.volume_of_root(&f.root), None);
+        assert_eq!(
+            queue.cached_content(&new_root.join("scan.png"), 1, 2),
+            Some("recognized".into())
+        );
+        assert!(queue.is_pending(&new_root.join("todo.png"), 3, 4));
+        assert!(queue.is_pending(&new_root.join("busy.png"), 5, 6));
+
+        // 之后照常同步，只处理真正变了的那个文件。
+        let stats = reconcile(&new_root, &mut f.updater)?;
+        assert_eq!((stats.added, stats.modified, stats.removed), (0, 1, 0));
+        assert_eq!(hits(&f.index_dir, "changedtoken"), 1);
+        assert!(follow_moved_drives(&mut f.updater)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_between_index_and_metadata_is_repaired() -> Result<()> {
+        let mut f = fixture("0000b011")?;
+        let new_root = replug(&f, "0000b011", "drive-f")?.join("docs");
+        f.updater.move_roots(&[RootMove {
+            from: f.root.clone(),
+            to: new_root.clone(),
+        }])?;
+        // 元数据没来得及改就崩溃了。
+        assert_eq!(follow_moved_drives(&mut f.updater)?.len(), 1);
+        assert_eq!(hits(&f.index_dir, "usbtoken"), 1);
+        assert_eq!(reconcile(&new_root, &mut f.updater)?, Default::default());
+        Ok(())
+    }
+
+    #[test]
+    fn two_drives_can_swap_letters() -> Result<()> {
+        let mut f = fixture("0000b021")?;
+        let other = f.drive.with_file_name("drive-g");
+        std::fs::create_dir_all(other.join("docs"))?;
+        std::fs::write(other.join("docs").join("usb.md"), "gtoken")?;
+        simulated::mount(&other, Some("0000b022"));
+        add_root(&f.index_dir, &other.join("docs"), &mut f.updater)?;
+
+        let parked = f.drive.with_file_name("parked");
+        std::fs::rename(&f.drive, &parked)?;
+        std::fs::rename(&other, &f.drive)?;
+        std::fs::rename(&parked, &other)?;
+        simulated::mount(&f.drive, Some("0000b022"));
+        simulated::mount(&other, Some("0000b021"));
+
+        assert_eq!(follow_moved_drives(&mut f.updater)?.len(), 2);
+        let searcher = Searcher::open(&f.index_dir)?;
+        for (token, drive) in [("usbtoken", &other), ("gtoken", &f.drive)] {
+            let found = searcher.search(token, 10)?;
+            assert_eq!(found.len(), 1);
+            assert_eq!(Path::new(&found[0].path), drive.join("docs").join("usb.md"));
+        }
+        for drive in [&f.drive, &other] {
+            assert_eq!(
+                reconcile(&drive.join("docs"), &mut f.updater)?,
+                Default::default()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_letter_already_used_by_another_folder_is_left_alone() -> Result<()> {
+        let mut f = fixture("0000b031")?;
+        let other = f.drive.with_file_name("drive-g");
+        std::fs::create_dir_all(other.join("docs"))?;
+        std::fs::write(other.join("docs").join("g.md"), "gtoken")?;
+        simulated::mount(&other, Some("0000b032"));
+        add_root(&f.index_dir, &other.join("docs"), &mut f.updater)?;
+
+        // 第二个盘拔掉，第一个盘插回来正好拿到它的盘符。
+        simulated::mount(&f.drive, None);
+        simulated::mount(&other, Some("0000b031"));
+        assert!(follow_moved_drives(&mut f.updater)?.is_empty());
+        assert_eq!(hits(&f.index_dir, "usbtoken"), 1);
+        assert_eq!(hits(&f.index_dir, "gtoken"), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn full_rebuild_follows_a_new_drive_letter() -> Result<()> {
+        let f = fixture("0000b041")?;
+        let new_root = replug(&f, "0000b041", "drive-f")?.join("docs");
+        drop(f.updater);
+        let result = crate::rebuild_all_roots_with_progress(&f.index_dir, None, |_| {})?;
+        assert!(result.offline_roots.is_empty());
+        assert!(result.rebuilt_roots.contains(&new_root));
+        assert_eq!(hits(&f.index_dir, "usbtoken"), 1);
         Ok(())
     }
 
