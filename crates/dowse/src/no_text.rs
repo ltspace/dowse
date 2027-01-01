@@ -112,5 +112,5 @@ fn read(index_dir: &Path) -> Result<HashMap<String, Files>> {
 pub(crate) fn is_readable(path: &Path) -> bool {
     // 打开云端占位文件会触发下载。
     !crate::cloud::is_cloud_placeholder_path(path)
-        && std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut [0]).is_ok())
+        && std::fs::File::open(path).is_ok_and(|mut file| file.read(&mut [0]).is_ok())
 }
