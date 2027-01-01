@@ -961,11 +961,11 @@ pub async fn get_config(app: tauri::AppHandle) -> Result<SettingsDto, String> {
 /// 错误文案里说清楚。
 #[tauri::command]
 pub fn set_hotkey(app: tauri::AppHandle, hotkey: String) -> Result<(), String> {
+    let strings = crate::i18n::strings();
     let new_sc: Shortcut = hotkey
         .parse()
-        .map_err(|e| format!("快捷键格式无法识别：{e}"))?;
-    let new_sc =
-        crate::hotkey::resolve(new_sc).ok_or("当前键盘布局下这个键不能用作全局快捷键，请换一个")?;
+        .map_err(|e| format!("{}{e}", strings.hotkey_invalid_error))?;
+    let new_sc = crate::hotkey::resolve(new_sc).ok_or(strings.hotkey_layout_error)?;
     let state = app.state::<HotkeyState>();
     let old_sc = *state.0.lock().expect("hotkey mutex poisoned");
     // 没变化直接成功：避免"退了再注册同一个键"的无谓抖动，也兜住前端重复提交。
@@ -981,15 +981,15 @@ pub fn set_hotkey(app: tauri::AppHandle, hotkey: String) -> Result<(), String> {
     match gs.register(new_sc) {
         Ok(()) => {
             *state.0.lock().expect("hotkey mutex poisoned") = new_sc;
-            app.state::<ConfigState>().set_hotkey(hotkey).map_err(|e| {
-                format!("快捷键已即时生效，但写入配置失败（重启后会回到旧键）：{e}")
-            })?;
+            app.state::<ConfigState>()
+                .set_hotkey(hotkey)
+                .map_err(|e| format!("{}{e}", strings.hotkey_not_saved_error))?;
             Ok(())
         }
         Err(err) => {
             // 回滚：新键没抢到，把旧键重新注册回去，维持改键前的可用状态。
             let _ = gs.register(old_sc);
-            Err(format!("这个组合键可能已被其它程序占用，注册失败：{err}"))
+            Err(format!("{}{err}", strings.hotkey_taken_error))
         }
     }
 }
