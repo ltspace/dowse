@@ -688,6 +688,8 @@ pub struct OcrDrainStats {
     pub processed: usize,
     /// 本次读取、解码或识别失败的图片数（记为失败态，下次重建时会自动重试）。
     pub failed: usize,
+    /// 到时间上限还没轮到、留在队列里等常驻程序处理的图片数。
+    pub remaining: usize,
 }
 
 /// 单次调用最多等这么久：避免一张损坏图片卡住识别、把 `dowse index` 挂死。
@@ -716,11 +718,21 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 /// # }
 /// ```
 pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Result<OcrDrainStats> {
+    drain_ocr_queue_with_progress(index_dir, worker_count, |_, _| {})
+}
+
+/// 同 [`drain_ocr_queue`]，多一个进度回调：（已处理的图片数含失败，本次总数），数字变化时才调用。
+pub fn drain_ocr_queue_with_progress(
+    index_dir: &std::path::Path,
+    worker_count: usize,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<OcrDrainStats> {
     if !ocr::is_available() {
         return Ok(OcrDrainStats {
             available: false,
             processed: 0,
             failed: 0,
+            remaining: 0,
         });
     }
 
@@ -731,6 +743,7 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
             available: true,
             processed: 0,
             failed: 0,
+            remaining: 0,
         });
     }
 
@@ -749,16 +762,24 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
             available: false,
             processed: 0,
             failed: 0,
+            remaining: 0,
         });
     };
 
     let start = Instant::now();
+    let mut reported = None;
     while (queue.pending_len() > 0
         || in_flight.load(Ordering::Acquire) > 0
         || !pipeline.is_batch_clean())
         && pipeline.active_workers() > 0
         && start.elapsed() < DRAIN_TIMEOUT
     {
+        let left = queue.pending_len() + in_flight.load(Ordering::Acquire);
+        let done = before.saturating_sub(left);
+        if reported != Some(done) {
+            on_progress(done, before);
+            reported = Some(done);
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
     pipeline.stop();
@@ -767,6 +788,7 @@ pub fn drain_ocr_queue(index_dir: &std::path::Path, worker_count: usize) -> Resu
         available: true,
         processed: counters.succeeded.load(Ordering::Relaxed),
         failed: counters.failed.load(Ordering::Relaxed),
+        remaining: queue.pending_len(),
     })
 }
 

@@ -9,6 +9,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Files are read in parallel**: Indexing and folder syncs now read several files at once instead of one by one. By default dowse uses a quarter of the CPU's threads, up to 8, and at most 2 on a hard disk drive. Change it in the app's settings or with `dowse rules set --read-threads 4` (`0` is automatic, `1` reads files one by one); the setting also controls how many folders are listed at once. Files read ahead are limited to about 64 MB to keep memory use steady.
+- **Progress in the CLI**: `inspect`, `index`, `add`, `roots reconcile`, `roots rebuild`, `roots set --reconcile`, `roots remove` and OCR now show a live line with the count, percentage, elapsed and remaining time and current file. It is only drawn in a terminal, on stderr. When output is redirected, dowse prints a plain line every 1,000 files instead, now for syncs too; `--json` is unaffected. When the CLI stops OCR at its 60-second limit, it now says how many images are left.
 
 ### Fixed
 

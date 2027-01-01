@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::ignore_rules::IgnoreMatcher;
+use crate::indexer::SCAN_PROGRESS_INTERVAL;
 use crate::ocr::{MAX_IMAGE_BYTES, is_image};
 use crate::ocr_worker::DEFAULT_WORKERS;
 use crate::rules::IndexRules;
@@ -228,17 +229,45 @@ pub fn inspect_dir(
     rules: &IndexRules,
     opts: &InspectOptions,
 ) -> Result<InspectReport> {
+    inspect_dir_with_progress(target_dir, rules, opts, |_, _| {})
+}
+
+/// 同 [`inspect_dir`]，多一个进度回调：每扫过一批文件报一次（已扫过的文件数，当前路径）。
+/// 计数包含被规则排除的文件，所以会大于报告里的收录数。
+pub fn inspect_dir_with_progress(
+    target_dir: &Path,
+    rules: &IndexRules,
+    opts: &InspectOptions,
+    on_progress: impl FnMut(usize, &Path),
+) -> Result<InspectReport> {
     let default_index = default_index_dir_for_inspect();
-    inspect_dir_with_index(target_dir, default_index.as_deref(), rules, opts)
+    inspect_inner(
+        target_dir,
+        default_index.as_deref(),
+        rules,
+        opts,
+        on_progress,
+    )
 }
 
 /// 同 [`inspect_dir`]，允许显式指定当前索引目录 `index_dir` 以通过 `StorageFilter`
 /// 精确排除位于被体检目录内部的索引目录及兄弟元数据产物（`index-meta.json`、`index-ocr-queue.json` 等）。
-pub fn inspect_dir_with_index(
+#[cfg(test)]
+pub(crate) fn inspect_dir_with_index(
     target_dir: &Path,
     index_dir: Option<&Path>,
     rules: &IndexRules,
     opts: &InspectOptions,
+) -> Result<InspectReport> {
+    inspect_inner(target_dir, index_dir, rules, opts, |_, _| {})
+}
+
+fn inspect_inner(
+    target_dir: &Path,
+    index_dir: Option<&Path>,
+    rules: &IndexRules,
+    opts: &InspectOptions,
+    mut on_progress: impl FnMut(usize, &Path),
 ) -> Result<InspectReport> {
     let start = Instant::now();
     let root = target_dir
@@ -285,6 +314,7 @@ pub fn inspect_dir_with_index(
         BinaryHeap::with_capacity(top_n)
     };
 
+    let mut scanned = 0usize;
     let mut it = WalkDir::new(&root).into_iter();
     while let Some(entry_res) = it.next() {
         let Ok(entry) = entry_res else {
@@ -326,6 +356,10 @@ pub fn inspect_dir_with_index(
 
         if !entry.file_type().is_file() {
             continue;
+        }
+        scanned += 1;
+        if scanned.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
+            on_progress(scanned, path);
         }
 
         if storage_filter

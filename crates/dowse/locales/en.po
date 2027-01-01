@@ -1241,3 +1241,33 @@ msgstr "Print help"
 
 msgid "Print version"
 msgstr "Print version"
+
+msgid "扫描文件"
+msgstr "Scanning files"
+
+msgid "索引"
+msgstr "Indexing"
+
+msgid "保存索引"
+msgstr "Saving the index"
+
+msgid "整理索引"
+msgstr "Optimizing the index"
+
+msgid "检查索引"
+msgstr "Checking the index"
+
+msgid "移除目录"
+msgstr "Removing the folder"
+
+msgid "体检目录"
+msgstr "Inspecting"
+
+msgid "OCR 识别图片"
+msgstr "OCR on images"
+
+msgid ", 剩余约 {}"
+msgstr ", about {} left"
+
+msgid "还有 {} 张图片待识别，由桌面应用或 `dowse watch` 在后台继续处理。"
+msgstr "{} images are still waiting for OCR. The desktop app or `dowse watch` will process them in the background."
