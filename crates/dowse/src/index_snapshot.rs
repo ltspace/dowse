@@ -16,13 +16,14 @@ use tantivy::{
 
 use crate::Fields;
 
-/// 规范化路径的 128 位指纹，碰撞可以忽略。
+/// 规范化路径的指纹，碰撞可以忽略。
 type PathId = u128;
 
-fn path_id(normalized: &str) -> PathId {
+/// 文字的 128 位指纹。换了 Rust 版本可能会变。
+pub(crate) fn fingerprint(text: &str) -> u128 {
     let half = |salt: u8| {
         let mut hasher = DefaultHasher::new();
-        (salt, normalized).hash(&mut hasher);
+        (salt, text).hash(&mut hasher);
         u128::from(hasher.finish())
     };
     half(0) << 64 | half(1)
@@ -85,7 +86,7 @@ impl IndexSnapshot {
                     address: DocAddress::new(segment as u32, doc),
                     seen: false,
                 };
-                match files.entry(path_id(&key)) {
+                match files.entry(fingerprint(&key)) {
                     Entry::Vacant(slot) => {
                         slot.insert(file);
                     }
@@ -104,7 +105,7 @@ impl IndexSnapshot {
     /// 比对磁盘上的一个文件，并记下它还在。
     pub(crate) fn compare(&mut self, path: &Path, mtime: i64, size: u64) -> Comparison {
         let key = crate::meta::normalize_path_key(path);
-        let Some(file) = self.files.get_mut(&path_id(&key)) else {
+        let Some(file) = self.files.get_mut(&fingerprint(&key)) else {
             return Comparison::New;
         };
         file.seen = true;
@@ -120,7 +121,7 @@ impl IndexSnapshot {
     /// 撤回 [`Self::compare`] 的记录：文件还在，但不该再留在索引里。
     pub(crate) fn forget(&mut self, path: &Path) {
         let key = crate::meta::normalize_path_key(path);
-        if let Some(file) = self.files.get_mut(&path_id(&key)) {
+        if let Some(file) = self.files.get_mut(&fingerprint(&key)) {
             file.seen = false;
         }
     }

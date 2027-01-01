@@ -96,6 +96,7 @@ mod meta;
 #[cfg(windows)]
 mod mft;
 mod multi_search;
+mod no_text;
 mod ocr;
 mod ocr_queue;
 mod ocr_worker;

@@ -4,6 +4,7 @@
 //! 已注册索引根的残留记录。对账只读扫盘、复用传入的 `IndexUpdater` 写入端，
 //! 搜索侧不受影响，进行期间索引照常可搜。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,6 +15,7 @@ use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
 use crate::index_snapshot::{Comparison, IndexSnapshot};
 use crate::indexer::{IndexProgress, IndexStage, SCAN_PROGRESS_INTERVAL, file_stat};
+use crate::no_text::NoTextFiles;
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
 use crate::scan::scan;
@@ -89,19 +91,34 @@ struct Plan {
     changes: Vec<PendingChange>,
     /// 比对时用的策略。
     root_opts: crate::meta::RootOptions,
+    /// `changes` 里索引已有的文件，其余的 upsert 都是新文件。
+    modified: HashSet<PathBuf>,
+    no_text: NoTextFiles,
     stats: ReconcileStats,
 }
 
 impl Plan {
     fn apply(
-        self,
+        mut self,
         updater: &mut IndexUpdater,
         on_progress: impl FnMut(IndexProgress),
     ) -> Result<ReconcileStats> {
         if !self.changes.is_empty() {
-            updater.apply_with_progress(&self.changes, on_progress)?;
+            for file in updater.apply_reporting_not_indexed(&self.changes, on_progress)? {
+                if let Some((mtime, size)) = file.no_text {
+                    self.no_text.add(&file.path, mtime, size);
+                }
+                // 没能进索引：新文件不算新增，原有的算删除。
+                if self.modified.contains(&file.path) {
+                    self.stats.modified -= 1;
+                    self.stats.removed += 1;
+                } else {
+                    self.stats.added -= 1;
+                }
+            }
         }
         let index_dir = updater.index_dir().to_path_buf();
+        self.no_text.save(&index_dir, &self.root)?;
         crate::meta::finish_resync(&index_dir, &self.root, self.root_opts)?;
         crate::meta::remember_volumes(&index_dir, &[self.root])?;
         Ok(self.stats)
@@ -146,6 +163,8 @@ fn compare(
     let ocr_enabled = root_opts.effective_ocr_enabled();
     let storage_filter = crate::storage::StorageFilter::new(index_dir);
     let check_storage = storage_filter.overlaps_root(root);
+    let mut no_text = NoTextFiles::load(index_dir, root, &rules, ocr_enabled)?;
+    let mut modified = HashSet::new();
     let mut requeued_ocr = false;
     let wanted = {
         let rules = rules.clone();
@@ -176,6 +195,7 @@ fn compare(
             on_progress(scanning(compared, path.clone()));
         }
         match indexed.compare(&path, mtime, size) {
+            Comparison::New if no_text.contains(&path, mtime, size) => {}
             Comparison::New => {
                 upsert_batch.push(PendingChange {
                     path,
@@ -184,6 +204,7 @@ fn compare(
                 stats.added += 1;
             }
             Comparison::Changed => {
+                modified.insert(path.clone());
                 upsert_batch.push(PendingChange {
                     path,
                     op: PendingOp::Upsert,
@@ -243,6 +264,8 @@ fn compare(
         root: root.to_path_buf(),
         changes: remove_batch,
         root_opts,
+        modified,
+        no_text,
         stats,
     })
 }
@@ -289,6 +312,93 @@ pub fn reconcile_orphans(roots: &[PathBuf], updater: &mut IndexUpdater) -> Resul
 mod tests {
     use super::*;
     use tantivy::doc;
+
+    #[test]
+    fn files_without_text_are_tried_once_until_something_changes() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-no-text-")
+            .tempdir()?;
+        let notebook = r#"{"cells":[{"cell_type":"markdown","source":["hello"]}]}"#;
+        std::fs::write(root.path().join("ok.ipynb"), notebook)?;
+        let broken = root.path().join("broken.docx");
+        std::fs::write(&broken, b"not a zip")?;
+        let root = root.path().canonicalize()?;
+        let index = index_dir.path().join("index");
+        crate::rebuild_index(&index, &root)?;
+        let mut updater = IndexUpdater::open(&index)?;
+        let changes = || {
+            let index = updater_index(&index)?;
+            anyhow::Ok(
+                compare(
+                    &root,
+                    index_dir.path().join("index").as_path(),
+                    &index,
+                    &mut |_| {},
+                )?
+                .changes
+                .len(),
+            )
+        };
+
+        assert_eq!(changes()?, 1, "还没有记录，要试一次");
+        assert_eq!(reconcile(&root, &mut updater)?, ReconcileStats::default());
+        assert_eq!(changes()?, 0, "试过了，不再重试");
+
+        // 设置变了可能就抽得出来，重试一次。
+        crate::meta::set_root_options(
+            &index,
+            &root,
+            crate::meta::RootOptions {
+                respect_gitignore: None,
+                ocr_enabled: Some(false),
+            },
+        )?;
+        assert_eq!(changes()?, 1);
+        reconcile(&root, &mut updater)?;
+        assert_eq!(changes()?, 0);
+
+        // 文件变了也重试。
+        std::fs::write(root.join("broken.docx"), b"still not a zip")?;
+        assert_eq!(changes()?, 1);
+
+        // 原来有文字、现在没有了：从索引里删掉，之后也不再重试。
+        std::fs::write(root.join("ok.ipynb"), "not json any more")?;
+        let stats = reconcile(&root, &mut updater)?;
+        assert_eq!((stats.added, stats.modified, stats.removed), (0, 0, 1));
+        assert_eq!(changes()?, 0);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_files_are_not_counted_but_stay_on_the_list() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-locked-").tempdir()?;
+        std::fs::write(root.path().join("seed.md"), "seed")?;
+        let root = root.path().canonicalize()?;
+        crate::rebuild_index(index_dir.path(), &root)?;
+        let locked = root.join("locked.md");
+        std::fs::write(&locked, "hello")?;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        assert_eq!(reconcile(&root, &mut updater)?, ReconcileStats::default());
+        // 能读了就要收录，尽管文件本身没变。
+        drop(lock);
+        assert_eq!(reconcile(&root, &mut updater)?.added, 1);
+        Ok(())
+    }
+
+    fn updater_index(index_dir: &Path) -> Result<Index> {
+        let index = Index::open_in_dir(crate::meta::active_tantivy_dir(index_dir)?)?;
+        crate::register_tokenizers(&index);
+        Ok(index)
+    }
 
     #[test]
     fn reconcile_reports_each_stage_with_the_number_of_changes() -> Result<()> {
