@@ -370,6 +370,29 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn empty_files_without_text_are_remembered() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-empty-").tempdir()?;
+        std::fs::write(root.path().join("seed.md"), "seed")?;
+        let root = root.path().canonicalize()?;
+        let index = index_dir.path().join("index");
+        crate::rebuild_index(&index, &root)?;
+
+        let empty = root.join("empty.docx");
+        std::fs::write(&empty, b"")?;
+        assert!(crate::no_text::is_readable(&empty));
+
+        let mut updater = IndexUpdater::open(&index)?;
+        assert_eq!(reconcile(&root, &mut updater)?, ReconcileStats::default());
+        let after = updater_index(&index)?;
+        assert_eq!(
+            compare(&root, &index, &after, &mut |_| {})?.changes.len(),
+            0
+        );
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn unreadable_files_are_not_counted_but_stay_on_the_list() -> Result<()> {
