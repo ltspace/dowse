@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Quit really quits**: The app now closes within a few seconds. It used to stay in memory until the startup sync was done, which could take minutes when whole drives are indexed. An interrupted sync resumes at the next start.
 - **Global shortcut on non-US keyboards**: The shortcut is now registered for the key that was pressed, whatever the keyboard layout, and shown with its real label. On a French keyboard, `Alt+²` now works; dowse used to register `Alt+ù` instead. Restart the app after changing keyboard layouts.
+- **Clear message when a result cannot be opened**: The app now says that the drive is not connected, or that the file was moved or deleted, in the app's language. This used to be shown in Chinese only.
 
 ## [1.5.4] - 2027-01-01
 
