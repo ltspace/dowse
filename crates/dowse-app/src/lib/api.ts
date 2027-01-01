@@ -185,6 +185,7 @@ export function setRules(
 	maxTextFileMb: number | null,
 	skipCloudPlaceholders: boolean,
 	respectGitignore: boolean,
+	saveEveryMin: number,
 	readThreads: number
 ): Promise<IndexRules> {
 	return invoke('set_rules', {
@@ -195,6 +196,7 @@ export function setRules(
 		maxTextFileMb,
 		skipCloudPlaceholders,
 		respectGitignore,
+		saveEveryMin,
 		readThreads
 	});
 }

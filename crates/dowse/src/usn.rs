@@ -26,9 +26,11 @@ use windows::Win32::System::Ioctl::{
 use crate::cursor::{CursorSync, UsnCursor, VolumeKey};
 use crate::events::{Debouncer, WatchEvent};
 use crate::frn_table::{FrnEntry, FrnTable};
+use crate::indexer::IndexProgress;
 use crate::updater::IndexUpdater;
 use crate::usn_translate::{UsnOutcome, UsnRecord, UsnTranslator, parse_usn_record_v2_bytes};
 use crate::volume;
+use crate::watch::WatchProgress;
 use crate::watch::{EventSource, WatchGuard};
 
 /// FSCTL_READ_USN_JOURNAL 单次调用的输出缓冲大小，跟 mft.rs 的 MFT 枚举缓冲
@@ -446,13 +448,17 @@ pub(crate) struct CatchupStats {
 /// 返回新的游标位置——调用方负责在这批 apply 成功之后才持久化它（"先
 /// commit 索引、后写游标"，见设计文档第四节；这个函数不落盘，落盘是调用方
 /// 的事，保持这层职责单一)。
+///
+/// `stop` 中途置位就保存已写好的部分并返回 `None`：游标不前移，下次从头重放，重复写无害。
 pub(crate) fn catchup(
     volume: &VolumeKey,
     roots: &[PathBuf],
     table: &mut FrnTable,
     cursor: UsnCursor,
     updater: &mut IndexUpdater,
-) -> Result<(CatchupStats, UsnCursor)> {
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(IndexProgress),
+) -> Result<Option<(CatchupStats, UsnCursor)>> {
     let handle = crate::volume::open_volume_handle(volume)
         .map_err(|e| anyhow::anyhow!(tr!("打开卷句柄失败: {e}")))?;
     let _guard = scopeguard(handle);
@@ -468,6 +474,9 @@ pub(crate) fn catchup(
     let mut current_usn = cursor.next_usn;
 
     while current_usn < target_usn {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let batch = read_journal_batch(handle, cursor.journal_id, current_usn, false, &mut buf)?;
         if batch.records.is_empty() && batch.next_usn <= current_usn {
             break; // 没有更多可读的了（正常收尾，不算错误）
@@ -492,21 +501,37 @@ pub(crate) fn catchup(
 
     if !debouncer.is_empty() {
         let changes = debouncer.drain();
-        let outcome = updater
-            .apply(&changes)
-            .context(crate::i18n::tr_str("游标补账提交失败"))?;
-        stats.upserted = outcome.upserted;
-        stats.removed = outcome.removed;
-        stats.skipped = outcome.skipped;
+        let save_interval = crate::rules::load_rules(updater.index_dir()).save_interval();
+        let total = changes.len();
+        let mut written = 0;
+        while written < changes.len() {
+            let part = updater
+                .apply_part(&changes[written..], save_interval, Some(stop), |mut p| {
+                    // 含目录展开时 `processed` 数的是文件，总数事先不知道。
+                    if p.total.is_some() {
+                        p.processed += written;
+                        p.total = Some(total);
+                    }
+                    on_progress(p);
+                })
+                .context(crate::i18n::tr_str("游标补账提交失败"))?;
+            written += part.done;
+            stats.upserted += part.outcome.upserted;
+            stats.removed += part.outcome.removed;
+            stats.skipped += part.outcome.skipped;
+            if stop.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+        }
     }
 
-    Ok((
+    Ok(Some((
         stats,
         UsnCursor {
             journal_id: cursor.journal_id,
             next_usn: current_usn,
         },
-    ))
+    )))
 }
 
 /// 一个卷做 live 监听前的起始状态：从哪个 usn 开始读、这个 Journal 的 ID、
@@ -530,6 +555,7 @@ pub(crate) fn bootstrap_fast_roots(
     fast_roots: &[PathBuf],
     updater: &Arc<Mutex<IndexUpdater>>,
     stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(WatchProgress),
 ) -> Result<HashMap<VolumeKey, VolumeStart>> {
     let mut by_volume: HashMap<VolumeKey, Vec<PathBuf>> = HashMap::new();
     for root in fast_roots {
@@ -568,9 +594,29 @@ pub(crate) fn bootstrap_fast_roots(
                         stats.matched
                     ),
                 );
-                let (catchup_stats, new_cursor) = {
+                let caught_up = {
                     let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-                    catchup(&vol, &vol_roots, &mut table, cursor, &mut guard)?
+                    // 一个卷上的几个目录一起补账，拿第一个代表。
+                    let root = &vol_roots[0];
+                    let caught_up = catchup(
+                        &vol,
+                        &vol_roots,
+                        &mut table,
+                        cursor,
+                        &mut guard,
+                        stop,
+                        &mut |progress| {
+                            on_progress(WatchProgress::Syncing {
+                                root: root.clone(),
+                                progress,
+                            });
+                        },
+                    );
+                    on_progress(WatchProgress::SyncEnded { root: root.clone() });
+                    caught_up
+                };
+                let Some((catchup_stats, new_cursor)) = caught_up? else {
+                    return Ok(starts);
                 };
                 crate::diag::log_info(
                     "usn",
@@ -592,7 +638,7 @@ pub(crate) fn bootstrap_fast_roots(
                 let changed = vol_roots
                     .iter()
                     .filter(|root| crate::meta::needs_resync(index_dir, root));
-                if !reconcile_roots(changed, updater, stop) {
+                if !reconcile_roots(changed, updater, stop, on_progress) {
                     return Ok(starts);
                 }
                 VolumeStart {
@@ -606,7 +652,7 @@ pub(crate) fn bootstrap_fast_roots(
                     "usn",
                     tr!("{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账"),
                 );
-                if !reconcile_roots(&vol_roots, updater, stop) {
+                if !reconcile_roots(&vol_roots, updater, stop, on_progress) {
                     return Ok(starts);
                 }
                 let (table, _files, stats) = crate::mft::enumerate(&vol, &vol_roots)
@@ -641,17 +687,19 @@ pub(crate) fn bootstrap_fast_roots(
     Ok(starts)
 }
 
-/// 逐个完整对账，单个根失败只记日志。收到停止信号时返回 `false`。
+/// 逐个完整对账，单个根失败只记日志。中途收到停止信号时返回 `false`：没对完账就
+/// 不能存游标，否则剩下的差异下次不会再查。
 fn reconcile_roots<'a>(
     roots: impl IntoIterator<Item = &'a PathBuf>,
     updater: &Mutex<IndexUpdater>,
     stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(WatchProgress),
 ) -> bool {
     for root in roots {
         if stop.load(Ordering::Relaxed) {
             return false;
         }
-        if let Err(err) = crate::reconcile::reconcile_shared(root, updater) {
+        if let Err(err) = crate::reconcile::reconcile_shared(root, updater, stop, on_progress) {
             crate::diag::log_warn(
                 "usn",
                 tr!(
@@ -661,7 +709,7 @@ fn reconcile_roots<'a>(
             );
         }
     }
-    true
+    !stop.load(Ordering::Relaxed)
 }
 
 /// 快车道的 live 监听：`bootstrap_fast_roots` 建好起始状态后调用。把
@@ -933,13 +981,18 @@ mod tests {
 
         let updater = Mutex::new(IndexUpdater::open(index_dir.path()).unwrap());
         let stopped = AtomicBool::new(true);
-        assert!(!reconcile_roots([&path], &updater, &stopped));
+        assert!(!reconcile_roots([&path], &updater, &stopped, &mut |_| {}));
         assert!(
             needs_resync(index_dir.path(), &path),
             "没跑完的对账要留到下次启动"
         );
 
-        assert!(reconcile_roots([&path], &updater, &AtomicBool::new(false)));
+        assert!(reconcile_roots(
+            [&path],
+            &updater,
+            &AtomicBool::new(false),
+            &mut |_| {}
+        ));
         assert!(!needs_resync(index_dir.path(), &path));
         assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 1);
     }
@@ -952,11 +1005,11 @@ mod tests {
         let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path()).unwrap()));
         let stop = AtomicBool::new(false);
         let roots = [path.clone()];
-        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop).unwrap();
+        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop, &mut |_| {}).unwrap();
         assert!(!crate::meta::load_usn_cursors(index_dir.path()).is_empty());
 
         set_root_options(index_dir.path(), &path, ocr(true)).unwrap();
-        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop).unwrap();
+        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop, &mut |_| {}).unwrap();
         assert!(!needs_resync(index_dir.path(), &path));
         assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 1);
     }

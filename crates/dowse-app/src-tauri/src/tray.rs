@@ -11,7 +11,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::config::ConfigState;
-use crate::indexing_status::{IndexingPhase, IndexingStatus};
+use crate::indexing_status::{IndexingPhase, IndexingStatus, SyncSnapshot};
 use crate::rebuild::RebuildGuard;
 use crate::state::SearchState;
 use crate::window_fx;
@@ -105,8 +105,9 @@ const MENU_AUTOSTART: &str = "autostart";
 const MENU_HELP_GUIDE: &str = "help_guide";
 const MENU_HELP_FEEDBACK: &str = "help_feedback";
 const MENU_QUIT: &str = "quit";
-/// 点"退出"后最多等后台监听多久；这段时间 UI 线程是阻塞的，不宜太长。
-const QUIT_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// 点"退出"后最多等后台监听多久。正常不到一秒；磁盘慢的时候多等一会儿，好把对账已经
+/// 写好的部分保存下来。这段时间 UI 线程是阻塞的，所以先把窗口藏起来。
+const QUIT_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const GUIDE_ZH_URL: &str = "https://lter.space/dowse/guide/";
 const GUIDE_EN_URL: &str = "https://lter.space/dowse/en/guide/";
@@ -424,6 +425,19 @@ pub fn refresh_tooltip(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || refresh_tooltip_on_main(&app_for_update));
 }
 
+/// 目录放最后：系统会截断太长的提示，数字不能丢。
+fn sync_tooltip(s: &crate::i18n::Strings, sync: &SyncSnapshot) -> String {
+    let processed = crate::rebuild::format_count(sync.processed as u64);
+    let count = match sync.total {
+        Some(total) => format!(
+            "{processed} / {}",
+            crate::rebuild::format_count(total as u64)
+        ),
+        None => format!("{processed}{}", s.tooltip_sync_scanned_suffix),
+    };
+    format!("{}{count} · {}", s.tooltip_sync_prefix, sync.root)
+}
+
 fn refresh_tooltip_on_main(app: &AppHandle) {
     let Some(handles) = app.try_state::<TrayHandles>() else {
         return;
@@ -432,7 +446,12 @@ fn refresh_tooltip_on_main(app: &AppHandle) {
     // rebuilding/idle state with a snapshot captured before shutdown.
     let snapshot = app.state::<IndexingStatus>().snapshot();
     let s = crate::i18n::strings();
+    let sync = snapshot
+        .sync
+        .filter(|_| snapshot.phase != IndexingPhase::Text);
     let tooltip = match snapshot.phase {
+        // 同步没完就退出要重做一部分，比图片识别更值得提醒。
+        _ if let Some(sync) = &sync => sync_tooltip(s, sync),
         IndexingPhase::Idle => s.idle_tooltip.to_string(),
         IndexingPhase::Text => match snapshot.text_stage.as_str() {
             "scanning" => {
@@ -552,6 +571,9 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         }
         MENU_QUIT => {
             window_fx::flush_pending_window_position(app);
+            for window in app.webview_windows().values() {
+                let _ = window.hide();
+            }
             if !app
                 .state::<crate::watcher::WatchController>()
                 .stop_within(QUIT_GRACE_TIMEOUT)

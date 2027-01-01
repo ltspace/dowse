@@ -67,6 +67,8 @@ export interface IndexRules {
 	skip_cloud_placeholders: boolean;
 	/** 是否尊重 .gitignore 规则（.dowseignore 始终生效）。 */
 	respect_gitignore: boolean;
+	/** 同步目录时每隔多少分钟保存一次；0 表示只在最后保存。 */
+	save_every_min: number;
 	/** 同时读几个文件；0 表示自动。 */
 	read_threads: number;
 }
@@ -103,6 +105,16 @@ export interface IndexingSnapshot {
 	text_current_file: string;
 	ocr_processed: number;
 	ocr_total: number;
+	sync?: SyncProgress | null;
+}
+
+/// 一个目录的同步进度，`dowse://sync-progress` 的载荷（没有同步时是 null）。
+export interface SyncProgress {
+	root: string;
+	stage: IndexingStage;
+	processed: number;
+	/** 扫描时还不知道总数。 */
+	total: number | null;
 }
 
 /// 类型筛选下拉的取值，跟 Rust 侧 dowse-core::ext_groups::by_name 认的字符串一一对应。

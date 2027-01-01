@@ -7,6 +7,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tantivy::Index;
@@ -20,6 +22,7 @@ use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
 use crate::scan::scan;
 use crate::updater::IndexUpdater;
+use crate::watch::WatchProgress;
 
 /// 一次启动对账的差异统计。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -64,25 +67,88 @@ pub fn reconcile_with_progress(
 ) -> Result<ReconcileStats> {
     let index_dir = updater.index_dir().to_path_buf();
     let index = updater.index().clone();
-    let plan = compare(root, &index_dir, &index, &mut on_progress)?;
-    plan.apply(updater, on_progress)
+    let mut plan =
+        compare(root, &index_dir, &index, None, &mut on_progress)?.expect("没有停止信号就不会中断");
+    let save_interval = crate::rules::load_rules(&index_dir).save_interval();
+    while !plan.is_written() {
+        plan.write_part(updater, save_interval, None, &mut on_progress)?;
+    }
+    plan.finish(updater)
 }
 
 /// 同 [`reconcile`]，但只在写入时才锁住 `updater`：扫盘可能要几分钟，这期间别的线程
 /// （比如 OCR）照样能写索引。
 ///
+/// `stop` 置位就尽快收手：放弃正在读的文件，保存已经写好的，返回 `None`。剩下的差异
+/// 下次对账会再发现。
+///
+/// 过程通过 [`WatchProgress::Syncing`] 汇报，结束时总会报一次 [`WatchProgress::SyncEnded`]。
+///
 /// 调用方要保证同一个根的实时变更不会同时写入，否则扫盘时的旧状态可能盖掉新变更。
 pub(crate) fn reconcile_shared(
     root: &Path,
     updater: &Mutex<IndexUpdater>,
-) -> Result<ReconcileStats> {
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(WatchProgress),
+) -> Result<Option<ReconcileStats>> {
+    let shown = crate::display_path(&root.to_string_lossy());
+    crate::diag::log_info("reconcile", tr!("开始同步 {shown}"));
+    let started = Instant::now();
+    let synced = sync_shared(root, updater, stop, &mut |progress| {
+        on_progress(WatchProgress::Syncing {
+            root: root.to_path_buf(),
+            progress,
+        });
+    });
+    on_progress(WatchProgress::SyncEnded {
+        root: root.to_path_buf(),
+    });
+    if let Ok(Some(stats)) = &synced {
+        crate::diag::log_info(
+            "reconcile",
+            tr!(
+                "同步完成 {shown}: 新增 {} / 修改 {} / 删除 {}，用时 {} 秒",
+                stats.added,
+                stats.modified,
+                stats.removed,
+                started.elapsed().as_secs()
+            ),
+        );
+    }
+    synced
+}
+
+fn sync_shared(
+    root: &Path,
+    updater: &Mutex<IndexUpdater>,
+    stop: &AtomicBool,
+    on_progress: &mut impl FnMut(IndexProgress),
+) -> Result<Option<ReconcileStats>> {
     let lock = || updater.lock().unwrap_or_else(|e| e.into_inner());
     let (index_dir, index) = {
         let guard = lock();
         (guard.index_dir().to_path_buf(), guard.index().clone())
     };
-    let plan = compare(root, &index_dir, &index, &mut |_| {})?;
-    plan.apply(&mut lock(), |_| {})
+    let Some(mut plan) = compare(root, &index_dir, &index, Some(stop), on_progress)? else {
+        return Ok(None);
+    };
+    let save_interval = crate::rules::load_rules(&index_dir).save_interval();
+    while !plan.is_written() {
+        plan.write_part(&mut lock(), save_interval, Some(stop), on_progress)?;
+        if stop.load(Ordering::Relaxed) {
+            crate::diag::log_info(
+                "reconcile",
+                tr!(
+                    "对账中途停止，已保存 {}/{} 项变更: {}",
+                    plan.written,
+                    plan.changes.len(),
+                    crate::display_path(&root.to_string_lossy())
+                ),
+            );
+            return Ok(None);
+        }
+    }
+    plan.finish(&mut lock()).map(Some)
 }
 
 /// 比对出来的差异，等着写进索引。
@@ -91,6 +157,8 @@ struct Plan {
     changes: Vec<PendingChange>,
     /// 比对时用的策略。
     root_opts: crate::meta::RootOptions,
+    /// `changes` 开头已经写好并保存的条数。
+    written: usize,
     /// `changes` 里索引已有的文件，其余的 upsert 都是新文件。
     modified: HashSet<PathBuf>,
     no_text: NoTextFiles,
@@ -98,25 +166,42 @@ struct Plan {
 }
 
 impl Plan {
-    fn apply(
-        mut self,
+    fn is_written(&self) -> bool {
+        self.written == self.changes.len()
+    }
+
+    /// 接着写一部分差异并保存，见 [`IndexUpdater::apply_part`]。
+    fn write_part(
+        &mut self,
         updater: &mut IndexUpdater,
-        on_progress: impl FnMut(IndexProgress),
-    ) -> Result<ReconcileStats> {
-        if !self.changes.is_empty() {
-            for file in updater.apply_reporting_not_indexed(&self.changes, on_progress)? {
-                if let Some((mtime, size)) = file.no_text {
-                    self.no_text.add(&file.path, mtime, size);
-                }
-                // 没能进索引：新文件不算新增，原有的算删除。
-                if self.modified.contains(&file.path) {
-                    self.stats.modified -= 1;
-                    self.stats.removed += 1;
-                } else {
-                    self.stats.added -= 1;
-                }
+        save_interval: Option<Duration>,
+        stop: Option<&AtomicBool>,
+        on_progress: &mut impl FnMut(IndexProgress),
+    ) -> Result<()> {
+        let (before, total) = (self.written, self.changes.len());
+        let part = updater.apply_part(&self.changes[before..], save_interval, stop, |mut p| {
+            // 进度按全部差异算，不按这一部分算。
+            p.processed += before;
+            p.total = Some(total);
+            on_progress(p);
+        })?;
+        self.written += part.done;
+        for file in part.not_indexed {
+            if let Some((mtime, size)) = file.no_text {
+                self.no_text.add(&file.path, mtime, size);
+            }
+            // 没能进索引：新文件不算新增，原有的算删除。
+            if self.modified.contains(&file.path) {
+                self.stats.modified -= 1;
+                self.stats.removed += 1;
+            } else {
+                self.stats.added -= 1;
             }
         }
+        self.no_text.save(updater.index_dir(), &self.root)
+    }
+
+    fn finish(self, updater: &mut IndexUpdater) -> Result<ReconcileStats> {
         let index_dir = updater.index_dir().to_path_buf();
         self.no_text.save(&index_dir, &self.root)?;
         crate::meta::finish_resync(&index_dir, &self.root, self.root_opts)?;
@@ -125,13 +210,14 @@ impl Plan {
     }
 }
 
-/// 比对索引和磁盘，不写索引。
+/// 比对索引和磁盘，不写索引。中途 `stop` 置位就返回 `None`。
 fn compare(
     root: &Path,
     index_dir: &Path,
     index: &Index,
+    stop: Option<&AtomicBool>,
     on_progress: &mut impl FnMut(IndexProgress),
-) -> Result<Plan> {
+) -> Result<Option<Plan>> {
     crate::drives::ensure_root_online(index_dir, root)?;
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let root = canonical_root.as_path();
@@ -187,7 +273,10 @@ fn compare(
             (size > 0 && fits).then_some((path, mtime, size))
         }
     };
-    let files = scan(root, root, rules.clone(), respect_gitignore, wanted).flatten();
+    let files = scan(root, root, rules.clone(), respect_gitignore, wanted)
+        // 目录里没有要收录的文件时也看一眼停止信号。
+        .take_while(|_| !stop.is_some_and(|stop| stop.load(Ordering::Relaxed)))
+        .flatten();
     let mut compared = 0usize;
     for (path, mtime, size) in files {
         compared += 1;
@@ -235,6 +324,10 @@ fn compare(
         }
     }
 
+    // 没扫完就不能往下走：没见到的文件会被当成已删除。
+    if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        return Ok(None);
+    }
     // 多个线程扫出来的顺序每次不同。
     upsert_batch.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     // 扫盘途中盘被拔掉时，没扫到的文件并不是被删了。
@@ -260,14 +353,15 @@ fn compare(
             .context(crate::i18n::tr_str("保存启动对账补排的 OCR 队列状态失败"))?;
     }
     remove_batch.extend(upsert_batch);
-    Ok(Plan {
+    Ok(Some(Plan {
         root: root.to_path_buf(),
         changes: remove_batch,
         root_opts,
+        written: 0,
         modified,
         no_text,
         stats,
-    })
+    }))
 }
 
 /// 孤儿文档清理（多根索引，里程碑 7）：索引里若存在 path 不属于 `roots`
@@ -334,8 +428,10 @@ mod tests {
                     &root,
                     index_dir.path().join("index").as_path(),
                     &index,
+                    None,
                     &mut |_| {},
                 )?
+                .expect("没有停止信号")
                 .changes
                 .len(),
             )
@@ -387,9 +483,90 @@ mod tests {
         assert_eq!(reconcile(&root, &mut updater)?, ReconcileStats::default());
         let after = updater_index(&index)?;
         assert_eq!(
-            compare(&root, &index, &after, &mut |_| {})?.changes.len(),
+            compare(&root, &index, &after, None, &mut |_| {})?
+                .expect("没有停止信号")
+                .changes
+                .len(),
             0
         );
+        Ok(())
+    }
+
+    /// 建一个只收录了 `seed.md` 的索引，再往目录里加 `count` 个新文件。
+    fn root_with_new_files(index_dir: &Path, count: usize) -> Result<(tempfile::TempDir, PathBuf)> {
+        let dir = tempfile::Builder::new().prefix("dowse-parts-").tempdir()?;
+        std::fs::write(dir.path().join("seed.md"), "seed")?;
+        let root = dir.path().canonicalize()?;
+        crate::rebuild_index(index_dir, &root)?;
+        for i in 0..count {
+            std::fs::write(root.join(format!("{i}.md")), "partmarker")?;
+        }
+        Ok((dir, root))
+    }
+
+    fn found(index_dir: &Path) -> Result<usize> {
+        Ok(crate::Searcher::open(index_dir)?
+            .search("partmarker", 100)?
+            .len())
+    }
+
+    #[test]
+    fn long_syncs_are_saved_along_the_way() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let (_dir, root) = root_with_new_files(index_dir.path(), 3)?;
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let index = updater.index().clone();
+        let mut plan = compare(&root, index_dir.path(), &index, None, &mut |_| {})?.unwrap();
+
+        let mut last = None;
+        for saved in 1..=3 {
+            assert!(!plan.is_written());
+            plan.write_part(&mut updater, Some(Duration::ZERO), None, &mut |p| {
+                last = Some((p.processed, p.total));
+            })?;
+            assert_eq!(found(index_dir.path())?, saved);
+            assert_eq!(last, Some((saved, Some(3))), "进度要按全部差异算");
+        }
+        assert!(plan.is_written());
+        assert_eq!(plan.finish(&mut updater)?.added, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_a_sync_keeps_what_is_done() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let (_dir, root) = root_with_new_files(index_dir.path(), 60)?;
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let index = updater.index().clone();
+        let stop = AtomicBool::new(false);
+        let mut plan = compare(&root, index_dir.path(), &index, Some(&stop), &mut |_| {})?.unwrap();
+
+        // 写到一半收到停止信号。
+        let half = crate::indexer::PROGRESS_INTERVAL;
+        plan.write_part(&mut updater, None, Some(&stop), &mut |p| {
+            stop.store(p.processed >= half, Ordering::Relaxed);
+        })?;
+        assert_eq!(plan.written, half);
+        assert_eq!(found(index_dir.path())?, half);
+
+        // 停止信号还在：不扫盘，也不写。
+        stop.store(true, Ordering::Relaxed);
+        let updater = Mutex::new(updater);
+        assert_eq!(reconcile_shared(&root, &updater, &stop, &mut |_| {})?, None);
+        assert_eq!(found(index_dir.path())?, half);
+
+        // 下次只补剩下的。
+        stop.store(false, Ordering::Relaxed);
+        let mut seen = Vec::new();
+        let stats = reconcile_shared(&root, &updater, &stop, &mut |p| seen.push(p))?.unwrap();
+        assert!(matches!(seen.last(), Some(WatchProgress::SyncEnded { .. })));
+        assert!(seen.iter().any(|p| matches!(
+            p,
+            WatchProgress::Syncing { progress, .. }
+                if progress.stage == IndexStage::Indexing && progress.total == Some(60 - half)
+        )));
+        assert_eq!(stats.added, 60 - half);
+        assert_eq!(found(index_dir.path())?, 60);
         Ok(())
     }
 

@@ -33,8 +33,9 @@ impl NoTextFiles {
         rules: &IndexRules,
         ocr_enabled: bool,
     ) -> Result<Self> {
-        // 几个线程读，跟抽取结果无关。
+        // 多久保存一次、几个线程读，都跟抽取结果无关。
         let rules = IndexRules {
+            save_every_min: 0,
             read_threads: 0,
             ..rules.clone()
         };
@@ -70,7 +71,7 @@ impl NoTextFiles {
     }
 
     /// 写回记录，顺带清掉已经移除的根。没有变化就不碰磁盘。
-    pub(crate) fn save(self, index_dir: &Path, root: &Path) -> Result<()> {
+    pub(crate) fn save(&self, index_dir: &Path, root: &Path) -> Result<()> {
         if self.current == self.known {
             return Ok(());
         }
@@ -80,7 +81,7 @@ impl NoTextFiles {
             .map(|root| root_key(root))
             .collect();
         all.retain(|root, _| registered.contains(root));
-        all.insert(root_key(root), self.current);
+        all.insert(root_key(root), self.current.clone());
         let file = crate::meta::active_tantivy_dir(index_dir)?.join(FILE_NAME);
         crate::meta::atomic_write_file(&file, &serde_json::to_vec(&all)?)
     }

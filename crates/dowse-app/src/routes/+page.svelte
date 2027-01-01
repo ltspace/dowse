@@ -11,6 +11,7 @@
 		ExtGroup,
 		IndexingPhase,
 		IndexingSnapshot,
+		SyncProgress,
 		IndexingStage,
 		IndexProgress,
 		PreviewWindow,
@@ -128,6 +129,8 @@
 	let indexingPhase = $state<IndexingPhase>('idle');
 	let indexingOcrProcessed = $state(0);
 	let indexingOcrTotal = $state(0);
+	/// 正在同步的目录，可以跟 OCR 同时进行，所以不并进 `indexingPhase`。
+	let syncProgress = $state<SyncProgress | null>(null);
 
 	function applyIndexingEvent(
 		event:
@@ -153,6 +156,7 @@
 		indexingCurrentFile = next.textCurrentFile;
 		indexingOcrProcessed = next.ocrProcessed;
 		indexingOcrTotal = next.ocrTotal;
+		if (event.type === 'snapshot') syncProgress = event.snapshot.sync ?? null;
 	}
 
 	// 本次搜索耗时（发起请求到结果上屏），结果标题小字用；null 表示还没有可展示
@@ -1326,6 +1330,9 @@
 		const unlistenOcrProgress = listen<number>('dowse://ocr-progress', (evt) => {
 			applyOcrPending(evt.payload);
 		});
+		const unlistenSyncProgress = listen<SyncProgress | null>('dowse://sync-progress', (evt) => {
+			syncProgress = evt.payload;
+		});
 
 		return () => {
 			if (saveSizeTimer !== null) clearTimeout(saveSizeTimer);
@@ -1343,6 +1350,7 @@
 			unlistenRebuildProgress.then((f) => f());
 			unlistenIndexingSettled.then((f) => f());
 			unlistenOcrProgress.then((f) => f());
+			unlistenSyncProgress.then((f) => f());
 		};
 	});
 </script>
@@ -1545,8 +1553,24 @@
 	     搜索结果——文本已经 commit 的内容立刻可搜，图片在后台慢慢识别，
 	     这条状态是独立叠加在结果视图之上的，不是替换（症状 4 的验收场景：
 	     建索引期间反复搜索必须可用）。 -->
+	{#if syncProgress && indexingPhase !== 'text'}
+		<IndexingStrip
+			badge={t.syncBadge}
+			label={syncProgress.root}
+			processed={syncProgress.processed}
+			total={syncProgress.total}
+			suffix={syncProgress.total === null ? t.syncScanned : t.syncWritten}
+			hint={syncProgress.stage === 'committing' ? t.syncSaving : ''}
+		/>
+	{/if}
 	{#if indexingPhase === 'ocr'}
-		<IndexingStrip processed={indexingOcrProcessed} total={indexingOcrTotal} />
+		<IndexingStrip
+			badge={t.ocrStepBadge}
+			label={t.ocrProgressLabel}
+			processed={indexingOcrProcessed}
+			total={indexingOcrTotal}
+			hint={t.ocrBackgroundHint}
+		/>
 	{/if}
 
 	<ShortcutBar hasSelection={selectedHit !== null} {pressedAction} />

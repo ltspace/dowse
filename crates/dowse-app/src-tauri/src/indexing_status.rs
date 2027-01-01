@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 
@@ -31,24 +31,55 @@ pub struct IndexingSnapshot {
     pub text_current_file: String,
     pub ocr_processed: usize,
     pub ocr_total: usize,
+    /// 正在进行的目录同步，可以跟 OCR 同时存在。
+    pub sync: Option<SyncSnapshot>,
+}
+
+/// 一个目录的同步进度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncSnapshot {
+    pub root: String,
+    /// 跟 `text_stage` 同一套取值。
+    pub stage: &'static str,
+    pub processed: usize,
+    /// 扫描时还不知道总数。
+    pub total: Option<usize>,
 }
 
 /// 进程内常驻的建索引进度状态。写端是 `commands::rebuild_index`（文本阶段）
 /// 和 OCR worker 池的进度回调（`watcher.rs`，OCR 阶段）；读端是
 /// `commands::indexing_status`（前端窗口每次呼出时拉一次）和事件推送
 /// （两条写路径各自顺手 `app.emit` 一次，供窗口开着时的实时刷新）。
-pub struct IndexingStatus(Mutex<IndexingSnapshot>);
+///
+/// 同步进度单独存：上面两个阶段随时会整份重置快照，不能把它带走。
+pub struct IndexingStatus(Mutex<IndexingSnapshot>, Mutex<Option<SyncSnapshot>>);
 
 impl IndexingStatus {
     pub fn new() -> Self {
-        Self(Mutex::new(IndexingSnapshot::default()))
+        Self(Mutex::new(IndexingSnapshot::default()), Mutex::new(None))
     }
 
     pub fn snapshot(&self) -> IndexingSnapshot {
-        self.0
+        let mut snapshot = self
+            .0
             .lock()
             .expect("indexing status mutex poisoned")
-            .clone()
+            .clone();
+        snapshot.sync = self.sync().clone();
+        snapshot
+    }
+
+    fn sync(&self) -> MutexGuard<'_, Option<SyncSnapshot>> {
+        self.1.lock().expect("indexing status mutex poisoned")
+    }
+
+    pub fn set_sync(&self, sync: SyncSnapshot) {
+        *self.sync() = Some(sync);
+    }
+
+    /// `root` 同步完了。两条监听车道可能各同步各的，别清掉另一条正在汇报的。
+    pub fn end_sync(&self, root: &str) {
+        self.sync().take_if(|sync| sync.root == root);
     }
 
     /// 全量重建开始：清空上一轮的状态，进入文本阶段（初始处于扫描环节）。
@@ -137,6 +168,26 @@ impl IndexingStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_sync_survives_ocr_updates_and_ends_per_root() {
+        let status = IndexingStatus::new();
+        let sync = SyncSnapshot {
+            root: "D:\\".into(),
+            stage: "scanning",
+            processed: 200,
+            total: None,
+        };
+        status.set_sync(sync.clone());
+        status.set_ocr_pending(3);
+        status.set_ocr_pending(0);
+        assert_eq!(status.snapshot().sync, Some(sync.clone()));
+
+        status.end_sync("C:\\");
+        assert_eq!(status.snapshot().sync, Some(sync));
+        status.end_sync("D:\\");
+        assert_eq!(status.snapshot().sync, None);
+    }
 
     #[test]
     fn sync_ocr_pending_from_queue_transitions_between_ocr_and_idle() {

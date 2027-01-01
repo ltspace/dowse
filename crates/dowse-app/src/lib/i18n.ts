@@ -58,6 +58,10 @@ interface Strings {
 	ocrProgressLabel: string;
 	ocrStepBadge: string;
 	ocrBackgroundHint: string;
+	syncBadge: string;
+	syncScanned: string;
+	syncWritten: string;
+	syncSaving: string;
 	// 预览区
 	previewSelectHint: string;
 	ocrLoading: string;
@@ -310,11 +314,13 @@ interface Strings {
 	rpExtraExtsLabel: string;
 	rpExtraExtsHint: string;
 	rpMaxFileMbLabel: string;
+	rpMaxTextFileMbLabel: string;
+	rpMaxTextFileMbHint: string;
+	rpSaveEveryMinLabel: string;
+	rpSaveEveryMinHint: string;
 	rpReadThreadsLabel: string;
 	rpReadThreadsAuto: string;
 	rpReadThreadsHint: string;
-	rpMaxTextFileMbLabel: string;
-	rpMaxTextFileMbHint: string;
 	rpSkipCloudLabel: string;
 	rpSkipCloudHint: string;
 	rpRespectGitignoreLabel: string;
@@ -408,6 +414,10 @@ const zh: Strings = {
 	toastUiScale: (percent) => `界面缩放 ${percent}`,
 	ocrProgressLabel: '图片文字识别',
 	ocrStepBadge: '阶段 2 / 2',
+	syncBadge: '同步',
+	syncScanned: '个文件已比对',
+	syncWritten: '个文件',
+	syncSaving: '正在保存…',
 	ocrBackgroundHint: '文档与代码现已可搜 · 识别完即可搜图中文字',
 	previewSelectHint: '选中结果后在此查看预览。',
 	ocrLoading: '识别文字加载中…',
@@ -667,6 +677,8 @@ const zh: Strings = {
 	rpReadThreadsLabel: '同时读取的文件数',
 	rpReadThreadsAuto: '自动',
 	rpReadThreadsHint: '越多索引越快，CPU 占用也越高。留空则按 CPU 和硬盘类型自动决定；设为 1 则逐个读取。',
+	rpSaveEveryMinLabel: '同步时每隔多久保存一次（分钟）',
+	rpSaveEveryMinHint: '电脑断电或程序崩溃时，最多丢失这么久的同步进度。设为 0 则只在同步完成时保存。',
 	rpMaxTextFileMbLabel: '纯文本体积上限（MB）',
 	rpMaxTextFileMbHint: '留空则跟随单文件体积上限；设为 1–2 MB 可挡住临时大 CSV/JSON/日志，不影响大 PDF 或 Office 文档。',
 	rpSkipCloudLabel: '跳过云盘未下载文件',
@@ -763,6 +775,10 @@ const en: Strings = {
 	toastUiScale: (percent) => `UI scale ${percent}`,
 	ocrProgressLabel: 'Image OCR',
 	ocrStepBadge: 'Step 2 / 2',
+	syncBadge: 'Syncing',
+	syncScanned: 'files compared',
+	syncWritten: 'files',
+	syncSaving: 'Saving…',
 	ocrBackgroundHint: 'Docs & code searchable now · image text added as OCR finishes',
 	previewSelectHint: 'Select a result to preview it here.',
 	ocrLoading: 'Loading recognized text…',
@@ -1028,6 +1044,8 @@ const en: Strings = {
 	rpReadThreadsAuto: 'Auto',
 	rpReadThreadsHint:
 		'More files index faster but use more CPU. Leave empty to choose from your CPU and disk type; set to 1 to read them one by one.',
+	rpSaveEveryMinLabel: 'Save sync progress every (minutes)',
+	rpSaveEveryMinHint: 'If the PC loses power or the app crashes, at most this much sync work is lost. Set to 0 to save only when the sync ends.',
 	rpMaxTextFileMbLabel: 'Max plain-text size (MB)',
 	rpMaxTextFileMbHint:
 		'Leave empty to inherit the max file size. A smaller cap (e.g. 1–2 MB) skips bulky CSV/JSON/log dumps without affecting large PDFs or Office docs.',

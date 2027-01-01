@@ -1,5 +1,5 @@
 <script lang="ts">
-	// OCR 回填阶段的常驻进度条——跟文本阶段的"建索引"引导层不同，这一条
+	// 目录同步和 OCR 回填阶段的常驻进度条——跟文本阶段的"建索引"引导层不同，这一条
 	// **不遮挡搜索结果**：文本已经 commit 的内容立刻可搜，图片在后台慢慢
 	// 识别，用户应该能一边搜一边看着这行数字往下走（症状 3/4 的验收场景）。
 	//
@@ -9,11 +9,25 @@
 	import { fly } from 'svelte/transition';
 	import { easeOutCubic, easeOutExpo } from '../transitions';
 	import AnimatedNumber from './AnimatedNumber.svelte';
-	import { t } from '../i18n';
 
-	let { processed, total }: { processed: number; total: number } = $props();
+	let {
+		badge,
+		label,
+		processed,
+		total,
+		suffix = '',
+		hint = ''
+	}: {
+		badge: string;
+		label: string;
+		processed: number;
+		/** null 表示总数未知：只显示数量，不画进度条。 */
+		total: number | null;
+		suffix?: string;
+		hint?: string;
+	} = $props();
 
-	let percent = $derived(total > 0 ? Math.min(100, Math.max(0, (processed / total) * 100)) : 0);
+	let percent = $derived(total ? Math.min(100, Math.max(0, (processed / total) * 100)) : 0);
 </script>
 
 <div
@@ -22,13 +36,19 @@
 	out:fly={{ y: 6, duration: 150, easing: easeOutCubic }}
 >
 	<p class="line mono">
-		<span class="step-tag">{t.ocrStepBadge}</span>
-		<span>{t.ocrProgressLabel} <AnimatedNumber value={processed} /> / {total.toLocaleString('en-US')}</span>
-		<span class="bg-hint">{t.ocrBackgroundHint}</span>
+		<span class="step-tag">{badge}</span>
+		<span class="label">{label}</span>
+		<span class="count">
+			<AnimatedNumber value={processed} />{#if total !== null}{' / '}{total.toLocaleString('en-US')}{/if}
+			{suffix}
+		</span>
+		<span class="bg-hint">{hint}</span>
 	</p>
-	<div class="track">
-		<div class="fill" class:active={percent < 100} style="width: {percent}%"></div>
-	</div>
+	{#if total !== null}
+		<div class="track">
+			<div class="fill" class:active={percent < 100} style="width: {percent}%"></div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -58,6 +78,16 @@
 		color: var(--accent-strong);
 		font-size: 10px;
 		font-weight: 500;
+	}
+
+	.label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.count {
+		flex-shrink: 0;
 	}
 
 	.bg-hint {

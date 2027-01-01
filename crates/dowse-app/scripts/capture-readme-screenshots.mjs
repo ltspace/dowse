@@ -185,6 +185,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 		max_text_file_mb: null,
 		skip_cloud_placeholders: true,
 		respect_gitignore: true,
+		save_every_min: 5,
 		read_threads: 0
 	};
 	const mockStorageInfo = {
@@ -667,6 +668,7 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 								: Number(args.maxTextFileMb),
 						skip_cloud_placeholders: Boolean(args.skipCloudPlaceholders ?? true),
 						respect_gitignore: Boolean(args.respectGitignore ?? true),
+						save_every_min: Number(args.saveEveryMin ?? 5),
 						read_threads: Number(args.readThreads ?? 0)
 					};
 					return { ...mockRules };
