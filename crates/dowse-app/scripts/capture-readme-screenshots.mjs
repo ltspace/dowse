@@ -184,7 +184,8 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 		max_file_mb: 20,
 		max_text_file_mb: null,
 		skip_cloud_placeholders: true,
-		respect_gitignore: true
+		respect_gitignore: true,
+		read_threads: 0
 	};
 	const mockStorageInfo = {
 		storage_dir: 'D:\\dev\\dowse-index',
@@ -665,7 +666,8 @@ export function installMockRuntime(lang, mode, theme = 'light') {
 								? null
 								: Number(args.maxTextFileMb),
 						skip_cloud_placeholders: Boolean(args.skipCloudPlaceholders ?? true),
-						respect_gitignore: Boolean(args.respectGitignore ?? true)
+						respect_gitignore: Boolean(args.respectGitignore ?? true),
+						read_threads: Number(args.readThreads ?? 0)
 					};
 					return { ...mockRules };
 				case 'file_icon':

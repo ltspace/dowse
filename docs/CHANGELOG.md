@@ -6,6 +6,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Files are read in parallel**: Indexing and folder syncs now read several files at once instead of one by one. By default dowse uses a quarter of the CPU's threads, up to 8, and at most 2 on a hard disk drive. Change it in the app's settings or with `dowse rules set --read-threads 4` (`0` is automatic, `1` reads files one by one); the setting also controls how many folders are listed at once. Files read ahead are limited to about 64 MB to keep memory use steady.
+
 ## [1.5.4] - 2027-01-01
 
 ### Added

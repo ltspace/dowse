@@ -201,6 +201,7 @@ dowse roots list                                    # inspect or toggle per-root
 dowse rules preset list                             # code-workspace / docs-archive / hybrid / minimal-clean
 dowse rules preset apply code-workspace             # apply preset, or export/import shareable JSON files
 dowse rules set --max-text-file-mb 2 --head-only-text-kb 32 --respect-gitignore true --skip-cloud true
+dowse rules set --read-threads 4                    # files read at once (default 0 = automatic)
 dowse search 'text:限流 ext:md,rs'                   # query from terminal
 dowse status                                        # show index location, doc count, roots, and rules
 dowse --lang fr status                              # display language: en, fr or zh (or set DOWSE_LANG)

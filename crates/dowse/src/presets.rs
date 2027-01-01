@@ -73,6 +73,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
                 head_only_text_kb: 32,
                 skip_cloud_placeholders: true,
                 respect_gitignore: true,
+                read_threads: 0,
             },
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
@@ -104,6 +105,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
                 head_only_text_kb: 32,
                 skip_cloud_placeholders: true,
                 respect_gitignore: true,
+                read_threads: 0,
             },
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
@@ -123,6 +125,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
                 head_only_text_kb: 32,
                 skip_cloud_placeholders: true,
                 respect_gitignore: true,
+                read_threads: 0,
             },
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
@@ -142,7 +145,7 @@ pub fn find_builtin_preset(name: &str) -> Option<RulePreset> {
 
 /// 以增量合并方式把 `incoming` 并入 `base`：列表类字段（`exclude_dirs`、`exclude_exts`、
 /// `ignore_patterns`、`extra_text_exts`）取保序并集去重，标量配置采用 `incoming` 的值
-/// （`max_text_file_mb` 仅在 `Some` 时覆盖）。
+/// （`max_text_file_mb` 仅在 `Some` 时覆盖）。`read_threads` 跟收录什么无关，保持不变。
 pub fn merge_rules(base: &IndexRules, incoming: &IndexRules) -> IndexRules {
     let mut merged = base.clone();
     merged

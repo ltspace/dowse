@@ -394,6 +394,14 @@ msgstr "  Texte brut trop volumineux : ignoré"
 msgid "  超限纯文本处理: 仅索引前 {} KB"
 msgstr "  Texte brut trop volumineux : seuls les {} premiers Ko sont indexés"
 
+#. English:   Files read at once: automatic
+msgid "  同时读取文件数: 自动"
+msgstr "  Fichiers lus en même temps : automatique"
+
+#. English:   Files read at once: {}
+msgid "  同时读取文件数: {}"
+msgstr "  Fichiers lus en même temps : {}"
+
 #. English:   Skip cloud files not downloaded: {}
 msgid "  跳过云盘未下载文件: {}"
 msgstr "  Ignorer les fichiers cloud non téléchargés : {}"
@@ -1549,6 +1557,10 @@ msgstr "Limite de taille propre aux fichiers texte, de code et de données (Mo, 
 #. English: How many KB to index at the start of oversized text, code and data files (default 32, 0 to skip those files)
 msgid "超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）"
 msgstr "Nombre de Ko à indexer au début des fichiers texte, de code et de données trop volumineux (32 par défaut, 0 pour ignorer ces fichiers)"
+
+#. English: How many files to read at once (default 0: chosen from the CPU and disk type, 1 to read them one by one)
+msgid "同时读几个文件（默认 0，按 CPU 和硬盘类型自动决定；传 1 逐个读）"
+msgstr "Nombre de fichiers lus en même temps (0 par défaut : choisi selon le processeur et le type de disque, 1 pour les lire un par un)"
 
 #. English: Whether to skip cloud files that are not downloaded (true/false)
 msgid "是否跳过未下载到本地的云盘占位文件（true/false）"

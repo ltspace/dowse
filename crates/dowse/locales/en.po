@@ -297,6 +297,12 @@ msgstr "  Oversized plain text: skipped"
 msgid "  超限纯文本处理: 仅索引前 {} KB"
 msgstr "  Oversized plain text: only the first {} KB are indexed"
 
+msgid "  同时读取文件数: 自动"
+msgstr "  Files read at once: automatic"
+
+msgid "  同时读取文件数: {}"
+msgstr "  Files read at once: {}"
+
 msgid "  跳过云盘未下载文件: {}"
 msgstr "  Skip cloud files not downloaded: {}"
 
@@ -1163,6 +1169,9 @@ msgstr "Separate size limit for plain text, code and data files (MB, 0 to use th
 
 msgid "超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）"
 msgstr "How many KB to index at the start of oversized text, code and data files (default 32, 0 to skip those files)"
+
+msgid "同时读几个文件（默认 0，按 CPU 和硬盘类型自动决定；传 1 逐个读）"
+msgstr "How many files to read at once (default 0: chosen from the CPU and disk type, 1 to read them one by one)"
 
 msgid "是否跳过未下载到本地的云盘占位文件（true/false）"
 msgstr "Whether to skip cloud files that are not downloaded (true/false)"

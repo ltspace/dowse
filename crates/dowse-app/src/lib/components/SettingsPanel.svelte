@@ -332,6 +332,8 @@
 	let maxTextFileMbText = $state<string | number | null>('');
 	let skipCloudPlaceholders = $state(true);
 	let respectGitignore = $state(true);
+	/// 空着表示自动（后端存 0）。
+	let readThreadsText = $state<string | number | null>('');
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -354,6 +356,7 @@
 				: '';
 		skipCloudPlaceholders = rules.skip_cloud_placeholders ?? true;
 		respectGitignore = rules.respect_gitignore ?? true;
+		readThreadsText = rules.read_threads ? String(rules.read_threads) : '';
 	}
 
 	async function save(): Promise<boolean> {
@@ -374,6 +377,8 @@
 					textMb = Math.floor(parsedTextMb);
 				}
 			}
+			const parsedThreads = Math.floor(Number(readThreadsText ?? 0));
+			const readThreads = parsedThreads > 0 ? parsedThreads : 0;
 			const rules = await api.setRules(
 				splitList(excludeDirsText),
 				splitList(excludeExtsText),
@@ -381,7 +386,8 @@
 				mb,
 				textMb,
 				skipCloudPlaceholders,
-				respectGitignore
+				respectGitignore,
+				readThreads
 			);
 			applyRules(rules);
 			saved = true;
@@ -1419,6 +1425,22 @@
 					)}
 				</div>
 				<p class="field-hint">{t.rpRespectGitignoreHint}</p>
+			</div>
+
+			<div class="field">
+				<label class="field-label" for="rp-read-threads">{t.rpReadThreadsLabel}</label>
+				<input
+					id="rp-read-threads"
+					class="mb-input"
+					type="number"
+					min="1"
+					max="64"
+					step="1"
+					placeholder={t.rpReadThreadsAuto}
+					bind:value={readThreadsText}
+					disabled={loading}
+				/>
+				<p class="field-hint">{t.rpReadThreadsHint}</p>
 			</div>
 
 			{#if loadError}
