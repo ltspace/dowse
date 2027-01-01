@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use tantivy::{Index, IndexWriter, doc};
+use tantivy::schema::Value;
+use tantivy::{Index, IndexWriter, TantivyDocument, doc};
 
 use crate::cursor::{UsnCursor, VolumeKey};
 use crate::extract::{extract_text_with, is_extractable_with};
@@ -580,6 +581,19 @@ fn add_document_with_kind(
     kind: &str,
     content: &str,
 ) -> Result<()> {
+    let file = file_document(fields, path, mtime, size, kind, content);
+    writer.add_document(file)?;
+    Ok(())
+}
+
+fn file_document(
+    fields: &Fields,
+    path: &Path,
+    mtime: i64,
+    size: u64,
+    kind: &str,
+    content: &str,
+) -> TantivyDocument {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -591,7 +605,7 @@ fn add_document_with_kind(
 
     // path_text：path 的分词镜像，值同 path，只是走 jieba 分词、不落 STORED，专供 `path:` 查询。
     let path_str = path.to_string_lossy().into_owned();
-    writer.add_document(doc!(
+    doc!(
         fields.path => path_str.clone(),
         fields.name => name.clone(),
         fields.ext => ext,
@@ -604,8 +618,31 @@ fn add_document_with_kind(
         fields.content_chars => content.to_string(),
         fields.name_prefixes => name,
         fields.content_prefixes => content.to_string(),
-    ))?;
-    Ok(())
+    )
+}
+
+/// 把已收录的 `stored` 换成新路径，其余原样，不读磁盘上的文件。
+pub(crate) fn relocated_document(
+    fields: &Fields,
+    stored: &TantivyDocument,
+    path: &Path,
+) -> TantivyDocument {
+    let text = |field| {
+        stored
+            .get_first(field)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+    };
+    let mtime = stored.get_first(fields.mtime).and_then(|v| v.as_i64());
+    let size = stored.get_first(fields.size).and_then(|v| v.as_u64());
+    file_document(
+        fields,
+        path,
+        mtime.unwrap_or_default(),
+        size.unwrap_or_default(),
+        text(fields.kind),
+        text(fields.content),
+    )
 }
 
 /// 索引提交尾部的顺序不变量：**先**把 OCR 队列状态落盘，**后**提交 tantivy 的
@@ -855,6 +892,17 @@ pub fn rebuild_all_roots_with_progress(
     // 持锁后再读根列表，避免与另一进程的加根/移除根交错。
     let _writer_lock = crate::meta::acquire_writer_lock(index_dir)?;
     let mut roots = crate::meta::recoverable_roots_with_options(index_dir)?;
+    // 盘符变了的根按新路径重建。
+    let known: Vec<_> = roots
+        .iter()
+        .map(|root| (root.path.clone(), root.volume.clone()))
+        .collect();
+    let moves = crate::drives::find_moves(&known, None);
+    for root in &mut roots {
+        if let Some(moved) = moves.iter().find(|m| m.from == root.path) {
+            root.path = moved.to.clone();
+        }
+    }
     if let Some((path, opts)) = extra {
         let path = path
             .canonicalize()
@@ -909,6 +957,8 @@ pub fn rebuild_all_roots_with_progress(
         ));
     }
 
+    // 只改内存：激活新代际时才落盘，中途失败会丢弃。
+    OcrQueue::for_index_dir(index_dir).move_roots(&moves);
     let stats = rebuild_plans_locked(
         index_dir,
         &plans,

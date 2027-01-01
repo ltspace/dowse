@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tantivy::collector::Count;
-use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Term};
+use tantivy::collector::{Count, DocSetCollector};
+use tantivy::schema::Value;
+use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
 
 use crate::events::{PendingChange, PendingOp};
 use crate::indexer::PROGRESS_INTERVAL;
@@ -621,6 +622,56 @@ impl IndexUpdater {
             return Err(crate::drives::drive_lost(&root));
         }
         Ok(())
+    }
+
+    /// 把整个根目录下的文档改到新路径（盘符变了）。只用索引里已有的内容，不读文件，也不
+    /// 重新识别图片。全部改动一次提交，返回改动的文档数。
+    pub(crate) fn move_roots(&mut self, moves: &[crate::drives::RootMove]) -> Result<usize> {
+        let queue = OcrQueue::for_index_dir(&self.index_dir);
+        queue.move_roots(moves);
+        self.commit_with_retry(|this| {
+            let searcher = this
+                .index
+                .reader_builder()
+                .reload_policy(ReloadPolicy::Manual)
+                .try_into()?
+                .searcher();
+            let mut found = Vec::new();
+            for m in moves {
+                let old = crate::searcher::build_path_tree_query(this.fields.path, &m.from);
+                let docs = searcher.search(&old, &DocSetCollector)?;
+                this.writer_ref()?.delete_query(old)?;
+                if !docs.is_empty() {
+                    // 上次改到一半时旧路径下已经空了，那时新路径下的文档不能删。
+                    let new = crate::searcher::build_path_tree_query(this.fields.path, &m.to);
+                    this.writer_ref()?.delete_query(new)?;
+                }
+                found.extend(docs);
+            }
+            found.sort_unstable();
+            for address in &found {
+                let stored: TantivyDocument = searcher.doc(*address)?;
+                let path = stored.get_first(this.fields.path).and_then(|v| v.as_str());
+                if let Some(path) = path.and_then(|p| crate::drives::rebase(Path::new(p), moves)) {
+                    this.writer_ref()?
+                        .add_document(crate::indexer::relocated_document(
+                            &this.fields,
+                            &stored,
+                            &path,
+                        ))?;
+                }
+            }
+            commit_index_tail(
+                || queue.save(),
+                || {
+                    this.writer_mut()?
+                        .commit()
+                        .map(|_| ())
+                        .context(crate::i18n::tr_str("更新盘符失败"))
+                },
+            )?;
+            Ok(found.len())
+        })
     }
 
     /// 单个文件的先删后加，返回建文档结果（收录 / 跳过 / 因体积超限跳过），并在

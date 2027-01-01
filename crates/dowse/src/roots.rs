@@ -72,6 +72,7 @@ pub fn add_root_with_progress(
         .canonicalize()
         .with_context(|| tr!("目录不存在: {}", root.display()))?;
 
+    crate::drives::follow_moved_drives(updater)?;
     // 先做嵌套校验，失败就直接返回，不碰索引——嵌套是一个纯粹基于路径列表
     // 的判断，没必要先把整棵目录树扫一遍才发现选错了目录。
     let existing = meta::registered_roots(index_dir)?;
@@ -180,6 +181,7 @@ pub fn index_root_incremental_with_options_and_progress(
         .canonicalize()
         .with_context(|| tr!("目录不存在: {}", new_root.display()))?;
 
+    crate::drives::follow_moved_drives(updater)?;
     // 先做嵌套校验（纯路径判断），失败就直接返回，不碰索引也不白扫一遍目录树。
     // 允许精确重复（幂等重扫），只挡真正的父子嵌套。
     let existing = meta::registered_roots(index_dir)?;
@@ -301,6 +303,7 @@ pub fn rebuild_root_with_progress(
         .canonicalize()
         .with_context(|| tr!("根目录不存在或当前离线不可达: {}", root.display()))?;
 
+    crate::drives::follow_moved_drives(updater)?;
     let existing = meta::registered_roots(index_dir)?;
     if !meta::is_root_registered(&existing, &canonical) {
         anyhow::bail!(tr!("目录 {} 不是已注册的索引根", root.display()));

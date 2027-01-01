@@ -605,6 +605,42 @@ impl OcrQueue {
             .context(crate::i18n::tr_str("写 OCR 队列状态失败"))
     }
 
+    /// 根目录换了路径（盘符变了）：把名下的条目改到新路径，识别结果照常可用。只改内存。
+    pub(crate) fn move_roots(&self, moves: &[crate::drives::RootMove]) {
+        if moves.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
+        let rebased = |key: String| {
+            crate::drives::rebase(Path::new(&key), moves).map_or(key, |path| key_of(&path))
+        };
+        let winrt_before = count_active_winrt(state);
+        // 正在识别的文件用的是旧路径，结果对不上号了，按新路径重新排队。
+        let in_flight = std::mem::take(&mut state.in_flight);
+        for (key, entry) in in_flight {
+            match crate::drives::rebase(Path::new(&key), moves) {
+                Some(_) => {
+                    state.pending.insert_if_missing(key, entry.stat);
+                }
+                None => {
+                    state.in_flight.insert(key, entry);
+                }
+            }
+        }
+        state.pending = std::mem::take(&mut state.pending)
+            .into_iter()
+            .map(|(key, stat)| (rebased(key), stat))
+            .collect();
+        state.processed = std::mem::take(&mut state.processed)
+            .into_iter()
+            .map(|(key, done)| (rebased(key), done))
+            .collect();
+        if count_active_winrt(state) != winrt_before {
+            sync_inflight_sidecar(&self.index_dir, state);
+        }
+    }
+
     /// 按当前已注册根目录裁剪队列：
     /// - 不落在任何已注册根之下的条目一律淘汰；
     /// - 所属注册根当前离线（外接盘未挂载）的条目**完整保留**（跳过逐文件磁盘探测，保护昂贵 OCR 缓存）；
