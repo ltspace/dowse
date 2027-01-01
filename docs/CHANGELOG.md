@@ -6,19 +6,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.4] - 2027-01-01
+
 ### Added
 
-- **CLI in English and French**: Messages, errors, logs and `--help` are now available in English and French as well as Chinese. The CLI follows the Windows display language (English when it is neither Chinese nor French); override it with `--lang en|fr|zh` or the `DOWSE_LANG` environment variable. The desktop app and the text returned by MCP tools are unchanged.
+- **CLI in English and French (#128)**: Messages, errors, logs and `--help` are now available in English and French as well as Chinese. The CLI follows the Windows display language (English when it is neither Chinese nor French); override it with `--lang en|fr|zh` or the `DOWSE_LANG` environment variable. The desktop app and the text returned by MCP tools are unchanged. Thanks to `@xlat`!
 
 ### Changed
 
-- **Finding files is much faster**: Folder syncs, `index` and `add` now list several folders at once and query each file only once, without administrator rights. dowse uses a quarter of the CPU's threads, up to 8, and at most 2 on a hard disk drive.
+- **Finding files is much faster (#131)**: Folder syncs, `index` and `add` now list several folders at once and query each file only once, without administrator rights. dowse uses a quarter of the CPU's threads, up to 8, and at most 2 on a hard disk drive. Thanks to `@xlat`!
 
 ### Fixed
 
-- **No more hang with an idle NTFS drive**: Quitting the app, rebuilding, or changing folders no longer waits for the next change on a drive that dowse follows through its NTFS change journal.
-- **Syncs stay fast with many recognized pictures**: Adding an image or scanned PDF no longer goes through the whole list of pictures already sent to OCR. The time per image used to grow with the length of that list.
-- **OCR no longer stalls when folders change**: Creating or deleting a folder whose name looks like a Windows short name (`ABC~1`) made dowse query the disk for every picture in the OCR list, which blocked OCR and live updates. With 240,000 pictures, each such folder took more than 30 seconds; any folder now takes about 0.04 seconds.
+- **No more hang with an idle NTFS drive (#130)**: Quitting the app, rebuilding, or changing folders no longer waits for the next change on a drive that dowse follows through its NTFS change journal. Thanks to `@xlat`!
+- **Syncs stay fast with many recognized pictures (#129)**: Adding an image or scanned PDF no longer goes through the whole list of pictures already sent to OCR. The time per image used to grow with the length of that list. Thanks to `@xlat`!
+- **OCR no longer stalls when folders change (#129)**: Creating or deleting a folder whose name looks like a Windows short name (`ABC~1`) made dowse query the disk for every picture in the OCR list, which blocked OCR and live updates. With 240,000 pictures, each such folder took more than 30 seconds; any folder now takes about 0.04 seconds. Thanks to `@xlat`!
+- **Dependency security update**: Updated `zbus` and `zbus_macros` to `5.19.3` for `RUSTSEC-2026-0752`.
 
 ## [1.5.3] - 2026-12-31
 
@@ -649,7 +652,8 @@ Withdrawn due to window reactivation and Escape regressions; superseded by 1.2.1
 - Fixed a slice panic caused by overlapping jieba segments in highlight ranges.
 - The index root directory is no longer skipped by exclusion rules.
 
-[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/ltspace/dowse/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/ltspace/dowse/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/ltspace/dowse/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/ltspace/dowse/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ltspace/dowse/compare/v1.5.0...v1.5.1
