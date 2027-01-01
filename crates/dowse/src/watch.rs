@@ -14,10 +14,11 @@ use anyhow::{Context, Result};
 use notify::event::{ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
+use crate::drives::{RootMove, matches_any_root};
 use crate::events::{Debouncer, QUIET_WINDOW_MS, WatchEvent};
 use crate::updater::{ApplyResult, BatchOutcome, IndexUpdater};
 
-/// 启动时离线根目录的默认重挂载探测间隔（15 秒）。
+/// 检查各根目录是否断开、重新上线的默认间隔（15 秒）。
 const DEFAULT_OFFLINE_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// 单轮 `flush_batch` 前后非阻塞排干 `mpsc` 积压事件的有界上限，避免重 I/O 期间重复原始事件无限堆积。
@@ -45,12 +46,23 @@ pub trait EventSource {
 
 /// 监听句柄：留住它监听就继续，drop 掉就停。
 pub trait WatchGuard: Send {
-    /// 当前是否仍有启动时离线未挂载、等待运行期热补挂的根目录。
+    /// 是否需要定期检查根目录的在线状态。返回 `false` 时下面几个方法都不会被调用。
     fn has_offline_roots(&self) -> bool {
         false
     }
 
-    /// 探测启动时离线的根目录是否已恢复在线；对已恢复可达的目录挂载监听并返回其路径列表，
+    /// 告知索引目录，用来核对各根目录是不是原来那个盘。监听循环开始时调用一次。
+    fn set_index_dir(&mut self, _index_dir: &Path) {}
+
+    /// 摘掉已经断开（或者换成了别的盘）的根目录，返回当前全部离线的根目录。
+    fn detach_offline_roots(&mut self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// 某个离线根目录的盘以新盘符回来了，之后按新路径监听。
+    fn root_moved(&mut self, _moved: &RootMove) {}
+
+    /// 探测离线的根目录是否已恢复在线；对已恢复可达的目录挂载监听并返回其路径列表，
     /// 供主监听循环紧接着持锁补跑 `reconcile` 并触发提交回调。
     fn poll_offline_roots(&mut self) -> Vec<PathBuf> {
         Vec::new()
@@ -87,15 +99,35 @@ impl NotifyEventSource {
         tx: Sender<WatchEvent>,
         allow_all_initially_offline: bool,
     ) -> Result<Box<dyn WatchGuard>> {
-        let mut watcher =
-            notify::recommended_watcher(move |res: notify::Result<Event>| match res {
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        let lost_in_callback = lost.clone();
+        let roots_in_callback = roots.to_vec();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            let paths = match &res {
+                Ok(event) if matches!(event.kind, EventKind::Remove(_)) => &event.paths[..],
+                Err(err) => &err.paths[..],
+                _ => &[],
+            };
+            // 根目录本身被删或读取出错之后，notify 就不再监听它了。拔盘后很快又插回来
+            // 时，定期检查看不出断开过，全靠这里记下来。
+            if paths
+                .iter()
+                .any(|path| matches_any_root(path, &roots_in_callback))
+            {
+                lost_in_callback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(paths);
+            }
+            match res {
                 Ok(event) => translate_event(&event, &tx),
                 // 单个监听错误（某个子目录权限变化等）不该掀翻整条流水线，记日志继续。
                 Err(err) => crate::diag::log_warn("watch", tr!("文件监听回调出错: {err}")),
-            })
-            .context(crate::i18n::tr_str("创建文件监听器失败"))?;
+            }
+        })
+        .context(crate::i18n::tr_str("创建文件监听器失败"))?;
 
-        let mut watched_count = 0usize;
+        let mut watched_roots = Vec::new();
         let mut offline_roots = Vec::new();
         let mut first_err: Option<anyhow::Error> = None;
         for root in roots {
@@ -110,7 +142,7 @@ impl NotifyEventSource {
                     .with_context(|| tr!("监听目录失败: {}", root.display()))
             };
             match watch_res {
-                Ok(()) => watched_count += 1,
+                Ok(()) => watched_roots.push(root.clone()),
                 Err(err) => {
                     crate::diag::log_warn(
                         "watch",
@@ -126,13 +158,16 @@ impl NotifyEventSource {
                 }
             }
         }
-        if !allow_all_initially_offline && !roots.is_empty() && watched_count == 0 {
-            return Err(first_err.expect("watched_count == 0 implies at least one error"));
+        if !allow_all_initially_offline && !roots.is_empty() && watched_roots.is_empty() {
+            return Err(first_err.expect("no watched root implies at least one error"));
         }
 
         Ok(Box::new(NotifyGuard {
             watcher,
+            index_dir: None,
+            watched_roots,
             offline_roots,
+            lost,
         }))
     }
 }
@@ -143,25 +178,75 @@ impl EventSource for NotifyEventSource {
     }
 }
 
-/// 持有 notify watcher 与待热补挂的启动期离线根目录；drop 时 watcher 一起 drop，监听自动停止。
+/// 持有 notify watcher 与各根目录的在线状态；drop 时 watcher 一起 drop，监听自动停止。
 struct NotifyGuard {
     watcher: notify::RecommendedWatcher,
+    index_dir: Option<PathBuf>,
+    watched_roots: Vec<PathBuf>,
     offline_roots: Vec<PathBuf>,
+    /// notify 报告已经失效的监听路径，由回调线程写入。
+    lost: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl NotifyGuard {
+    fn unreachable_roots(&self) -> Vec<PathBuf> {
+        self.index_dir
+            .as_deref()
+            .map(crate::drives::unreachable_roots)
+            .unwrap_or_default()
+    }
 }
 
 impl WatchGuard for NotifyGuard {
     fn has_offline_roots(&self) -> bool {
-        !self.offline_roots.is_empty()
+        // 在线的盘随时可能被拔掉，所以只要有根就要定期检查。
+        !self.watched_roots.is_empty() || !self.offline_roots.is_empty()
+    }
+
+    fn set_index_dir(&mut self, index_dir: &Path) {
+        self.index_dir = Some(index_dir.to_path_buf());
+        self.detach_offline_roots();
+    }
+
+    fn detach_offline_roots(&mut self) -> Vec<PathBuf> {
+        let mut gone = std::mem::take(&mut *self.lost.lock().unwrap_or_else(|e| e.into_inner()));
+        gone.extend(self.unreachable_roots());
+        for root in self
+            .watched_roots
+            .extract_if(.., |root| matches_any_root(root, &gone))
+        {
+            // 已经失效的监听会返回"找不到"，不要紧。
+            let _ = self.watcher.unwatch(&root);
+            crate::diag::log_info(
+                "watch",
+                tr!(
+                    "根目录已断开，索引保留，恢复后自动继续: {}",
+                    crate::display_path(&root.to_string_lossy())
+                ),
+            );
+            self.offline_roots.push(root);
+        }
+        self.offline_roots.clone()
+    }
+
+    fn root_moved(&mut self, moved: &RootMove) {
+        for root in &mut self.offline_roots {
+            if crate::meta::same_root_path(root, &moved.from) {
+                root.clone_from(&moved.to);
+            }
+        }
     }
 
     fn poll_offline_roots(&mut self) -> Vec<PathBuf> {
         if self.offline_roots.is_empty() {
             return Vec::new();
         }
+        let unreachable = self.unreachable_roots();
         let mut recovered = Vec::new();
         let mut remaining = Vec::with_capacity(self.offline_roots.len());
         for root in self.offline_roots.drain(..) {
-            if crate::reconcile::is_root_accessible(&root) {
+            if !matches_any_root(&root, &unreachable) && crate::reconcile::is_root_accessible(&root)
+            {
                 match self.watcher.watch(&root, RecursiveMode::Recursive) {
                     Ok(()) => {
                         crate::diag::log_info(
@@ -171,6 +256,7 @@ impl WatchGuard for NotifyGuard {
                                 crate::display_path(&root.to_string_lossy())
                             ),
                         );
+                        self.watched_roots.push(root.clone());
                         recovered.push(root);
                     }
                     Err(err) => {
@@ -334,7 +420,7 @@ pub enum WatchProgress {
     /// 提交失败，这批已退回队列、下个窗口重试。
     CommitFailed(String),
     /// 某个根目录的盘换了盘符，索引里的路径已经改好。
-    RootMoved(crate::drives::RootMove),
+    RootMoved(RootMove),
 }
 
 /// 监听主循环：把事件源 → 防抖队列 → 增量更新器串起来，阻塞运行直到 stop 置位。
@@ -398,6 +484,7 @@ fn run_watch_loop_with_guard(
         .unwrap_or_else(|e| e.into_inner())
         .index_dir()
         .to_path_buf();
+    guard.set_index_dir(&index_dir);
     let mut debouncer = Debouncer::new(roots.to_vec()).ignoring_storage_of(&index_dir);
     let window = Duration::from_millis(QUIET_WINDOW_MS);
     let probe_interval = offline_probe_interval.max(Duration::from_millis(1));
@@ -499,6 +586,23 @@ fn run_watch_loop_with_guard(
             && last_offline_probe.elapsed() >= probe_interval
         {
             last_offline_probe = Instant::now();
+            let offline = guard.detach_offline_roots();
+            if !offline.is_empty() {
+                let moved = {
+                    let mut up_guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::drives::follow(&mut up_guard, Some(&offline))
+                };
+                match moved {
+                    Ok(moves) => {
+                        for m in moves {
+                            guard.root_moved(&m);
+                            debouncer.root_moved(&m);
+                            on_progress(WatchProgress::RootMoved(m));
+                        }
+                    }
+                    Err(err) => log_move_failure(&err),
+                }
+            }
             for recovered_root in guard.poll_offline_roots() {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -679,7 +783,10 @@ pub fn watch_roots_auto(
     match moved {
         Ok(moves) => {
             for m in moves {
-                if let Some(root) = roots.iter_mut().find(|root| **root == m.from) {
+                if let Some(root) = roots
+                    .iter_mut()
+                    .find(|root| crate::meta::same_root_path(root, &m.from))
+                {
                     root.clone_from(&m.to);
                 }
                 on_progress(WatchProgress::RootMoved(m));
@@ -785,9 +892,18 @@ pub fn watch_roots_auto(
                 );
             }
         }
-        return run_watch(NotifyEventSource, &slow_roots, updater, stop, move |p| {
-            on_progress(p)
-        });
+        // 全部离线也照样驻留，等盘插上。
+        let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
+        let guard = NotifyEventSource.watch_with_policy(&slow_roots, tx, true)?;
+        return run_watch_loop_with_guard(
+            guard,
+            rx,
+            &slow_roots,
+            updater,
+            stop,
+            DEFAULT_OFFLINE_PROBE_INTERVAL,
+            on_progress,
+        );
     }
 
     // 非 Windows 平台上 volume_starts 恒为 None（见上面的 #[cfg(not(windows))]
@@ -848,13 +964,11 @@ pub fn watch_roots_auto(
         };
 
         let volume_starts = volume_starts.expect("上面已经判空");
-        let has_other_lane = slow_handle.is_some();
         let result = run_fast_with_slow_fallback(
             &fast_roots,
             updater,
             stop,
             on_progress.clone(),
-            has_other_lane,
             |fast_roots, updater, stop, on_progress| {
                 crate::usn::run_fast_lane(
                     index_dir,
@@ -882,7 +996,6 @@ fn run_fast_with_slow_fallback(
     updater: Arc<Mutex<IndexUpdater>>,
     stop: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(WatchProgress) + Send + Sync>,
-    allow_all_offline_on_fallback: bool,
     run_fast: impl FnOnce(
         &[PathBuf],
         Arc<Mutex<IndexUpdater>>,
@@ -922,11 +1035,7 @@ fn run_fast_with_slow_fallback(
                 }
             }
             let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
-            let guard = NotifyEventSource.watch_with_policy(
-                fast_roots,
-                tx,
-                allow_all_offline_on_fallback,
-            )?;
+            let guard = NotifyEventSource.watch_with_policy(fast_roots, tx, true)?;
             run_watch_loop_with_guard(
                 guard,
                 rx,
@@ -1094,7 +1203,6 @@ mod tests {
                     updater,
                     stop,
                     Arc::new(|_| {}),
-                    false,
                     move |_roots, _updater, _stop, _on_progress| {
                         // 模拟运行期 USN Journal 回绕期间漏掉了一次磁盘写入，紧接着快车道报 ERROR_JOURNAL_ENTRY_DELETED 退出。
                         std::fs::write(

@@ -117,7 +117,7 @@ pub(crate) fn find_moves(
     let mut moves = Vec::new();
     for (root, id) in roots {
         let Some(id) = id else { continue };
-        if only.is_some_and(|only| !only.contains(root))
+        if only.is_some_and(|only| !matches_any_root(root, only))
             || crate::volume::volume_presence(root, Some(id)) == VolumePresence::Here
         {
             continue;
@@ -526,6 +526,134 @@ mod tests {
         assert!(result.offline_roots.is_empty());
         assert!(result.rebuilt_roots.contains(&new_root));
         assert_eq!(hits(&f.index_dir, "usbtoken"), 1);
+        Ok(())
+    }
+
+    /// 监听期间拔盘、插回、换盘符。
+    #[test]
+    fn a_running_watcher_resumes_when_the_drive_comes_back() -> Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let f = fixture("0000c001")?;
+        let index_dir = f.index_dir.clone();
+        let wait = |query: &str, expected: usize| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while hits(&index_dir, query) != expected {
+                assert!(Instant::now() < deadline, "{query}: 应有 {expected} 条");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let moves = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let updater = Arc::new(Mutex::new(f.updater));
+            // 监听路径不带 `\\?\` 前缀，跟注册的写法不同。
+            let roots: Vec<PathBuf> = crate::registered_roots(&index_dir)?
+                .iter()
+                .map(|root| crate::display_path(&root.to_string_lossy()).into())
+                .collect();
+            let (moves, stop) = (moves.clone(), stop.clone());
+            std::thread::spawn(move || {
+                crate::NotifyEventSource::run_with_probe_interval(
+                    &roots,
+                    updater,
+                    stop,
+                    Duration::from_millis(50),
+                    move |progress| {
+                        if let crate::WatchProgress::RootMoved(m) = progress {
+                            moves.lock().unwrap().push(m);
+                        }
+                    },
+                )
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(f.root.join("live.md"), "livetoken")?;
+        wait("livetoken", 1);
+
+        // 拔掉。假卷的目录其实还在，所以要确认监听真的摘掉了。
+        simulated::mount(&f.drive, None);
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(f.root.join("away.md"), "awaytoken")?;
+        std::fs::remove_file(f.root.join("live.md"))?;
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(hits(&index_dir, "awaytoken"), 0);
+        assert_eq!(hits(&index_dir, "livetoken"), 1);
+
+        // 同一个盘符插回来：先补账，再继续实时监听。
+        simulated::mount(&f.drive, Some("0000c001"));
+        wait("awaytoken", 1);
+        wait("livetoken", 0);
+        std::fs::write(f.root.join("again.md"), "againtoken")?;
+        wait("againtoken", 1);
+
+        // 换个盘符插回来。监听着的目录可以改名，等它摘掉再说。
+        simulated::mount(&f.drive, None);
+        std::thread::sleep(Duration::from_millis(300));
+        let drive = f.drive.with_file_name("drive-f");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::fs::rename(&f.drive, &drive) {
+            assert!(Instant::now() < deadline, "监听应已放开目录: {err}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        simulated::mount(&drive, Some("0000c001"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while moves.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "应跟上新盘符");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(drive.join("docs").join("moved.md"), "movedtoken")?;
+        wait("movedtoken", 1);
+        let found = Searcher::open(&index_dir)?.search("usbtoken", 10)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(Path::new(&found[0].path), drive.join("docs").join("usb.md"));
+
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().expect("监听线程不应 panic")?;
+        Ok(())
+    }
+
+    /// 根目录被删后又重建（或者拔掉后很快插回）：notify 已经停掉那个监听，要重新挂上。
+    #[test]
+    fn a_dead_watch_is_attached_again() -> Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let f = fixture("0000c011")?;
+        let index_dir = f.index_dir.clone();
+        let roots = crate::registered_roots(&index_dir)?;
+        let updater = Arc::new(Mutex::new(f.updater));
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                crate::NotifyEventSource::run_with_probe_interval(
+                    &roots,
+                    updater,
+                    stop,
+                    Duration::from_millis(50),
+                    |_| {},
+                )
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        crate::remove_dir_all_retrying(&f.root)?;
+        std::thread::sleep(Duration::from_millis(800));
+        std::fs::create_dir_all(&f.root)?;
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(f.root.join("back.md"), "backtoken")?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while hits(&index_dir, "backtoken") != 1 {
+            assert!(Instant::now() < deadline, "重建的目录应重新被监听");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(hits(&index_dir, "usbtoken"), 0, "盘在，文件确实删了");
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().expect("监听线程不应 panic")?;
         Ok(())
     }
 
