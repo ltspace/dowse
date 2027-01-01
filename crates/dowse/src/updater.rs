@@ -5,8 +5,8 @@
 //! 索引同一时刻只能有一个写入端。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -102,6 +102,8 @@ enum Prepared {
     File {
         read: FileRead,
         ocr_enabled: bool,
+        /// 见 [`NotIndexed::no_text`]。
+        no_text: Option<(i64, u64)>,
     },
 }
 
@@ -168,12 +170,21 @@ impl ReadContext {
         {
             return Prepared::Excluded;
         }
+        let stat = crate::indexer::file_stat(path);
         let read = if crate::storage::is_storage_artifact(path, &self.index_dir) {
             FileRead::Skip(AddOutcome::Skipped)
         } else {
             read_file(path, &self.index_dir, &self.rules, ocr_enabled)
         };
-        Prepared::File { read, ocr_enabled }
+        let no_text = matches!(read, FileRead::Skip(_))
+            .then_some(stat)
+            .flatten()
+            .filter(|_| crate::no_text::is_readable(path));
+        Prepared::File {
+            read,
+            ocr_enabled,
+            no_text,
+        }
     }
 
     /// notify/对账产生的单文件事件不像目录 walk 那样天然经过排除规则，写入前补齐
@@ -217,9 +228,18 @@ pub struct IndexUpdater {
     fields: Fields,
     index_dir: PathBuf,
     storage_filter: crate::storage::StorageFilter,
+    /// 对账期间收集没能收录的文件；平时为 `None`。
+    not_indexed: Mutex<Option<Vec<NotIndexed>>>,
     // 声明在 `writer` 之后：确保 Drop 时先析构 Tantivy `IndexWriter` 释放 `.tantivy-writer.lock`，
     // 最后才释放跨进程 `<stem>-writer.lock`。
     _writer_lock: crate::meta::WriterLockGuard,
+}
+
+/// 对账时没能收录的文件。
+pub(crate) struct NotIndexed {
+    pub path: PathBuf,
+    /// 读得到、只是没有文字时的 `(mtime, size)`；读不到时为 `None`。
+    pub no_text: Option<(i64, u64)>,
 }
 
 impl IndexUpdater {
@@ -244,6 +264,7 @@ impl IndexUpdater {
             fields,
             index_dir: index_dir.to_path_buf(),
             storage_filter,
+            not_indexed: Mutex::new(None),
             _writer_lock: writer_lock,
         })
     }
@@ -686,7 +707,7 @@ impl IndexUpdater {
         touched_ocr_queue: &mut bool,
     ) -> Result<AddOutcome> {
         self.delete_exact(path)?;
-        let (read, ocr_enabled) = match prepared {
+        let (read, ocr_enabled, no_text) = match prepared {
             Prepared::Excluded => {
                 if OcrQueue::for_index_dir(&self.index_dir).remove_path(path) {
                     *touched_ocr_queue = true;
@@ -694,14 +715,51 @@ impl IndexUpdater {
                 return Ok(AddOutcome::Skipped);
             }
             Prepared::NotDownloaded => return Ok(AddOutcome::Skipped),
-            Prepared::File { read, ocr_enabled } => (read, ocr_enabled),
+            Prepared::File {
+                read,
+                ocr_enabled,
+                no_text,
+            } => (read, ocr_enabled, no_text),
         };
         if (is_image(path) || is_pdf(path))
             && (ocr_enabled || OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path))
         {
             *touched_ocr_queue = true;
         }
-        read.write(self.writer_ref()?, &self.fields, path, &self.index_dir)
+        let outcome = read.write(self.writer_ref()?, &self.fields, path, &self.index_dir)?;
+        if !matches!(outcome, AddOutcome::Indexed)
+            && let Some(files) = &mut *self.not_indexed.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            files.push(NotIndexed {
+                path: path.to_path_buf(),
+                no_text,
+            });
+        }
+        Ok(outcome)
+    }
+
+    /// 同 [`Self::apply_with_progress`]，返回其中没能收录的文件。
+    pub(crate) fn apply_reporting_not_indexed(
+        &mut self,
+        batch: &[PendingChange],
+        on_progress: impl FnMut(IndexProgress),
+    ) -> Result<Vec<NotIndexed>> {
+        *self
+            .not_indexed
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+        let applied = self.apply_with_progress(batch, on_progress);
+        let files = self
+            .not_indexed
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        applied?;
+        let mut files = files.unwrap_or_default();
+        // 写入重试时同一个文件会报好几次。
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files.dedup_by(|a, b| a.path == b.path);
+        Ok(files)
     }
 
     fn event_path_is_excluded(
