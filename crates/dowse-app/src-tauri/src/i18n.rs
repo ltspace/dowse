@@ -93,6 +93,10 @@ pub struct Strings {
     pub exec_warn_prefix: &'static str,
     pub exec_warn_suffix: &'static str,
     pub script_editor_required_error: &'static str,
+    pub hotkey_invalid_error: &'static str,
+    pub hotkey_layout_error: &'static str,
+    pub hotkey_not_saved_error: &'static str,
+    pub hotkey_taken_error: &'static str,
 }
 
 const ZH: Strings = Strings {
@@ -129,6 +133,10 @@ const ZH: Strings = Strings {
     exec_warn_prefix: "即将直接运行可执行文件或脚本：\n\n",
     exec_warn_suffix: "\n\n运行不受信任的脚本可能修改系统或带来安全风险。确定要执行吗？",
     script_editor_required_error: "已拦截直接运行脚本或可执行文件；请在「设置 → 通用」中配置文本编辑器后再查看源码。",
+    hotkey_invalid_error: "快捷键格式无法识别：",
+    hotkey_layout_error: "当前键盘布局下这个键不能用作全局快捷键，请换一个",
+    hotkey_not_saved_error: "快捷键已即时生效，但写入配置失败（重启后会回到旧键）：",
+    hotkey_taken_error: "这个组合键可能已被其它程序占用，注册失败：",
 };
 
 const EN: Strings = Strings {
@@ -165,6 +173,10 @@ const EN: Strings = Strings {
     exec_warn_prefix: "You are about to execute a script or program:\n\n",
     exec_warn_suffix: "\n\nRunning untrusted scripts or executables can harm your system. Do you want to run it?",
     script_editor_required_error: "Blocked direct execution of script or executable file. Configure a text editor in Settings → General to inspect it safely.",
+    hotkey_invalid_error: "unrecognized shortcut: ",
+    hotkey_layout_error: "this key cannot be used in a global shortcut with the current keyboard layout. Choose another one",
+    hotkey_not_saved_error: "the new shortcut works now, but it could not be saved and will be lost at the next start: ",
+    hotkey_taken_error: "another program may already use this shortcut: ",
 };
 
 /// 当前语言对应的整张文案表。
