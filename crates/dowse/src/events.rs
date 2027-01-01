@@ -113,6 +113,15 @@ impl Debouncer {
         }
     }
 
+    /// 某个监听根换了路径。
+    pub(crate) fn root_moved(&mut self, moved: &crate::drives::RootMove) {
+        for root in &mut self.roots {
+            if crate::meta::same_root_path(root, &moved.from) {
+                root.clone_from(&moved.to);
+            }
+        }
+    }
+
     /// 判定路径是否落在任一监听根内。根列表为空时不做过滤（视为都在范围内），
     /// 避免退化成"什么都不处理"。统一复用 `meta::path_is_same_or_inside` 兼容
     /// Windows 大小写差异与 `\\?\` 扩展长度前缀，且严守目录组件边界（`/watch` 不误配 `/watchother`）。

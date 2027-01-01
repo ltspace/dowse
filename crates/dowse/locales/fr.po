@@ -1729,3 +1729,7 @@ msgstr "Échec de la mise à jour de la lettre du disque dans l'index"
 #. English: Failed to update a drive letter, will retry later: {err:#}
 msgid "更新盘符失败，稍后重试: {err:#}"
 msgstr "Échec de la mise à jour d'une lettre de disque, nouvel essai plus tard : {err:#}"
+
+#. English: Folder disconnected. Its index is kept and watching resumes when it is back: {}
+msgid "根目录已断开，索引保留，恢复后自动继续: {}"
+msgstr "Dossier déconnecté. Son index est conservé et la surveillance reprendra à son retour : {}"
