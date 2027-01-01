@@ -94,6 +94,13 @@ pub(crate) fn is_under_any(path: &Path, roots: &[PathBuf]) -> bool {
         .any(|root| crate::meta::path_is_same_or_inside(path, root))
 }
 
+/// `path` 是否与 `roots` 之一指向同一个根目录（归一化 `\\?\` 前缀、分隔符与 Windows 大小写）。
+pub(crate) fn matches_any_root(path: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|root| crate::meta::same_root_path(root, path))
+}
+
 /// 处理途中盘被拔掉：已暂存的删除不能提交。
 pub(crate) fn drive_lost(root: &Path) -> anyhow::Error {
     anyhow::anyhow!(tr!(
@@ -202,10 +209,15 @@ mod tests {
             PathAvailability::DriveNotConnected
         );
 
-        // 很快又插回来：事件处理时目录已经在了，同样不能删。
+        // 很快又插回来：事件处理时目录已经在了，同样不能删（包括不带 `\\?\` 前缀的监听路径）。
         simulated::mount(&f.drive, Some("0000a011"));
+        let display_root = PathBuf::from(crate::display_path(&f.root.to_string_lossy()));
         f.updater.apply(&[PendingChange {
             path: f.root.clone(),
+            op: PendingOp::RemoveTree,
+        }])?;
+        f.updater.apply(&[PendingChange {
+            path: display_root,
             op: PendingOp::RemoveTree,
         }])?;
         assert_eq!(hits(&f.index_dir, "usbtoken"), 1);

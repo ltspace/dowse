@@ -697,7 +697,9 @@ pub fn watch_roots_auto(
     let mut fast_roots = Vec::new();
     let mut slow_roots = Vec::new();
     for root in roots {
-        if unreachable.contains(root) || !crate::reconcile::is_root_accessible(root) {
+        if crate::drives::matches_any_root(root, &unreachable)
+            || !crate::reconcile::is_root_accessible(root)
+        {
             // 启动时离线/被删的根目录直接归入慢车道，交由 NotifyGuard::offline_roots 定期探测并在重新挂载后热补挂对账，
             // 同时避免单个离线目录拖垮同卷健康根的 MFT/USN 快车道初始化。
             slow_roots.push(root.clone());

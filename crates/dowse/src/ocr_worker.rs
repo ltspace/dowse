@@ -492,6 +492,14 @@ fn worker_loop(
                         .unwrap_or_else(|e| e.into_inner())
                         .mark_dirty_non_item();
                     on_progress(queue.pending_len());
+                } else if queue.is_drive_missing(&path) {
+                    // 盘不在或盘符已被别的盘占用，不读错盘也不记失败：原盘回来后对账会重新排队。
+                    queue.discard_in_flight(&path, mtime, size);
+                    shared_batch
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_dirty_non_item();
+                    on_progress(queue.pending_len());
                 } else {
                     let recognized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if ocr::is_pdf(&path) {
