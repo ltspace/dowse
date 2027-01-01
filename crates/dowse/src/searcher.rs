@@ -5145,6 +5145,7 @@ mod tests {
                 usn_cursors: std::collections::HashMap::new(),
                 active_generation: None,
                 root_options: std::collections::HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
 

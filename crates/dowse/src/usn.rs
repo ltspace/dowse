@@ -588,6 +588,13 @@ pub(crate) fn bootstrap_fast_roots(
                     new_cursor,
                     expected_gen.as_deref(),
                 );
+                // 回放不会重新评估存量文件，改过策略的根在这里补一次完整对账。
+                let changed = vol_roots
+                    .iter()
+                    .filter(|root| crate::meta::needs_resync(index_dir, root));
+                if !reconcile_roots(changed, updater, stop) {
+                    return Ok(starts);
+                }
                 VolumeStart {
                     table,
                     journal_id: new_cursor.journal_id,
@@ -599,20 +606,8 @@ pub(crate) fn bootstrap_fast_roots(
                     "usn",
                     tr!("{vol}: 无可用游标（首次启动或已过期），退回 mtime 全扫对账"),
                 );
-                for root in &vol_roots {
-                    if stop.load(Ordering::Relaxed) {
-                        return Ok(starts);
-                    }
-                    let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
-                        crate::diag::log_warn(
-                            "usn",
-                            tr!(
-                                "启动对账 {} 失败: {err:#}",
-                                crate::display_path(&root.to_string_lossy())
-                            ),
-                        );
-                    }
+                if !reconcile_roots(&vol_roots, updater, stop) {
+                    return Ok(starts);
                 }
                 let (table, _files, stats) = crate::mft::enumerate(&vol, &vol_roots)
                     .with_context(|| tr!("建立快速路径基线的 MFT 枚举失败: {vol}"))?;
@@ -644,6 +639,30 @@ pub(crate) fn bootstrap_fast_roots(
     }
 
     Ok(starts)
+}
+
+/// 逐个完整对账，单个根失败只记日志。收到停止信号时返回 `false`。
+fn reconcile_roots<'a>(
+    roots: impl IntoIterator<Item = &'a PathBuf>,
+    updater: &Mutex<IndexUpdater>,
+    stop: &AtomicBool,
+) -> bool {
+    for root in roots {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut guard = updater.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(err) = crate::reconcile::reconcile(root, &mut guard) {
+            crate::diag::log_warn(
+                "usn",
+                tr!(
+                    "启动对账 {} 失败: {err:#}",
+                    crate::display_path(&root.to_string_lossy())
+                ),
+            );
+        }
+    }
+    true
 }
 
 /// 快车道的 live 监听：`bootstrap_fast_roots` 建好起始状态后调用。把
@@ -880,6 +899,68 @@ fn join_cancelling_io(thread: JoinHandle<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meta::{RootOptions, needs_resync, set_root_options};
+    use crate::ocr_queue::OcrQueue;
+
+    fn ocr(enabled: bool) -> RootOptions {
+        RootOptions {
+            respect_gitignore: None,
+            ocr_enabled: Some(enabled),
+        }
+    }
+
+    /// 关着 OCR 建好的索引，根目录里有一张没收录的图片。
+    fn indexed_without_ocr() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let index_dir = tempfile::tempdir().unwrap();
+        let root = tempfile::Builder::new()
+            .prefix("dowse-resync-")
+            .tempdir()
+            .unwrap();
+        let path = root.path().canonicalize().unwrap();
+        std::fs::write(path.join("note.md"), "note").unwrap();
+        std::fs::write(path.join("scan.png"), b"fake-png-bytes").unwrap();
+        crate::rebuild_index_with_options_and_progress(index_dir.path(), &path, ocr(false), |_| {})
+            .unwrap();
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 0);
+        (index_dir, root, path)
+    }
+
+    #[test]
+    fn enabling_ocr_later_queues_existing_images() {
+        let (index_dir, _root, path) = indexed_without_ocr();
+        assert!(!needs_resync(index_dir.path(), &path));
+        set_root_options(index_dir.path(), &path, ocr(true)).unwrap();
+        assert!(needs_resync(index_dir.path(), &path));
+
+        let updater = Mutex::new(IndexUpdater::open(index_dir.path()).unwrap());
+        let stopped = AtomicBool::new(true);
+        assert!(!reconcile_roots([&path], &updater, &stopped));
+        assert!(
+            needs_resync(index_dir.path(), &path),
+            "没跑完的对账要留到下次启动"
+        );
+
+        assert!(reconcile_roots([&path], &updater, &AtomicBool::new(false)));
+        assert!(!needs_resync(index_dir.path(), &path));
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 1);
+    }
+
+    /// 走真实的 USN 日志和 MFT 枚举，盘大时要几分钟。
+    #[test]
+    #[ignore = "需要管理员权限"]
+    fn valid_cursor_still_resyncs_a_root_with_new_options() {
+        let (index_dir, _root, path) = indexed_without_ocr();
+        let updater = Arc::new(Mutex::new(IndexUpdater::open(index_dir.path()).unwrap()));
+        let stop = AtomicBool::new(false);
+        let roots = [path.clone()];
+        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop).unwrap();
+        assert!(!crate::meta::load_usn_cursors(index_dir.path()).is_empty());
+
+        set_root_options(index_dir.path(), &path, ocr(true)).unwrap();
+        bootstrap_fast_roots(index_dir.path(), &roots, &updater, &stop).unwrap();
+        assert!(!needs_resync(index_dir.path(), &path));
+        assert_eq!(OcrQueue::for_index_dir(index_dir.path()).pending_len(), 1);
+    }
 
     #[test]
     fn a_thread_stuck_in_a_read_can_be_joined() {

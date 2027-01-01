@@ -96,6 +96,11 @@ pub struct IndexMeta {
     /// 按根目录保存的独立策略覆盖（例如关闭代码仓的图片 OCR 或单独开关 `.gitignore`）。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub root_options: HashMap<String, RootOptions>,
+    /// 改过策略、还没按新策略完整对账过的根。
+    ///
+    /// 游标回放只看得到变化过的文件，不会回头处理存量；要等一次成功的 `reconcile` 才能划掉。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resync_roots: Vec<PathBuf>,
 }
 
 impl IndexMeta {
@@ -117,6 +122,25 @@ impl IndexMeta {
             let key = crate::display_path(&best_effort_normalize(root).to_string_lossy());
             self.root_options.insert(key, opts);
         }
+    }
+
+    fn needs_resync(&self, root: &Path) -> bool {
+        self.resync_roots.iter().any(|r| same_root_path(r, root))
+    }
+
+    /// 已注册的根换成新策略；实际生效的开关变了就记下需要完整对账。
+    fn change_options_for_root(&mut self, index_dir: &Path, root: &Path, opts: RootOptions) {
+        let rules = crate::rules::load_rules(index_dir);
+        let effective = |opts: RootOptions| {
+            (
+                opts.effective_respect_gitignore(&rules),
+                opts.effective_ocr_enabled(),
+            )
+        };
+        if effective(self.options_for_root(root)) != effective(opts) && !self.needs_resync(root) {
+            self.resync_roots.push(root.to_path_buf());
+        }
+        self.set_options_for_root(root, opts);
     }
 }
 
@@ -1171,13 +1195,20 @@ pub(crate) fn register_root_with_cursors_and_options(
 ) -> Result<()> {
     let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = load_meta(index_dir)?;
+    let mut already_registered = false;
     if let Some(existing_slot) = meta.roots.iter_mut().find(|r| same_root_path(r, root)) {
         *existing_slot = root.to_path_buf();
+        already_registered = true;
     } else {
         meta.roots.push(root.to_path_buf());
     }
     if let Some(opts) = opts {
-        meta.set_options_for_root(root, opts);
+        if already_registered {
+            // 补扫只增不删，按新策略不该再收录的旧文件要靠对账清理。
+            meta.change_options_for_root(index_dir, root, opts);
+        } else {
+            meta.set_options_for_root(root, opts);
+        }
     } else {
         let prev_opts = meta.options_for_root(root);
         meta.set_options_for_root(root, prev_opts);
@@ -1206,14 +1237,35 @@ pub fn all_root_options(index_dir: &Path) -> Result<HashMap<PathBuf, RootOptions
 }
 
 /// 为已注册的根目录更新独立策略（`.gitignore` / OCR 开关）并持元数据互斥锁原子落盘至 `meta.json`。
+///
+/// 存量文件不会立刻变化：调用方可以接着跑 [`crate::reconcile`]，否则下次启动监听时自动补一次。
 pub fn set_root_options(index_dir: &Path, root: &Path, opts: RootOptions) -> Result<()> {
     let _lock = acquire_meta_lock(index_dir)?;
     let mut meta = ensure_schema_version(index_dir)?;
     let Some(matched) = meta.roots.iter().find(|r| same_root_path(r, root)).cloned() else {
         bail!(tr!("目录 {} 不是已注册的索引根", root.display()));
     };
-    meta.set_options_for_root(&matched, opts);
+    meta.change_options_for_root(index_dir, &matched, opts);
     save_meta(index_dir, &meta)
+}
+
+/// 这个根改过策略之后还没有完整对账过。
+pub(crate) fn needs_resync(index_dir: &Path, root: &Path) -> bool {
+    load_meta(index_dir).is_ok_and(|meta| meta.needs_resync(root))
+}
+
+/// 按 `opts` 完整对账成功后划掉标记；对账期间策略又变了就留着。
+pub(crate) fn finish_resync(index_dir: &Path, root: &Path, opts: RootOptions) -> Result<()> {
+    if !needs_resync(index_dir, root) {
+        return Ok(());
+    }
+    let _lock = acquire_meta_lock(index_dir)?;
+    let mut meta = load_meta(index_dir)?;
+    if meta.options_for_root(root) == opts {
+        meta.resync_roots.retain(|r| !same_root_path(r, root));
+        save_meta(index_dir, &meta)?;
+    }
+    Ok(())
 }
 
 /// 把一个根从 meta.json 的 roots 列表里移除，其余字段原样保留。不存在的根直接报错。
@@ -1227,6 +1279,7 @@ pub(crate) fn remove_root_from_meta(index_dir: &Path, root: &Path) -> Result<()>
     }
     meta.root_options
         .retain(|k, _| !same_root_path(Path::new(k), root));
+    meta.resync_roots.retain(|r| !same_root_path(r, root));
     save_meta(index_dir, &meta)
 }
 
@@ -1267,6 +1320,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: None,
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
 
@@ -1299,6 +1353,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: None,
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
 
@@ -1363,6 +1418,37 @@ mod tests {
         let meta = load_meta(index_dir.path())?;
         assert_eq!(meta.schema_version, SCHEMA_VERSION);
         assert_eq!(meta.roots, vec![target_dir.path().canonicalize()?]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_effective_option_changes_ask_for_a_resync() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        std::fs::write(root.join("a.md"), "a")?;
+        crate::rebuild_index(index_dir.path(), &root)?;
+        let set = |respect_gitignore, ocr_enabled| {
+            let opts = RootOptions {
+                respect_gitignore,
+                ocr_enabled,
+            };
+            set_root_options(index_dir.path(), &root, opts).map(|()| opts)
+        };
+
+        // 把默认值写明不改变收录结果。
+        set(Some(true), Some(true))?;
+        assert!(!needs_resync(index_dir.path(), &root));
+
+        let gitignore_off = set(Some(false), Some(true))?;
+        assert!(needs_resync(index_dir.path(), &root));
+
+        // 对账期间策略又变了：这次对账用的是旧策略，标记要留着。
+        let ocr_off = set(Some(false), Some(false))?;
+        finish_resync(index_dir.path(), &root, gitignore_off)?;
+        assert!(needs_resync(index_dir.path(), &root));
+        finish_resync(index_dir.path(), &root, ocr_off)?;
+        assert!(!needs_resync(index_dir.path(), &root));
         Ok(())
     }
 
@@ -1529,6 +1615,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: None,
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
         assert_eq!(
@@ -1590,6 +1677,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: Some("../escape".to_string()),
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
         assert_eq!(
@@ -1607,6 +1695,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: None,
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
         assert_eq!(

@@ -1180,6 +1180,7 @@ fn finish_rebuild(
         usn_cursors,
         active_generation: Some(gen_id.to_string()),
         root_options: HashMap::new(),
+        resync_roots: Vec::new(),
     };
     for plan in plans {
         meta.set_options_for_root(&plan.path, plan.opts);
@@ -1767,6 +1768,7 @@ mod tests {
                 usn_cursors: HashMap::new(),
                 active_generation: None,
                 root_options: HashMap::new(),
+                resync_roots: Vec::new(),
             },
         )?;
 
