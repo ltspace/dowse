@@ -105,6 +105,8 @@ const MENU_AUTOSTART: &str = "autostart";
 const MENU_HELP_GUIDE: &str = "help_guide";
 const MENU_HELP_FEEDBACK: &str = "help_feedback";
 const MENU_QUIT: &str = "quit";
+/// 点"退出"后最多等后台监听多久；这段时间 UI 线程是阻塞的，不宜太长。
+const QUIT_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 const GUIDE_ZH_URL: &str = "https://lter.space/dowse/guide/";
 const GUIDE_EN_URL: &str = "https://lter.space/dowse/en/guide/";
@@ -550,7 +552,12 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         }
         MENU_QUIT => {
             window_fx::flush_pending_window_position(app);
-            app.state::<crate::watcher::WatchController>().stop();
+            if !app
+                .state::<crate::watcher::WatchController>()
+                .stop_within(QUIT_GRACE_TIMEOUT)
+            {
+                crate::logging::log_info("tray", "后台监听未能及时停止，直接退出");
+            }
             app.exit(0);
         }
         _ if id.starts_with(FOLDER_REBUILD_PREFIX) => {
