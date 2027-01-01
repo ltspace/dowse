@@ -1056,11 +1056,6 @@ impl IndexUpdater {
         &self.index
     }
 
-    /// 字段句柄，供对账读回文档的 path/mtime/size。
-    pub(crate) fn fields(&self) -> &Fields {
-        &self.fields
-    }
-
     /// 按精确 path 删一篇文档（在 Windows 下同时清理不同大小写或有无 `\\?\` 前缀的历史幽灵记录）。
     fn delete_exact(&self, path: &Path) -> Result<()> {
         let writer = self.writer_ref()?;

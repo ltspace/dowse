@@ -241,6 +241,27 @@ impl OcrQueue {
         crate::drives::is_under_any(path, &crate::drives::unreachable_roots(&self.index_dir))
     }
 
+    /// 这个版本的文件是否已在队列里有记录：等待中、识别中，或者已有结果（成功或失败）。
+    ///
+    /// 只按路径原文查，不遍历；返回 `false` 时调用方再走不区分写法的查法。
+    pub(crate) fn has_record(&self, path: &Path, mtime: i64, size: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = key_of(path);
+        let same = |m: i64, s: u64| (m, s) == (mtime, size);
+        state
+            .pending
+            .get(&key)
+            .is_some_and(|p| same(p.mtime, p.size))
+            || state
+                .in_flight
+                .get(&key)
+                .is_some_and(|f| same(f.stat.mtime, f.stat.size))
+            || state
+                .processed
+                .get(&key)
+                .is_some_and(|p| same(p.mtime, p.size))
+    }
+
     /// 若该路径在给定 (mtime,size) 下已经**成功**识别过，返回缓存的双形态 content，
     /// 免去重新 OCR——全量重建索引时最常走到这条路径。
     ///

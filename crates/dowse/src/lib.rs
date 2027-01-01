@@ -89,6 +89,7 @@ mod fold;
 mod frn_table;
 pub mod i18n;
 mod ignore_rules;
+mod index_snapshot;
 mod indexer;
 mod inspect;
 mod meta;

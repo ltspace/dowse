@@ -4,17 +4,15 @@
 //! 已注册索引根的残留记录。对账只读扫盘、复用传入的 `IndexUpdater` 写入端，
 //! 搜索侧不受影响，进行期间索引照常可搜。
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use tantivy::collector::DocSetCollector;
-use tantivy::query::AllQuery;
-use tantivy::schema::Value;
-use tantivy::{ReloadPolicy, TantivyDocument};
+use tantivy::Index;
 
 use crate::events::{PendingChange, PendingOp};
 use crate::extract::is_extractable_with;
+use crate::index_snapshot::{Comparison, IndexSnapshot};
 use crate::indexer::{IndexProgress, IndexStage, SCAN_PROGRESS_INTERVAL, file_stat};
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
@@ -48,7 +46,7 @@ pub(crate) fn is_root_accessible(root: &Path) -> bool {
 /// - 两边都有但 mtime/size 变了 → 修改
 /// - 索引有、磁盘无 → 删除
 ///
-/// 比对（读索引 + 扫盘）不碰写入端，落地复用传入 updater 的单一 writer；搜索侧是
+/// 比对（读索引 + 扫盘）不碰写入端，也不读正文，落地复用传入 updater 的单一 writer；搜索侧是
 /// 完全独立的只读 reader，对账进行时索引照常可搜、不会被锁死（旧数据可搜好过不可搜）。
 /// 宿主应把本函数放后台线程、在挂上实时监听之前先跑一遍。
 pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileStats> {
@@ -63,10 +61,64 @@ pub fn reconcile_with_progress(
     mut on_progress: impl FnMut(IndexProgress),
 ) -> Result<ReconcileStats> {
     let index_dir = updater.index_dir().to_path_buf();
-    crate::drives::ensure_root_online(&index_dir, root)?;
+    let index = updater.index().clone();
+    let plan = compare(root, &index_dir, &index, &mut on_progress)?;
+    plan.apply(updater, on_progress)
+}
+
+/// 同 [`reconcile`]，但只在写入时才锁住 `updater`：扫盘可能要几分钟，这期间别的线程
+/// （比如 OCR）照样能写索引。
+///
+/// 调用方要保证同一个根的实时变更不会同时写入，否则扫盘时的旧状态可能盖掉新变更。
+pub(crate) fn reconcile_shared(
+    root: &Path,
+    updater: &Mutex<IndexUpdater>,
+) -> Result<ReconcileStats> {
+    let lock = || updater.lock().unwrap_or_else(|e| e.into_inner());
+    let (index_dir, index) = {
+        let guard = lock();
+        (guard.index_dir().to_path_buf(), guard.index().clone())
+    };
+    let plan = compare(root, &index_dir, &index, &mut |_| {})?;
+    plan.apply(&mut lock(), |_| {})
+}
+
+/// 比对出来的差异，等着写进索引。
+struct Plan {
+    root: PathBuf,
+    changes: Vec<PendingChange>,
+    /// 比对时用的策略。
+    root_opts: crate::meta::RootOptions,
+    stats: ReconcileStats,
+}
+
+impl Plan {
+    fn apply(
+        self,
+        updater: &mut IndexUpdater,
+        on_progress: impl FnMut(IndexProgress),
+    ) -> Result<ReconcileStats> {
+        if !self.changes.is_empty() {
+            updater.apply_with_progress(&self.changes, on_progress)?;
+        }
+        let index_dir = updater.index_dir().to_path_buf();
+        crate::meta::finish_resync(&index_dir, &self.root, self.root_opts)?;
+        crate::meta::remember_volumes(&index_dir, &[self.root])?;
+        Ok(self.stats)
+    }
+}
+
+/// 比对索引和磁盘，不写索引。
+fn compare(
+    root: &Path,
+    index_dir: &Path,
+    index: &Index,
+    on_progress: &mut impl FnMut(IndexProgress),
+) -> Result<Plan> {
+    crate::drives::ensure_root_online(index_dir, root)?;
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let root = canonical_root.as_path();
-    crate::drives::ensure_root_online(&index_dir, root)?;
+    crate::drives::ensure_root_online(index_dir, root)?;
 
     let scanning = |processed: usize, path: PathBuf| IndexProgress {
         stage: IndexStage::Scanning,
@@ -77,23 +129,22 @@ pub fn reconcile_with_progress(
     on_progress(scanning(0, root.to_path_buf()));
 
     // 1. 快照索引里 root 下每篇文档的 (mtime, size)
-    let indexed = snapshot_indexed(updater, root)?;
+    let mut indexed = IndexSnapshot::load(index, root)?;
 
     // 2. 扫盘，边走边比对，攒出新增/修改两类差异
     let mut upsert_batch: Vec<PendingChange> = Vec::new();
     let mut remove_batch: Vec<PendingChange> = Vec::new();
     let mut stats = ReconcileStats::default();
-    let mut seen: HashSet<String> = HashSet::with_capacity(indexed.len());
 
     // 图片和文本文件共用同一套 (path,mtime,size) 三态比对——图片/扫描件 PDF 这条腿先判断
     // "磁盘文件本身有没有变化"；若 (mtime,size) 未变、但索引里正文仍为空白占位且不在
     // `OcrQueue::pending` / `processed(Ok)` 中（例如升级自旧版抽到空字符串的扫描件 PDF、
     // 或队列文件丢失），顺手静默补排进 OCR 队列，既不误删也不死循环重复重建。
-    let rules = std::sync::Arc::new(crate::rules::load_rules(&index_dir));
-    let root_opts = crate::meta::root_options_for(&index_dir, root).unwrap_or_default();
+    let rules = std::sync::Arc::new(crate::rules::load_rules(index_dir));
+    let root_opts = crate::meta::root_options_for(index_dir, root).unwrap_or_default();
     let respect_gitignore = root_opts.effective_respect_gitignore(&rules);
     let ocr_enabled = root_opts.effective_ocr_enabled();
-    let storage_filter = crate::storage::StorageFilter::new(&index_dir);
+    let storage_filter = crate::storage::StorageFilter::new(index_dir);
     let check_storage = storage_filter.overlaps_root(root);
     let mut requeued_ocr = false;
     let wanted = {
@@ -124,37 +175,39 @@ pub fn reconcile_with_progress(
         if compared.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
             on_progress(scanning(compared, path.clone()));
         }
-        let norm_key = crate::meta::normalize_path_key(&path);
-        match indexed.get(&norm_key) {
-            None => {
-                // 关闭 OCR 时不把纯图片扫描件 PDF 占坑入索引或排入 OCR 队列（先试轻量过滤，若真有文本层仍会收录）。
-                seen.insert(norm_key);
+        match indexed.compare(&path, mtime, size) {
+            Comparison::New => {
                 upsert_batch.push(PendingChange {
                     path,
                     op: PendingOp::Upsert,
                 });
                 stats.added += 1;
             }
-            Some(snap) => {
-                if !ocr_enabled && snap.content_blank && is_pdf(&path) {
-                    // 以前开启 OCR 时占位入库的无文本层扫描件 PDF：关闭 OCR 后从索引与待识别队列移除。
-                    continue;
-                }
-                seen.insert(norm_key);
-                if snap.mtime != mtime || snap.size != size || snap.stored_path != path {
-                    upsert_batch.push(PendingChange {
-                        path,
-                        op: PendingOp::Upsert,
-                    });
-                    stats.modified += 1;
-                } else if ocr_enabled && snap.content_blank && (is_image(&path) || is_pdf(&path)) {
-                    let queue = OcrQueue::for_index_dir(&index_dir);
-                    if !queue.is_pending(&path, mtime, size)
+            Comparison::Changed => {
+                upsert_batch.push(PendingChange {
+                    path,
+                    op: PendingOp::Upsert,
+                });
+                stats.modified += 1;
+            }
+            Comparison::Same(address) => {
+                let needs_ocr = is_image(&path) || is_pdf(&path);
+                if needs_ocr && ocr_enabled {
+                    // 队列里有记录就不用管；没有才去看索引里是不是还空着。
+                    let queue = OcrQueue::for_index_dir(index_dir);
+                    if !queue.has_record(&path, mtime, size)
+                        && indexed.is_blank(address)?
+                        && !queue.is_pending(&path, mtime, size)
                         && !queue.is_failed(&path, mtime, size)
                         && queue.cached_content(&path, mtime, size).is_none()
                     {
                         queue.enqueue(path, mtime, size);
                         requeued_ocr = true;
+                    }
+                } else if is_pdf(&path) {
+                    // OCR 关闭时，没有文字的扫描件不留在索引里。
+                    if indexed.is_blank(address)? {
+                        indexed.forget(&path);
                     }
                 }
             }
@@ -164,36 +217,34 @@ pub fn reconcile_with_progress(
     // 多个线程扫出来的顺序每次不同。
     upsert_batch.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     // 扫盘途中盘被拔掉时，没扫到的文件并不是被删了。
-    if crate::drives::ensure_root_online(&index_dir, root).is_err() {
+    if crate::drives::ensure_root_online(index_dir, root).is_err() {
         return Err(crate::drives::drive_lost(root));
     }
 
     // 3. 索引里有、扫盘没见到（含被新敏感凭据防火墙/新排除规则/ignore 文件拦截的旧遗留条目） → 删除
-    for (norm_key, snap) in &indexed {
-        if !seen.contains(norm_key) {
-            remove_batch.push(PendingChange {
-                path: snap.stored_path.clone(),
-                op: PendingOp::Remove,
-            });
-            stats.removed += 1;
-            if OcrQueue::for_index_dir(&index_dir).remove_path(&snap.stored_path) {
-                requeued_ocr = true;
-            }
+    for path in indexed.missing()? {
+        stats.removed += 1;
+        if OcrQueue::for_index_dir(index_dir).remove_path(&path) {
+            requeued_ocr = true;
         }
+        remove_batch.push(PendingChange {
+            path,
+            op: PendingOp::Remove,
+        });
     }
 
     if requeued_ocr {
-        OcrQueue::for_index_dir(&index_dir)
+        OcrQueue::for_index_dir(index_dir)
             .save()
             .context(crate::i18n::tr_str("保存启动对账补排的 OCR 队列状态失败"))?;
     }
     remove_batch.extend(upsert_batch);
-    if !remove_batch.is_empty() {
-        updater.apply_with_progress(&remove_batch, on_progress)?;
-    }
-    crate::meta::finish_resync(&index_dir, root, root_opts)?;
-    crate::meta::remember_volumes(&index_dir, &[root.to_path_buf()])?;
-    Ok(stats)
+    Ok(Plan {
+        root: root.to_path_buf(),
+        changes: remove_batch,
+        root_opts,
+        stats,
+    })
 }
 
 /// 孤儿文档清理（多根索引，里程碑 7）：索引里若存在 path 不属于 `roots`
@@ -213,100 +264,25 @@ pub fn reconcile_orphans(roots: &[PathBuf], updater: &mut IndexUpdater) -> Resul
         return Ok(0);
     }
 
-    let reader = updater
-        .index()
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
-    let searcher = reader.searcher();
-    let fields = updater.fields();
-
-    let hits = searcher.search(&AllQuery, &DocSetCollector)?;
     let mut batch: Vec<PendingChange> = Vec::new();
-    for addr in hits {
-        let doc: TantivyDocument = searcher.doc(addr)?;
-        let Some(path) = doc.get_first(fields.path).and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let pbuf = PathBuf::from(path);
+    crate::index_snapshot::for_each_path(updater.index(), |path| {
+        let path = Path::new(path);
         if !roots
             .iter()
-            .any(|r| crate::meta::path_is_same_or_inside(&pbuf, r))
+            .any(|r| crate::meta::path_is_same_or_inside(path, r))
         {
             batch.push(PendingChange {
-                path: pbuf,
+                path: path.to_path_buf(),
                 op: PendingOp::Remove,
             });
         }
-    }
+    })?;
 
     let removed = batch.len();
     if !batch.is_empty() {
         updater.apply(&batch)?;
     }
     Ok(removed)
-}
-
-#[derive(Clone)]
-struct IndexedDocSnap {
-    stored_path: PathBuf,
-    mtime: i64,
-    size: u64,
-    content_blank: bool,
-}
-
-/// 读出索引里 root 前缀下所有文档的 (规范化 path -> (原始存储 path, mtime, size, content_blank))。
-/// 复用 `searcher::build_path_tree_query`（兼容大小写与 `\\?\` 差异并严守目录边界），
-/// 避免多根场景下对每个根都执行一次 `AllQuery` 并解压全索引所有文档。
-fn snapshot_indexed(
-    updater: &IndexUpdater,
-    root: &Path,
-) -> Result<HashMap<String, IndexedDocSnap>> {
-    let reader = updater
-        .index()
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
-    let searcher = reader.searcher();
-    let fields = updater.fields();
-
-    let query = crate::searcher::build_path_tree_query(fields.path, root);
-
-    let hits = searcher.search(&query, &DocSetCollector)?;
-    let mut map = HashMap::with_capacity(hits.len());
-    for addr in hits {
-        let doc: TantivyDocument = searcher.doc(addr)?;
-        let Some(path) = doc.get_first(fields.path).and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let pbuf = PathBuf::from(path);
-        let mtime = doc
-            .get_first(fields.mtime)
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let size = doc
-            .get_first(fields.size)
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let content_blank = if is_image(&pbuf) || is_pdf(&pbuf) {
-            doc.get_first(fields.content)
-                .and_then(|v| v.as_str())
-                .is_none_or(|s| s.trim().is_empty())
-        } else {
-            false
-        };
-        let norm_key = crate::meta::normalize_path_key(&pbuf);
-        map.insert(
-            norm_key,
-            IndexedDocSnap {
-                stored_path: pbuf,
-                mtime,
-                size,
-                content_blank,
-            },
-        );
-    }
-    Ok(map)
 }
 
 #[cfg(test)]
