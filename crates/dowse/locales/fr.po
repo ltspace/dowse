@@ -262,9 +262,9 @@ msgstr "Options du dossier mises à jour : {}  [.gitignore={}, OCR={}]"
 msgid "对账完成: 新增 {} / 更新 {} / 清理 {}"
 msgstr "Synchronisation terminée : {} ajoutés / {} mis à jour / {} retirés"
 
-#. English: Tip: add `--reconcile`, or run `dowse add "{}"` again, to update existing files now.
-msgid "提示: 可加 `--reconcile` 或重跑 `dowse add \"{}\"` 立刻同步存量文件。"
-msgstr "Conseil : ajoutez `--reconcile`, ou relancez `dowse add \"{}\"`, pour mettre à jour les fichiers existants tout de suite."
+#. English: Tip: existing files are updated the next time the app or `dowse watch` starts. To update them now, add `--reconcile` or run `dowse add "{}"` again.
+msgid "提示: 存量文件会在下次启动桌面端或 `dowse watch` 时自动同步；想立刻同步可加 `--reconcile` 或重跑 `dowse add \"{}\"`。"
+msgstr "Conseil : les fichiers existants seront mis à jour au prochain démarrage de l'application ou de `dowse watch`. Pour le faire tout de suite, ajoutez `--reconcile` ou relancez `dowse add \"{}\"`."
 
 #. English: Folder removed: {} ({} documents deleted from the index)
 msgid "已移除根目录: {}（清理文档 {} 篇）"

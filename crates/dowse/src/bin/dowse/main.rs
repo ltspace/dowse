@@ -1121,7 +1121,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 println!(
                     "{}",
                     tr!(
-                        "提示: 可加 `--reconcile` 或重跑 `dowse add \"{}\"` 立刻同步存量文件。",
+                        "提示: 存量文件会在下次启动桌面端或 `dowse watch` 时自动同步；想立刻同步可加 `--reconcile` 或重跑 `dowse add \"{}\"`。",
                         display_path(&matched.to_string_lossy())
                     )
                 );

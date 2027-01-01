@@ -174,6 +174,7 @@ pub fn reconcile(root: &Path, updater: &mut IndexUpdater) -> Result<ReconcileSta
     if !remove_batch.is_empty() {
         updater.apply(&remove_batch)?;
     }
+    crate::meta::finish_resync(&index_dir, root, root_opts)?;
     Ok(stats)
 }
 
