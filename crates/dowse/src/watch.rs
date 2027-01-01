@@ -101,7 +101,8 @@ impl NotifyEventSource {
     ) -> Result<Box<dyn WatchGuard>> {
         let lost = Arc::new(Mutex::new(Vec::new()));
         let lost_in_callback = lost.clone();
-        let roots_in_callback = roots.to_vec();
+        let tracked_roots = Arc::new(Mutex::new(roots.to_vec()));
+        let roots_in_callback = tracked_roots.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             let paths = match &res {
                 Ok(event) if matches!(event.kind, EventKind::Remove(_)) => &event.paths[..],
@@ -110,15 +111,7 @@ impl NotifyEventSource {
             };
             // 根目录本身被删或读取出错之后，notify 就不再监听它了。拔盘后很快又插回来
             // 时，定期检查看不出断开过，全靠这里记下来。
-            if paths
-                .iter()
-                .any(|path| matches_any_root(path, &roots_in_callback))
-            {
-                lost_in_callback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend_from_slice(paths);
-            }
+            record_lost_root_paths(paths, &roots_in_callback, &lost_in_callback);
             match res {
                 Ok(event) => translate_event(&event, &tx),
                 // 单个监听错误（某个子目录权限变化等）不该掀翻整条流水线，记日志继续。
@@ -167,6 +160,7 @@ impl NotifyEventSource {
             index_dir: None,
             watched_roots,
             offline_roots,
+            tracked_roots,
             lost,
         }))
     }
@@ -178,12 +172,38 @@ impl EventSource for NotifyEventSource {
     }
 }
 
+fn record_lost_root_paths(
+    paths: &[PathBuf],
+    tracked_roots: &Mutex<Vec<PathBuf>>,
+    lost: &Mutex<Vec<PathBuf>>,
+) {
+    let is_tracked_root = !paths.is_empty() && {
+        let tracked = tracked_roots.lock().unwrap_or_else(|e| e.into_inner());
+        paths.iter().any(|path| matches_any_root(path, &tracked))
+    };
+    if is_tracked_root {
+        lost.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(paths);
+    }
+}
+
+fn replace_root_path(roots: &mut [PathBuf], moved: &RootMove) {
+    for root in roots {
+        if crate::meta::same_root_path(root, &moved.from) {
+            root.clone_from(&moved.to);
+        }
+    }
+}
+
 /// 持有 notify watcher 与各根目录的在线状态；drop 时 watcher 一起 drop，监听自动停止。
 struct NotifyGuard {
     watcher: notify::RecommendedWatcher,
     index_dir: Option<PathBuf>,
     watched_roots: Vec<PathBuf>,
     offline_roots: Vec<PathBuf>,
+    /// 供 notify 回调识别根目录路径，随盘符变化同步更新。
+    tracked_roots: Arc<Mutex<Vec<PathBuf>>>,
     /// notify 报告已经失效的监听路径，由回调线程写入。
     lost: Arc<Mutex<Vec<PathBuf>>>,
 }
@@ -230,11 +250,9 @@ impl WatchGuard for NotifyGuard {
     }
 
     fn root_moved(&mut self, moved: &RootMove) {
-        for root in &mut self.offline_roots {
-            if crate::meta::same_root_path(root, &moved.from) {
-                root.clone_from(&moved.to);
-            }
-        }
+        replace_root_path(&mut self.offline_roots, moved);
+        let mut tracked = self.tracked_roots.lock().unwrap_or_else(|e| e.into_inner());
+        replace_root_path(&mut tracked, moved);
     }
 
     fn poll_offline_roots(&mut self) -> Vec<PathBuf> {
@@ -1263,6 +1281,38 @@ mod tests {
         handle
             .join()
             .expect("fallback watch thread should not panic")?;
+        Ok(())
+    }
+
+    #[test]
+    fn root_moved_updates_tracked_roots_for_lost_callback() -> Result<()> {
+        let from = PathBuf::from(r"\\?\E:\docs");
+        let to = PathBuf::from(r"\\?\F:\docs");
+        let watcher = notify::recommended_watcher(|_| {})?;
+        let tracked_roots = Arc::new(Mutex::new(vec![from.clone()]));
+        let lost = Arc::new(Mutex::new(Vec::new()));
+        let mut guard = NotifyGuard {
+            watcher,
+            index_dir: None,
+            watched_roots: Vec::new(),
+            offline_roots: vec![from.clone()],
+            tracked_roots: tracked_roots.clone(),
+            lost: lost.clone(),
+        };
+
+        guard.root_moved(&RootMove {
+            from: from.clone(),
+            to: to.clone(),
+        });
+        assert_eq!(guard.offline_roots, vec![to.clone()]);
+
+        // 迁走后旧盘符的事件不再记入 lost，新盘符（含不带 `\\?\` 的路径）会记入。
+        record_lost_root_paths(&[from], &tracked_roots, &lost);
+        assert!(lost.lock().unwrap().is_empty());
+
+        let to_plain = PathBuf::from(crate::display_path(&to.to_string_lossy()));
+        record_lost_root_paths(std::slice::from_ref(&to_plain), &tracked_roots, &lost);
+        assert_eq!(*lost.lock().unwrap(), vec![to_plain]);
         Ok(())
     }
 }
