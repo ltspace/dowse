@@ -286,10 +286,6 @@ msgstr "Synchronisation terminée : {}  [{} ajoutés / {} mis à jour / {} retir
 msgid "警告: 孤儿文档清理失败: {err:#}"
 msgstr "Avertissement : échec du nettoyage des documents orphelins : {err:#}"
 
-#. English: Warning: skipping missing folder {} (remove it with `dowse roots remove`)
-msgid "警告: 跳过不存在的根目录 {}（可用 `dowse roots remove` 移除）"
-msgstr "Avertissement : dossier introuvable ignoré {} (à retirer avec `dowse roots remove`)"
-
 #. English:   {}  [{} added / {} updated / {} removed]
 msgid "  {}  [新增 {} / 更新 {} / 清理 {}]"
 msgstr "  {}  [{} ajoutés / {} mis à jour / {} retirés]"
@@ -1693,3 +1689,23 @@ msgstr ", reste environ {}"
 #. English: {} images are still waiting for OCR. The desktop app or `dowse watch` will process them in the background.
 msgid "还有 {} 张图片待识别，由桌面应用或 `dowse watch` 在后台继续处理。"
 msgstr "{} images attendent encore l'OCR. L'application ou `dowse watch` les traitera en arrière-plan."
+
+#. English: Warning: skipping {shown}, its drive is not connected (its index is kept)
+msgid "警告: 跳过 {shown}，所在磁盘未连接（索引保持不变）"
+msgstr "Avertissement : {shown} ignoré, son disque n'est pas connecté (son index est conservé)"
+
+#. English: Warning: skipping {shown}, another drive now uses this drive letter (its index is kept)
+msgid "警告: 跳过 {shown}，这个盘符现在是另一个磁盘（索引保持不变）"
+msgstr "Avertissement : {shown} ignoré, un autre disque utilise maintenant cette lettre (son index est conservé)"
+
+#. English: {} is now on a different drive. It was skipped to protect the documents indexed from the original drive. If that drive was replaced or reformatted, remove the folder and add it again
+msgid "{} 现在位于另一个盘上，已跳过以保护原来那个盘的索引。如果原来的盘已更换或重新格式化，请移除该目录后重新添加"
+msgstr "{} se trouve maintenant sur un autre disque. Le dossier a été ignoré pour protéger les documents indexés du disque d'origine. Si ce disque a été remplacé ou reformaté, retirez le dossier puis ajoutez-le de nouveau"
+
+#. English: The drive was disconnected midway, the index was left unchanged: {}
+msgid "处理途中磁盘断开，未改动索引: {}"
+msgstr "Le disque a été débranché en cours de route, l'index n'a pas été modifié : {}"
+
+#. English: Warning: skipping missing folder {shown} (remove it with `dowse roots remove`)
+msgid "警告: 跳过不存在的根目录 {shown}（可用 `dowse roots remove` 移除）"
+msgstr "Avertissement : dossier introuvable ignoré {shown} (à retirer avec `dowse roots remove`)"

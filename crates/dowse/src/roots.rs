@@ -184,6 +184,7 @@ pub fn index_root_incremental_with_options_and_progress(
     // 允许精确重复（幂等重扫），只挡真正的父子嵌套。
     let existing = meta::registered_roots(index_dir)?;
     meta::assert_no_root_nesting_allow_exact(&existing, &new_root)?;
+    crate::drives::ensure_same_drive(index_dir, &new_root)?;
 
     let effective_opts = root_opts
         .unwrap_or_else(|| meta::root_options_for(index_dir, &new_root).unwrap_or_default());

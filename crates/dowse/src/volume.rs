@@ -178,6 +178,45 @@ pub(crate) fn drive_kind(path: &Path) -> &'static str {
     platform::drive_kind(path)
 }
 
+/// `path` 当前所在卷的标识：文件系统序列号。它跟盘符无关，换一个盘符、换一台电脑
+/// 都不变，重新格式化才会变。
+///
+/// 只认本机的固定盘和可移动盘。网络盘、光盘、`subst` 出来的盘符没有自己的序列号
+/// （读到的是背后那个卷的），一律返回 `None`，相当于"不做身份核对"。
+pub(crate) fn volume_id(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    if let Some(simulated) = simulated::volume_id(path) {
+        return simulated;
+    }
+    platform::volume_id(path)
+}
+
+/// 根目录相对于它所在的卷处在什么状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VolumePresence {
+    /// 卷在线，而且就是当初索引的那一个（或者没有可核对的标识）。
+    Here,
+    /// 卷没有连接。
+    Absent,
+    /// 同一个盘符（或挂载点）现在是另一个卷。
+    Replaced,
+}
+
+/// 核对 `root` 所在的卷是不是当初记下的 `recorded`。
+pub(crate) fn volume_presence(root: &Path, recorded: Option<&str>) -> VolumePresence {
+    match (recorded, volume_id(root)) {
+        (Some(recorded), Some(current)) if recorded == current => VolumePresence::Here,
+        (Some(_), Some(_)) => VolumePresence::Replaced,
+        (Some(_), None) => VolumePresence::Absent,
+        (None, Some(_)) => VolumePresence::Here,
+        // 没有标识可比：盘根（或网络共享）还在就当在线。
+        (None, None) => match root.ancestors().last() {
+            Some(base) if base.as_os_str().is_empty() || base.exists() => VolumePresence::Here,
+            _ => VolumePresence::Absent,
+        },
+    }
+}
+
 /// 打开一个原始卷句柄（`\\.\C:` 形式），mft.rs/usn.rs 共用。只在 Windows 上
 /// 存在——调用方（indexer.rs/watcher.rs 的 fast-path 分支）本身也是
 /// `#[cfg(windows)]` 限定的，不需要跨平台桩实现。
@@ -208,7 +247,11 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-        GetVolumeInformationW, GetVolumePathNameW, OPEN_EXISTING,
+        GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+        OPEN_EXISTING,
+    };
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
     use windows::core::PCWSTR;
 
@@ -234,7 +277,49 @@ mod platform {
     pub(super) fn volume_cache_key(root: &Path) -> Option<String> {
         let raw = String::from_utf16_lossy(&volume_root_path(root)?);
         let key = normalize_volume_root_key(&raw);
-        (!key.is_empty()).then_some(key)
+        // 带上卷标识：同一个盘符换了盘要重新探测。
+        (!key.is_empty()).then(|| format!("{key}|{}", volume_id(root).unwrap_or_default()))
+    }
+
+    /// 空读卡器会让 Win32 弹出"请插入磁盘"对话框，查询期间关掉它。
+    struct QuietErrors(THREAD_ERROR_MODE);
+
+    impl QuietErrors {
+        fn new() -> Self {
+            let mut previous = THREAD_ERROR_MODE::default();
+            let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut previous)) };
+            Self(previous)
+        }
+    }
+
+    impl Drop for QuietErrors {
+        fn drop(&mut self) {
+            let _ = unsafe { SetThreadErrorMode(self.0, None) };
+        }
+    }
+
+    pub(super) fn volume_id(path: &Path) -> Option<String> {
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+
+        let _quiet = QuietErrors::new();
+        // 剥掉 `\\?\`：GetVolumeNameForVolumeMountPointW 不接受带前缀的盘根。
+        let clean = crate::display_path(&path.to_string_lossy());
+        let mut root = volume_root_path(Path::new(&clean))?;
+        root.push(0);
+        let root = PCWSTR(root.as_ptr());
+        if !matches!(
+            unsafe { GetDriveTypeW(root) },
+            DRIVE_REMOVABLE | DRIVE_FIXED
+        ) {
+            return None;
+        }
+        // `subst` 盘符不是真正的挂载点，这一步会失败。
+        let mut name = [0u16; 64];
+        unsafe { GetVolumeNameForVolumeMountPointW(root, &mut name) }.ok()?;
+        let mut serial = 0u32;
+        unsafe { GetVolumeInformationW(root, None, Some(&mut serial), None, None, None) }.ok()?;
+        (serial != 0).then(|| format!("{serial:08x}"))
     }
 
     fn query_filesystem_name(volume_root: &[u16]) -> Option<String> {
@@ -416,6 +501,10 @@ mod platform {
         "fixed"
     }
 
+    pub(super) fn volume_id(_path: &Path) -> Option<String> {
+        None
+    }
+
     pub(super) fn probe(_root: &Path) -> RootCapability {
         RootCapability::Fallback {
             reason: crate::i18n::tr_str("非 Windows 平台").to_string(),
@@ -423,10 +512,70 @@ mod platform {
     }
 }
 
+/// 单元测试用的假卷：把一个普通目录当作挂载点，可以随时换盘、拔盘。
+#[cfg(test)]
+pub(crate) mod simulated {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static MOUNTS: Mutex<Vec<(PathBuf, Option<String>)>> = Mutex::new(Vec::new());
+
+    /// 在 `mount` 上放一个标识为 `id` 的卷；`None` 表示拔掉。
+    pub(crate) fn mount(mount: &Path, id: Option<&str>) {
+        let mut mounts = MOUNTS.lock().unwrap();
+        mounts.retain(|(m, _)| m != mount);
+        mounts.push((mount.to_path_buf(), id.map(str::to_string)));
+    }
+
+    pub(super) fn volume_id(path: &Path) -> Option<Option<String>> {
+        let mounts = MOUNTS.lock().unwrap();
+        mounts
+            .iter()
+            .find(|(m, _)| crate::meta::relative_components_inside(path, m).is_some())
+            .map(|(_, id)| id.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    #[test]
+    fn volume_id_is_the_same_for_every_path_of_a_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        let id = volume_id(dir.path()).expect("本机磁盘应有序列号");
+        assert_eq!(volume_id(&canonical), Some(id.clone()), "`\\\\?\\` 写法");
+        assert_eq!(volume_id(&canonical.join("不存在")), Some(id.clone()));
+        assert_eq!(volume_presence(&canonical, Some(&id)), VolumePresence::Here);
+        assert_eq!(
+            volume_presence(&canonical, Some("00000001")),
+            VolumePresence::Replaced
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unplugged_drive_letter_is_absent() {
+        let Some(free) = (b'D'..=b'Z')
+            .rev()
+            .map(|letter| format!(r"{}:\", letter as char))
+            .find(|root| !Path::new(root).exists() && drive_kind(Path::new(root)) == "unknown")
+        else {
+            return;
+        };
+        for root in [format!("{free}docs"), format!(r"\\?\{free}docs")] {
+            let root = Path::new(&root);
+            assert_eq!(volume_id(root), None);
+            assert_eq!(volume_presence(root, None), VolumePresence::Absent);
+            assert_eq!(
+                volume_presence(root, Some("00000001")),
+                VolumePresence::Absent
+            );
+        }
+    }
 
     #[test]
     fn volume_key_extracts_uppercase_drive_letter() {

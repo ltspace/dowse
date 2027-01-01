@@ -81,6 +81,7 @@ mod tr;
 mod cloud;
 mod cursor;
 pub mod diag;
+mod drives;
 mod events;
 mod ext_groups;
 mod extract;
@@ -120,6 +121,7 @@ mod usn_translate;
 mod volume;
 mod watch;
 
+pub use drives::{PathAvailability, path_availability};
 pub use events::{Debouncer, PendingChange, PendingOp, WatchEvent};
 pub use ext_groups::by_name as ext_group_by_name;
 pub use extract::{install_quiet_extract_panic_hook, is_extract_panic_suppressed};

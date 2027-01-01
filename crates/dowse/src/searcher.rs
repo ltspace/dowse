@@ -5146,6 +5146,7 @@ mod tests {
                 active_generation: None,
                 root_options: std::collections::HashMap::new(),
                 resync_roots: Vec::new(),
+                root_volumes: Default::default(),
             },
         )?;
 
