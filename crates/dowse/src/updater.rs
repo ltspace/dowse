@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tantivy::collector::{Count, DocSetCollector};
@@ -210,6 +210,25 @@ impl ReadContext {
     }
 }
 
+/// 一次写到什么时候为止。
+#[derive(Clone, Copy, Default)]
+struct Limits<'a> {
+    /// 置位就停手，正在读的文件也不等。
+    stop: Option<&'a AtomicBool>,
+    /// 提前停手时提交已完成的部分，而不是整批作废。
+    keep_partial: bool,
+    /// 写了这么久就先提交，剩下的下次再写。只在 `keep_partial` 时有效。
+    max_duration: Option<Duration>,
+}
+
+/// [`IndexUpdater::apply_part`] 的结果。
+pub(crate) struct Part {
+    pub outcome: BatchOutcome,
+    /// 从头数已经写完并提交的变更数。
+    pub done: usize,
+    pub not_indexed: Vec<NotIndexed>,
+}
+
 pub(crate) enum ApplyResult {
     Committed(BatchOutcome),
     Cancelled,
@@ -337,7 +356,8 @@ impl IndexUpdater {
         batch: &[PendingChange],
         on_progress: impl FnMut(IndexProgress),
     ) -> Result<BatchOutcome> {
-        self.apply_inner(batch, None, None, on_progress)
+        self.apply_inner(batch, None, Limits::default(), on_progress)
+            .map(|(outcome, _)| outcome)
     }
 
     /// 供实时监听循环 `run_watch` 使用：在展开大型目录 `PendingOp::UpsertTree` 期间周期性检查 `cancel`
@@ -348,8 +368,12 @@ impl IndexUpdater {
         batch: &[PendingChange],
         cancel: Option<&AtomicBool>,
     ) -> Result<ApplyResult> {
-        match self.apply_inner(batch, None, cancel, |_| {}) {
-            Ok(outcome) => Ok(ApplyResult::Committed(outcome)),
+        let limits = Limits {
+            stop: cancel,
+            ..Limits::default()
+        };
+        match self.apply_inner(batch, None, limits, |_| {}) {
+            Ok((outcome, _)) => Ok(ApplyResult::Committed(outcome)),
             Err(err) if err.downcast_ref::<ApplyCancelledError>().is_some() => {
                 let _ = self.reopen_writer();
                 Ok(ApplyResult::Cancelled)
@@ -369,17 +393,29 @@ impl IndexUpdater {
             path: new_root.to_path_buf(),
             op: PendingOp::UpsertTree,
         }];
-        self.apply_inner(&batch, Some(new_root), None, on_progress)
+        self.apply_inner(&batch, Some(new_root), Limits::default(), on_progress)
+            .map(|(outcome, _)| outcome)
     }
 
     fn apply_inner(
         &mut self,
         batch: &[PendingChange],
         extra_authorized_root: Option<&Path>,
-        cancel: Option<&AtomicBool>,
+        limits: Limits,
         mut on_progress: impl FnMut(IndexProgress),
-    ) -> Result<BatchOutcome> {
+    ) -> Result<(BatchOutcome, usize)> {
+        let stopped = || limits.stop.is_some_and(|stop| stop.load(Ordering::Relaxed));
         self.commit_with_retry(|this| {
+            if let Some(files) = this
+                .not_indexed
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                // 写入重试时从头再来，上一轮记下的作废。
+                files.clear();
+            }
+            let started = Instant::now();
+            let mut done = 0usize;
             let registered = crate::meta::registered_roots(&this.index_dir)?;
             let mut roots = registered
                 .iter()
@@ -423,27 +459,35 @@ impl IndexUpdater {
             .then_some(batch.len());
             let unreachable = crate::drives::unreachable_roots(&this.index_dir);
             // 实时监听的批次多半只有一两个文件，不值得查硬盘类型。
-            let several = batch.len() > 1 || batch.iter().any(|c| c.op == PendingOp::UpsertTree);
-            let threads = if several {
+            let threads = if batch.len() > 1 || total.is_none() {
                 crate::read_ahead::thread_count(&rules, batch.first().map(|c| c.path.as_path()))
             } else {
                 1
             };
-            let reads = context.read_ahead(
+            let mut reads = context.read_ahead(
                 batch.iter().map(|change| {
                     let wanted = change.op == PendingOp::Upsert
                         && !crate::drives::is_under_any(&change.path, &unreachable);
                     (change, wanted.then(|| ReadJob::Event(change.path.clone())))
                 }),
                 threads,
-                cancel,
+                limits.stop,
             );
-            for read in reads {
-                let (change, prepared) =
-                    read.map_err(|Stopped| anyhow::Error::new(ApplyCancelledError))?;
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    return Err(anyhow::Error::new(ApplyCancelledError));
+            loop {
+                if limits.keep_partial
+                    && (1..batch.len()).contains(&done)
+                    && limits
+                        .max_duration
+                        .is_some_and(|max| started.elapsed() >= max)
+                {
+                    break;
                 }
+                let (change, prepared) = match reads.next() {
+                    None => break,
+                    Some(Ok(read)) => read,
+                    Some(Err(Stopped)) if limits.keep_partial => break,
+                    Some(Err(Stopped)) => return Err(anyhow::Error::new(ApplyCancelledError)),
+                };
                 if crate::drives::is_under_any(&change.path, &unreachable)
                     || (change.op == PendingOp::RemoveTree
                         && crate::drives::matches_any_root(&change.path, &registered)
@@ -451,6 +495,7 @@ impl IndexUpdater {
                 {
                     // 盘不在，或者拔下后又插回来了：文件并没有被删除。
                     outcome.skipped += 1;
+                    done += 1;
                     if total.is_some() {
                         processed += 1;
                     }
@@ -464,127 +509,144 @@ impl IndexUpdater {
                         path: change.path.clone(),
                     });
                 }
-                match change.op {
-                    PendingOp::Upsert => {
-                        Self::tally_upsert(
-                            this.write_prepared(
-                                &change.path,
-                                prepared.expect("上面安排过要读"),
-                                &mut touched_ocr_queue,
-                            )?,
-                            &mut outcome,
-                        );
+                let write = || -> Result<()> {
+                    if stopped() {
+                        return Err(anyhow::Error::new(ApplyCancelledError));
                     }
-                    PendingOp::UpsertTree => {
-                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                            return Err(anyhow::Error::new(ApplyCancelledError));
+                    match change.op {
+                        PendingOp::Upsert => {
+                            Self::tally_upsert(
+                                this.write_prepared(
+                                    &change.path,
+                                    prepared.expect("上面安排过要读"),
+                                    &mut touched_ocr_queue,
+                                )?,
+                                &mut outcome,
+                            );
                         }
-                        if crate::cloud::is_symlink_path(&change.path)
-                            || crate::secret_guard::is_sensitive_path(&change.path)
-                            || crate::storage::is_storage_artifact(&change.path, &this.index_dir)
-                            || Self::event_path_is_excluded(
-                                &change.path,
-                                &mut ignore_matchers,
-                                &rules,
-                                true,
-                            )
-                            || crate::cloud::should_skip_path(&change.path, &rules)
-                        {
-                            outcome.removed += this.delete_tree(&change.path)?;
+                        PendingOp::UpsertTree => {
+                            if stopped() {
+                                return Err(anyhow::Error::new(ApplyCancelledError));
+                            }
+                            if crate::cloud::is_symlink_path(&change.path)
+                                || crate::secret_guard::is_sensitive_path(&change.path)
+                                || crate::storage::is_storage_artifact(
+                                    &change.path,
+                                    &this.index_dir,
+                                )
+                                || Self::event_path_is_excluded(
+                                    &change.path,
+                                    &mut ignore_matchers,
+                                    &rules,
+                                    true,
+                                )
+                                || crate::cloud::should_skip_path(&change.path, &rules)
+                            {
+                                outcome.removed += this.delete_tree(&change.path)?;
+                                if OcrQueue::for_index_dir(&this.index_dir)
+                                    .cancel_pending_prefix(&change.path)
+                                {
+                                    touched_ocr_queue = true;
+                                }
+                                outcome.skipped += 1;
+                                return Ok(());
+                            }
+                            // 先清理 Tantivy 中该目录前缀下的全部旧子文档并取消仍在 pending 的旧子项，
+                            // 但刻意保留 OcrQueue::processed 已识别缓存：原子替换目录（rm -rf dir && mv tmp dir）
+                            // 后已删除的旧子文件被彻底清除，而未变更的图片仍直接命中 OCR 缓存免重算。
+                            this.delete_tree(&change.path)?;
                             if OcrQueue::for_index_dir(&this.index_dir)
                                 .cancel_pending_prefix(&change.path)
                             {
                                 touched_ocr_queue = true;
                             }
-                            outcome.skipped += 1;
-                            continue;
+                            let normalized_dir = crate::meta::best_effort_normalize(&change.path);
+                            let matched_root = ignore_matchers
+                                .iter()
+                                .filter(|(r, _, _)| {
+                                    crate::meta::path_is_same_or_inside(&normalized_dir, r)
+                                })
+                                .max_by_key(|(r, _, _)| r.as_os_str().len());
+                            let scope_root = matched_root
+                                .map(|(r, _, _)| r.as_path())
+                                .unwrap_or(change.path.as_path());
+                            let scope_opts =
+                                matched_root.map(|(_, _, opts)| *opts).unwrap_or_default();
+                            let respect_gitignore = scope_opts.effective_respect_gitignore(&rules);
+                            let ocr_enabled = scope_opts.effective_ocr_enabled();
+                            // 目录整体新建/移入：真正"这个目录下有哪些文件"的完整 walk
+                            // 在这里做（消费侧线程），不在 notify 回调线程里做——大目录
+                            // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
+                            // `watch.rs::emit_upsert` 的说明。展开后逐个文件走跟普通
+                            // `Upsert` 完全一样的先删后加逻辑。
+                            let index_dir = &context.index_dir;
+                            let files = crate::indexer::walk_index_files_under_root_with_ignore(
+                                &change.path,
+                                scope_root,
+                                rules.clone(),
+                                respect_gitignore,
+                            )
+                            .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
+                            .map(|file| (file.clone(), Some(ReadJob::File(file, ocr_enabled))));
+                            for read in context.read_ahead(files, threads, limits.stop) {
+                                let Ok((file, Some(prepared))) = read else {
+                                    return Err(anyhow::Error::new(ApplyCancelledError));
+                                };
+                                if stopped() {
+                                    return Err(anyhow::Error::new(ApplyCancelledError));
+                                }
+                                Self::tally_upsert(
+                                    this.write_prepared(&file, prepared, &mut touched_ocr_queue)?,
+                                    &mut outcome,
+                                );
+                                processed += 1;
+                                if processed.is_multiple_of(PROGRESS_INTERVAL) {
+                                    on_progress(IndexProgress {
+                                        stage: IndexStage::Indexing,
+                                        processed,
+                                        total: None,
+                                        path: file.clone(),
+                                    });
+                                }
+                            }
                         }
-                        // 先清理 Tantivy 中该目录前缀下的全部旧子文档并取消仍在 pending 的旧子项，
-                        // 但刻意保留 OcrQueue::processed 已识别缓存：原子替换目录（rm -rf dir && mv tmp dir）
-                        // 后已删除的旧子文件被彻底清除，而未变更的图片仍直接命中 OCR 缓存免重算。
-                        this.delete_tree(&change.path)?;
-                        if OcrQueue::for_index_dir(&this.index_dir)
-                            .cancel_pending_prefix(&change.path)
-                        {
-                            touched_ocr_queue = true;
+                        PendingOp::Remove => {
+                            this.delete_exact(&change.path)?;
+                            if OcrQueue::for_index_dir(&this.index_dir).remove_path(&change.path) {
+                                touched_ocr_queue = true;
+                            }
+                            outcome.removed += 1;
                         }
-                        let normalized_dir = crate::meta::best_effort_normalize(&change.path);
-                        let matched_root = ignore_matchers
-                            .iter()
-                            .filter(|(r, _, _)| {
-                                crate::meta::path_is_same_or_inside(&normalized_dir, r)
-                            })
-                            .max_by_key(|(r, _, _)| r.as_os_str().len());
-                        let scope_root = matched_root
-                            .map(|(r, _, _)| r.as_path())
-                            .unwrap_or(change.path.as_path());
-                        let scope_opts = matched_root.map(|(_, _, opts)| *opts).unwrap_or_default();
-                        let respect_gitignore = scope_opts.effective_respect_gitignore(&rules);
-                        let ocr_enabled = scope_opts.effective_ocr_enabled();
-                        // 目录整体新建/移入：真正"这个目录下有哪些文件"的完整 walk
-                        // 在这里做（消费侧线程），不在 notify 回调线程里做——大目录
-                        // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
-                        // `watch.rs::emit_upsert` 的说明。展开后逐个文件走跟普通
-                        // `Upsert` 完全一样的先删后加逻辑。
-                        let index_dir = &context.index_dir;
-                        let files = crate::indexer::walk_index_files_under_root_with_ignore(
-                            &change.path,
-                            scope_root,
-                            rules.clone(),
-                            respect_gitignore,
-                        )
-                        .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
-                        .map(|file| (file.clone(), Some(ReadJob::File(file, ocr_enabled))));
-                        for read in context.read_ahead(files, threads, cancel) {
-                            let Ok((file, Some(prepared))) = read else {
-                                return Err(anyhow::Error::new(ApplyCancelledError));
-                            };
-                            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                                return Err(anyhow::Error::new(ApplyCancelledError));
+                        PendingOp::RemoveTree => {
+                            outcome.removed += this.delete_tree(&change.path)?;
+                            if OcrQueue::for_index_dir(&this.index_dir).remove_prefix(&change.path)
+                            {
+                                touched_ocr_queue = true;
+                            }
+                        }
+                        PendingOp::ReplaceTreeWithFile => {
+                            outcome.removed += this.delete_tree(&change.path)?;
+                            if OcrQueue::for_index_dir(&this.index_dir).remove_prefix(&change.path)
+                            {
+                                touched_ocr_queue = true;
                             }
                             Self::tally_upsert(
-                                this.write_prepared(&file, prepared, &mut touched_ocr_queue)?,
+                                this.write_prepared(
+                                    &change.path,
+                                    context.read_one(&change.path, limits.stop)?,
+                                    &mut touched_ocr_queue,
+                                )?,
                                 &mut outcome,
                             );
-                            processed += 1;
-                            if processed.is_multiple_of(PROGRESS_INTERVAL) {
-                                on_progress(IndexProgress {
-                                    stage: IndexStage::Indexing,
-                                    processed,
-                                    total: None,
-                                    path: file.clone(),
-                                });
-                            }
                         }
                     }
-                    PendingOp::Remove => {
-                        this.delete_exact(&change.path)?;
-                        if OcrQueue::for_index_dir(&this.index_dir).remove_path(&change.path) {
-                            touched_ocr_queue = true;
-                        }
-                        outcome.removed += 1;
-                    }
-                    PendingOp::RemoveTree => {
-                        outcome.removed += this.delete_tree(&change.path)?;
-                        if OcrQueue::for_index_dir(&this.index_dir).remove_prefix(&change.path) {
-                            touched_ocr_queue = true;
-                        }
-                    }
-                    PendingOp::ReplaceTreeWithFile => {
-                        outcome.removed += this.delete_tree(&change.path)?;
-                        if OcrQueue::for_index_dir(&this.index_dir).remove_prefix(&change.path) {
-                            touched_ocr_queue = true;
-                        }
-                        Self::tally_upsert(
-                            this.write_prepared(
-                                &change.path,
-                                context.read_one(&change.path, cancel)?,
-                                &mut touched_ocr_queue,
-                            )?,
-                            &mut outcome,
-                        );
-                    }
+                    Ok(())
+                };
+                match write() {
+                    Err(err) if limits.keep_partial && err.is::<ApplyCancelledError>() => break,
+                    other => other?,
                 }
+                done += 1;
                 if total.is_some() {
                     processed += 1;
                 }
@@ -624,7 +686,42 @@ impl IndexUpdater {
                         .context(crate::i18n::tr_str("增量提交失败"))
                 },
             )?;
-            Ok(outcome)
+            Ok((outcome, done))
+        })
+    }
+
+    /// 写 `batch` 开头的一部分并提交：写满 `max_duration` 或者收到停止信号就收手。
+    /// 正在读的文件会被放弃，索引里留着它原来的内容。
+    ///
+    /// 目录展开到一半被停下时，已经写好的那些照样提交；这一条不算在 [`Part::done`] 里。
+    pub(crate) fn apply_part(
+        &mut self,
+        batch: &[PendingChange],
+        max_duration: Option<Duration>,
+        stop: Option<&AtomicBool>,
+        on_progress: impl FnMut(IndexProgress),
+    ) -> Result<Part> {
+        let limits = Limits {
+            stop,
+            keep_partial: true,
+            max_duration,
+        };
+        *self
+            .not_indexed
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+        let applied = self.apply_inner(batch, None, limits, on_progress);
+        let not_indexed = self
+            .not_indexed
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default();
+        let (outcome, done) = applied?;
+        Ok(Part {
+            outcome,
+            done,
+            not_indexed,
         })
     }
 
@@ -736,30 +833,6 @@ impl IndexUpdater {
             });
         }
         Ok(outcome)
-    }
-
-    /// 同 [`Self::apply_with_progress`]，返回其中没能收录的文件。
-    pub(crate) fn apply_reporting_not_indexed(
-        &mut self,
-        batch: &[PendingChange],
-        on_progress: impl FnMut(IndexProgress),
-    ) -> Result<Vec<NotIndexed>> {
-        *self
-            .not_indexed
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
-        let applied = self.apply_with_progress(batch, on_progress);
-        let files = self
-            .not_indexed
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        applied?;
-        let mut files = files.unwrap_or_default();
-        // 写入重试时同一个文件会报好几次。
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        files.dedup_by(|a, b| a.path == b.path);
-        Ok(files)
     }
 
     fn event_path_is_excluded(
@@ -1230,6 +1303,33 @@ mod tests {
         }
         assert!(results[0].2.len() >= 160);
         assert!(results[0] == results[1]);
+        Ok(())
+    }
+
+    /// 读到一半被放弃的文件，索引里要留着原来的内容。
+    #[test]
+    fn an_abandoned_file_keeps_its_old_text() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new()
+            .prefix("dowse-abandon-")
+            .tempdir()?;
+        let file = root.path().join("note.md");
+        std::fs::write(&file, "oldmarker")?;
+        crate::rebuild_index(index_dir.path(), root.path())?;
+        let file = file.canonicalize()?;
+        std::fs::write(&file, "newmarker")?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let change = PendingChange {
+            path: file,
+            op: PendingOp::Upsert,
+        };
+        let part = updater.apply_part(&[change], None, Some(&AtomicBool::new(true)), |_| {})?;
+        assert_eq!(part.done, 0);
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("oldmarker", 10)?.len(), 1);
+        assert!(searcher.search("newmarker", 10)?.is_empty());
         Ok(())
     }
 

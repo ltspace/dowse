@@ -332,6 +332,7 @@
 	let maxTextFileMbText = $state<string | number | null>('');
 	let skipCloudPlaceholders = $state(true);
 	let respectGitignore = $state(true);
+	let saveEveryMinText = $state<string | number | null>('5');
 	/// 空着表示自动（后端存 0）。
 	let readThreadsText = $state<string | number | null>('');
 
@@ -356,6 +357,7 @@
 				: '';
 		skipCloudPlaceholders = rules.skip_cloud_placeholders ?? true;
 		respectGitignore = rules.respect_gitignore ?? true;
+		saveEveryMinText = String(rules.save_every_min ?? 5);
 		readThreadsText = rules.read_threads ? String(rules.read_threads) : '';
 	}
 
@@ -377,6 +379,13 @@
 					textMb = Math.floor(parsedTextMb);
 				}
 			}
+			// 清空输入框等于恢复默认值；0 是有效值，表示只在最后保存。
+			const trimmedSaveMin = String(saveEveryMinText ?? '').trim();
+			const parsedSaveMin = Number(trimmedSaveMin);
+			const saveMin =
+				trimmedSaveMin !== '' && Number.isFinite(parsedSaveMin) && parsedSaveMin >= 0
+					? Math.floor(parsedSaveMin)
+					: 5;
 			const parsedThreads = Math.floor(Number(readThreadsText ?? 0));
 			const readThreads = parsedThreads > 0 ? parsedThreads : 0;
 			const rules = await api.setRules(
@@ -387,6 +396,7 @@
 				textMb,
 				skipCloudPlaceholders,
 				respectGitignore,
+				saveMin,
 				readThreads
 			);
 			applyRules(rules);
@@ -1426,6 +1436,21 @@
 					)}
 				</div>
 				<p class="field-hint">{t.rpRespectGitignoreHint}</p>
+			</div>
+
+			<div class="field">
+				<label class="field-label" for="rp-save-every-min">{t.rpSaveEveryMinLabel}</label>
+				<input
+					id="rp-save-every-min"
+					class="mb-input"
+					type="number"
+					min="0"
+					max="1440"
+					step="1"
+					bind:value={saveEveryMinText}
+					disabled={loading}
+				/>
+				<p class="field-hint">{t.rpSaveEveryMinHint}</p>
 			</div>
 
 			<div class="field">

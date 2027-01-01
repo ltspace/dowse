@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use dowse::{DEFAULT_WORKERS, IndexUpdater, OcrPipeline, watch_roots_auto};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::indexing_status::IndexingStatus;
+use crate::indexing_status::{IndexingStatus, SyncSnapshot};
+
+const SYNC_REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// 常驻文件监听的启停控制器。托盘常驻程序启动时先对账、再挂实时监听。
 ///
@@ -64,9 +66,10 @@ impl WatchController {
 
     /// 退出程序专用：置停止位后最多等 `timeout`，返回后台线程是否已经收尾。
     ///
-    /// 不能像 [`Self::stop`] 那样无限期 join：启动对账要走完整棵目录树才会看停止位，
-    /// 监听整块磁盘时可能是好几分钟，期间进程一直赖在内存里。超时后直接结束进程是
-    /// 安全的：未提交的索引写入会被丢弃，OCR 队列是原子落盘，下次启动对账会补齐。
+    /// 收到停止位后，启动对账会放弃正在读的文件并保存已经写好的部分，一般很快。但不能像
+    /// [`Self::stop`] 那样无限期 join：读索引快照、枚举 MFT 这几步中途停不下来，磁盘也可能
+    /// 很慢，期间进程会一直赖在内存里。超时后直接结束进程是安全的：没保存的索引写入会被
+    /// 丢弃，OCR 队列是原子落盘，下次启动对账会补齐。
     pub fn stop_within(&self, timeout: Duration) -> bool {
         let running = self
             .inner
@@ -159,10 +162,20 @@ fn watch_thread(app: AppHandle, index_dir: PathBuf, roots: Vec<PathBuf>, stop: A
     // 所以不用往前端推事件，搜索结果自然就追上了。
     let moved_app = app.clone();
     let moved_index = index_dir.clone();
-    let on_progress = move |progress| {
-        if let dowse::WatchProgress::RootMoved(moved) = progress {
+    let last_report = Mutex::new(None);
+    let on_progress = move |progress| match progress {
+        dowse::WatchProgress::RootMoved(moved) => {
             on_root_moved(&moved_app, &moved_index, &moved);
         }
+        dowse::WatchProgress::Syncing { root, progress } => {
+            report_sync(&moved_app, &last_report, &root, &progress);
+        }
+        dowse::WatchProgress::SyncEnded { root } => {
+            let root = dowse::display_path(&root.to_string_lossy());
+            moved_app.state::<IndexingStatus>().end_sync(&root);
+            publish_sync(&moved_app);
+        }
+        _ => {}
     };
     if let Err(err) = watch_roots_auto(&index_dir, &roots, updater, stop, on_progress) {
         crate::logging::log_error("watch", &format!("文件监听退出: {err:#}"));
@@ -194,6 +207,38 @@ fn on_root_moved(app: &AppHandle, index_dir: &std::path::Path, moved: &dowse::Ro
         crate::logging::log_warn("watch", &format!("刷新根目录列表失败: {err:#}"));
     }
     crate::tray::refresh_menu(app);
+}
+
+/// 把目录同步的进度记下来并推给窗口和托盘。
+fn report_sync(
+    app: &AppHandle,
+    last_report: &Mutex<Option<(Instant, &'static str)>>,
+    root: &std::path::Path,
+    progress: &dowse::IndexProgress,
+) {
+    let stage = progress.stage.as_str();
+    {
+        // 扫描时每秒能报上百次，界面用不着这么勤。换阶段时立刻报。
+        let mut last = last_report.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|(at, s)| s == stage && at.elapsed() < SYNC_REPORT_INTERVAL) {
+            return;
+        }
+        *last = Some((Instant::now(), stage));
+    }
+    app.state::<IndexingStatus>().set_sync(SyncSnapshot {
+        root: dowse::display_path(&root.to_string_lossy()),
+        stage,
+        processed: progress.processed,
+        total: progress.total,
+    });
+    publish_sync(app);
+}
+
+/// 把当前同步进度推给窗口和托盘；没有同步时推 `null`。
+fn publish_sync(app: &AppHandle) {
+    let sync = app.state::<IndexingStatus>().snapshot().sync;
+    let _ = app.emit("dowse://sync-progress", sync);
+    crate::tray::refresh_tooltip(app);
 }
 
 /// OCR worker 池每写回一批结果就调一次：更新 `IndexingStatus`（窗口下次呼出

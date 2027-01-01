@@ -16,6 +16,7 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 
 use crate::drives::{RootMove, matches_any_root};
 use crate::events::{Debouncer, QUIET_WINDOW_MS, WatchEvent};
+use crate::indexer::IndexProgress;
 use crate::updater::{ApplyResult, BatchOutcome, IndexUpdater};
 
 /// 检查各根目录是否断开、重新上线的默认间隔（15 秒）。
@@ -439,6 +440,18 @@ pub enum WatchProgress {
     CommitFailed(String),
     /// 某个根目录的盘换了盘符，索引里的路径已经改好。
     RootMoved(RootMove),
+    /// 正在同步一个目录：先扫描（总数未知），再写入差异。
+    Syncing {
+        /// 正在同步的索引根。
+        root: PathBuf,
+        /// 当前阶段和计数。
+        progress: IndexProgress,
+    },
+    /// 这个目录的同步结束了，不论成功、失败还是被中断。
+    SyncEnded {
+        /// 同步结束的索引根。
+        root: PathBuf,
+    },
 }
 
 /// 监听主循环：把事件源 → 防抖队列 → 增量更新器串起来，阻塞运行直到 stop 置位。
@@ -625,9 +638,15 @@ fn run_watch_loop_with_guard(
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let rec_res = crate::reconcile::reconcile_shared(&recovered_root, &updater);
+                let rec_res = crate::reconcile::reconcile_shared(
+                    &recovered_root,
+                    &updater,
+                    &stop,
+                    &mut on_progress,
+                );
                 match rec_res {
-                    Ok(stats) => {
+                    Ok(None) => break,
+                    Ok(Some(stats)) => {
                         on_progress(WatchProgress::Committed {
                             batch_size: stats.added + stats.modified + stats.removed,
                             outcome: BatchOutcome {
@@ -862,7 +881,9 @@ pub fn watch_roots_auto(
     let volume_starts = if fast_roots.is_empty() {
         None
     } else {
-        match crate::usn::bootstrap_fast_roots(index_dir, &fast_roots, &updater, &stop) {
+        match crate::usn::bootstrap_fast_roots(index_dir, &fast_roots, &updater, &stop, &mut |p| {
+            on_progress(p)
+        }) {
             Ok(starts) => {
                 // 游标有效时不经过对账，在这里给旧索引补上卷标识。
                 if let Err(err) = crate::meta::remember_volumes(index_dir, &fast_roots) {
@@ -896,7 +917,9 @@ pub fn watch_roots_auto(
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            if let Err(err) = crate::reconcile::reconcile_shared(root, &updater) {
+            if let Err(err) =
+                crate::reconcile::reconcile_shared(root, &updater, &stop, &mut |p| on_progress(p))
+            {
                 crate::diag::log_warn(
                     "watch",
                     tr!(
@@ -942,7 +965,11 @@ pub fn watch_roots_auto(
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Err(err) = crate::reconcile::reconcile_shared(root, &updater) {
+                    if let Err(err) =
+                        crate::reconcile::reconcile_shared(root, &updater, &stop, &mut |p| {
+                            on_progress(p)
+                        })
+                    {
                         crate::diag::log_warn(
                             "watch",
                             tr!(
@@ -1034,9 +1061,12 @@ fn run_fast_with_slow_fallback(
                 if stop_for_fallback.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                if let Err(rec_err) =
-                    crate::reconcile::reconcile_shared(root, &updater_for_fallback)
-                {
+                if let Err(rec_err) = crate::reconcile::reconcile_shared(
+                    root,
+                    &updater_for_fallback,
+                    &stop_for_fallback,
+                    &mut |p| on_progress_for_fallback(p),
+                ) {
                     crate::diag::log_warn(
                         "watch",
                         tr!(

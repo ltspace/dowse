@@ -191,6 +191,9 @@ enum RulesAction {
         /// 超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）
         #[arg(long = "head-only-text-kb")]
         head_only_text_kb: Option<u64>,
+        /// 同步目录时每隔多少分钟保存一次进度（默认 5；传 0 只在最后保存）
+        #[arg(long = "save-every-min")]
+        save_every_min: Option<u64>,
         /// 同时读几个文件（默认 0，按 CPU 和硬盘类型自动决定；传 1 逐个读）
         #[arg(long = "read-threads")]
         read_threads: Option<u64>,
@@ -1316,6 +1319,7 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             max_file_mb,
             max_text_file_mb,
             head_only_text_kb,
+            save_every_min,
             read_threads,
             skip_cloud,
             respect_gitignore,
@@ -1346,6 +1350,9 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             }
             if let Some(head_only_text_kb) = head_only_text_kb {
                 rules.head_only_text_kb = head_only_text_kb;
+            }
+            if let Some(save_every_min) = save_every_min {
+                rules.save_every_min = save_every_min;
             }
             if let Some(read_threads) = read_threads {
                 rules.read_threads = read_threads;
@@ -1429,7 +1436,9 @@ fn apply_loaded_preset(index_dir: &Path, preset: &RulePreset, merge: bool) -> Re
         merge_rules(&current, &preset.rules)
     } else {
         let mut r = preset.rules.clone();
-        r.read_threads = load_rules(index_dir).read_threads;
+        let current = load_rules(index_dir);
+        r.save_every_min = current.save_every_min;
+        r.read_threads = current.read_threads;
         r.normalize();
         r
     };
@@ -1497,6 +1506,14 @@ fn print_rules(rules: &IndexRules) {
         println!(
             "{}",
             tr!("  超限纯文本处理: 仅索引前 {} KB", rules.head_only_text_kb)
+        );
+    }
+    if rules.save_every_min == 0 {
+        println!("{}", tr_str("  同步时保存进度: 仅在最后"));
+    } else {
+        println!(
+            "{}",
+            tr!("  同步时保存进度: 每 {} 分钟", rules.save_every_min)
         );
     }
     if rules.read_threads == 0 {
@@ -1626,6 +1643,8 @@ fn watch(dir: Option<PathBuf>) -> Result<()> {
             )
         ),
         WatchProgress::RootMoved(m) => println!("{}", root_moved_message(&m)),
+        // 开始和结束已经写进诊断日志。
+        WatchProgress::Syncing { .. } | WatchProgress::SyncEnded { .. } => {}
         WatchProgress::CommitFailed(err) => {
             eprintln!("{}", tr!("提交失败（已退回队列，下个窗口重试）：{err}"))
         }

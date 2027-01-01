@@ -81,6 +81,9 @@ pub struct Strings {
     pub tooltip_committing: &'static str,
     /// 段合并优化阶段 tooltip。
     pub tooltip_merging: &'static str,
+    /// 目录同步 tooltip 拼成 "{prefix}{已写入} / {总数} · {目录}"，扫描时是 "{prefix}{数量}{suffix} · {目录}"。
+    pub tooltip_sync_prefix: &'static str,
+    pub tooltip_sync_scanned_suffix: &'static str,
     /// 图片识别 tooltip 拼成 "{prefix}{已处理} / {总数}"。
     pub tooltip_ocr_prefix: &'static str,
     pub dialog_pick_folder: &'static str,
@@ -126,6 +129,8 @@ const ZH: Strings = Strings {
     tooltip_indexing_suffix: " 篇",
     tooltip_committing: "dowse — 正在提交索引…",
     tooltip_merging: "dowse — 正在优化索引…",
+    tooltip_sync_prefix: "dowse — 同步中 ",
+    tooltip_sync_scanned_suffix: " 个文件已比对",
     tooltip_ocr_prefix: "dowse — 图片识别 ",
     dialog_pick_folder: "选择要索引的文件夹",
     stale_root_error: "找不到这个索引根，菜单可能已过期，请重新打开托盘菜单",
@@ -169,6 +174,8 @@ const EN: Strings = Strings {
     tooltip_indexing_suffix: " docs",
     tooltip_committing: "dowse — committing index…",
     tooltip_merging: "dowse — optimizing index…",
+    tooltip_sync_prefix: "dowse — syncing ",
+    tooltip_sync_scanned_suffix: " files compared",
     tooltip_ocr_prefix: "dowse — image OCR ",
     dialog_pick_folder: "Choose a folder to index",
     stale_root_error: "Could not find this index root. The menu may be stale; reopen the tray menu.",

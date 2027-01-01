@@ -157,6 +157,35 @@ await withBrowser(async (client, baseUrl) => {
 	await client.call('Page.navigate', { url: baseUrl });
 	await waitFor(client, `!!document.querySelector('.search-input')`, 'app mounted');
 
+	// Folder sync strip: count only while scanning, count and bar while writing, gone at the end
+	const sendSync = (payload) =>
+		evaluate(
+			client,
+			`(() => {
+				const listener = window.__screenshotCommands.find(
+					(c) => c.command === 'plugin:event|listen' && c.args?.event === 'dowse://sync-progress'
+				);
+				window.__TAURI_INTERNALS__.runCallback(listener.args.handler, { payload: ${JSON.stringify(payload)} });
+			})()`
+		);
+	await sendSync({ root: 'D:\\', stage: 'scanning', processed: 12400, total: null });
+	await waitFor(
+		client,
+		`(() => {
+			const strip = document.querySelector('.strip');
+			return strip?.textContent.includes('D:\\\\') && strip.textContent.includes('files compared') && !strip.querySelector('.track');
+		})()`,
+		'folder sync shows the scanned count without a progress bar'
+	);
+	await sendSync({ root: 'D:\\', stage: 'indexing', processed: 3200, total: 18000 });
+	await waitFor(
+		client,
+		`document.querySelector('.strip')?.textContent.includes('/ 18,000') && !!document.querySelector('.strip .track')`,
+		'folder sync shows the written count with a progress bar'
+	);
+	await sendSync(null);
+	await waitFor(client, `!document.querySelector('.strip')`, 'folder sync strip disappears when the sync ends');
+
 	// A. Empty State (Idle) & History
 	await waitFor(
 		client,
@@ -776,6 +805,7 @@ await withBrowser(async (client, baseUrl) => {
 	await setInputValue(client, '#rp-extra-exts', 'rst, adoc, toml');
 	await setInputValue(client, '#rp-max-file-mb', '15');
 	await setInputValue(client, '#rp-max-text-file-mb', '2');
+	await setInputValue(client, '#rp-save-every-min', '0');
 	await setInputValue(client, '#rp-read-threads', '6');
 	await clickFieldBtn('Skip cloud-only files', 'Off');
 	await clickFieldBtn('Respect .gitignore rules', 'Off');
@@ -790,6 +820,7 @@ await withBrowser(async (client, baseUrl) => {
 				JSON.stringify(call.args?.extraTextExts) === JSON.stringify(['rst', 'adoc', 'toml']) &&
 				call.args?.maxFileMb === 15 &&
 				call.args?.maxTextFileMb === 2 &&
+				call.args?.saveEveryMin === 0 &&
 				call.args?.readThreads === 6 &&
 				call.args?.skipCloudPlaceholders === false &&
 				call.args?.respectGitignore === false &&

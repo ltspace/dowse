@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,10 @@ const MAX_HEAD_ONLY_TEXT_KB: u64 = 4096;
 
 /// 再多只会互相等磁盘和内存。
 pub(crate) const MAX_READ_THREADS: u64 = 64;
+
+const DEFAULT_SAVE_EVERY_MIN: u64 = 5;
+/// 一天。再长就等于关掉了。
+const MAX_SAVE_EVERY_MIN: u64 = 24 * 60;
 
 /// 可配置的索引规则。三个字段分别对应抽出前散落在两个模块里的三处硬编码，
 /// 默认值逐字节等于原行为（见 [`IndexRules::default`]）。
@@ -89,6 +94,10 @@ pub struct IndexRules {
     /// `.dowseignore` 始终生效（无论此开关开启与否），且在同目录内优先级高于 `.gitignore`。
     #[serde(default = "default_respect_gitignore")]
     pub respect_gitignore: bool,
+    /// 对账写索引时每隔多少分钟保存一次，中途断电或崩溃最多丢这么久的工作。
+    /// `0` 表示只在最后保存。
+    #[serde(default = "default_save_every_min")]
+    pub save_every_min: u64,
     /// 同时读几个文件、列几个目录。`0` 表示自动：CPU 线程数的四分之一，最多 8 个，
     /// 机械硬盘最多 2 个。
     #[serde(default)]
@@ -115,6 +124,10 @@ fn default_respect_gitignore() -> bool {
     true
 }
 
+fn default_save_every_min() -> u64 {
+    DEFAULT_SAVE_EVERY_MIN
+}
+
 impl Default for IndexRules {
     /// 默认规则：排除 node_modules/target/.git/.venv/__pycache__、不排除/追加扩展名、
     /// 单文件上限 20MB（纯文本跟随该上限，超限纯文本只索前 32 KB）、跳过未下载的云端占位文件、
@@ -130,6 +143,7 @@ impl Default for IndexRules {
             head_only_text_kb: DEFAULT_HEAD_ONLY_TEXT_KB,
             skip_cloud_placeholders: default_skip_cloud_placeholders(),
             respect_gitignore: default_respect_gitignore(),
+            save_every_min: DEFAULT_SAVE_EVERY_MIN,
             read_threads: 0,
         }
     }
@@ -173,7 +187,14 @@ impl IndexRules {
         if self.head_only_text_kb > MAX_HEAD_ONLY_TEXT_KB {
             self.head_only_text_kb = MAX_HEAD_ONLY_TEXT_KB;
         }
+        self.save_every_min = self.save_every_min.min(MAX_SAVE_EVERY_MIN);
         self.read_threads = self.read_threads.min(MAX_READ_THREADS);
+    }
+
+    /// 两次保存之间最多隔多久；`None` 表示只在最后保存。
+    pub(crate) fn save_interval(&self) -> Option<Duration> {
+        let minutes = self.save_every_min.min(MAX_SAVE_EVERY_MIN);
+        (minutes > 0).then(|| Duration::from_secs(minutes * 60))
     }
 
     /// 单文件体积上限换算成字节。即使用户直接构造 `IndexRules` 未调用 `normalize()`，
@@ -485,6 +506,7 @@ mod tests {
             head_only_text_kb: 16,
             skip_cloud_placeholders: false,
             respect_gitignore: false,
+            save_every_min: 30,
             read_threads: 3,
         };
         save_rules(&index_dir, &rules).unwrap();
@@ -508,6 +530,7 @@ mod tests {
         assert!(rules.extra_text_exts.is_empty());
         assert_eq!(rules.max_text_file_mb, None);
         assert_eq!(rules.head_only_text_kb, 32);
+        assert_eq!(rules.save_every_min, 5);
         assert!(
             rules.skip_cloud_placeholders,
             "旧版 rules.json 缺省 skip_cloud_placeholders 时应默认开启保护"
@@ -550,9 +573,11 @@ mod tests {
             head_only_text_kb: 32,
             skip_cloud_placeholders: true,
             respect_gitignore: true,
+            save_every_min: 99_999,
             read_threads: 1000,
         };
         rules.normalize();
+        assert_eq!(rules.save_every_min, MAX_SAVE_EVERY_MIN);
         assert_eq!(rules.read_threads, MAX_READ_THREADS);
         assert_eq!(rules.exclude_dirs, vec!["node_modules", "dist"]);
         assert_eq!(rules.exclude_exts, vec!["csv", "log"]);

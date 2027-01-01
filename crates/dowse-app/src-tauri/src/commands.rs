@@ -913,6 +913,7 @@ pub fn set_rules(
     max_text_file_mb: Option<u64>,
     skip_cloud_placeholders: Option<bool>,
     respect_gitignore: Option<bool>,
+    save_every_min: Option<u64>,
     read_threads: Option<u64>,
 ) -> Result<dowse::IndexRules, String> {
     let dir = crate::config::index_dir().map_err(|e| e.to_string())?;
@@ -928,6 +929,7 @@ pub fn set_rules(
         skip_cloud_placeholders: skip_cloud_placeholders
             .unwrap_or(existing.skip_cloud_placeholders),
         respect_gitignore: respect_gitignore.unwrap_or(existing.respect_gitignore),
+        save_every_min: save_every_min.unwrap_or(existing.save_every_min),
         read_threads: read_threads.unwrap_or(existing.read_threads),
     };
     rules.normalize();
