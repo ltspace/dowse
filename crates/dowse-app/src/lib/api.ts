@@ -184,7 +184,8 @@ export function setRules(
 	maxFileMb: number,
 	maxTextFileMb: number | null,
 	skipCloudPlaceholders: boolean,
-	respectGitignore: boolean
+	respectGitignore: boolean,
+	readThreads: number
 ): Promise<IndexRules> {
 	return invoke('set_rules', {
 		excludeDirs,
@@ -193,7 +194,8 @@ export function setRules(
 		maxFileMb,
 		maxTextFileMb,
 		skipCloudPlaceholders,
-		respectGitignore
+		respectGitignore,
+		readThreads
 	});
 }
 

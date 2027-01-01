@@ -776,6 +776,7 @@ await withBrowser(async (client, baseUrl) => {
 	await setInputValue(client, '#rp-extra-exts', 'rst, adoc, toml');
 	await setInputValue(client, '#rp-max-file-mb', '15');
 	await setInputValue(client, '#rp-max-text-file-mb', '2');
+	await setInputValue(client, '#rp-read-threads', '6');
 	await clickFieldBtn('Skip cloud-only files', 'Off');
 	await clickFieldBtn('Respect .gitignore rules', 'Off');
 	await waitFor(client, `!document.querySelector('button.save').disabled`, 'Save button enabled');
@@ -789,6 +790,7 @@ await withBrowser(async (client, baseUrl) => {
 				JSON.stringify(call.args?.extraTextExts) === JSON.stringify(['rst', 'adoc', 'toml']) &&
 				call.args?.maxFileMb === 15 &&
 				call.args?.maxTextFileMb === 2 &&
+				call.args?.readThreads === 6 &&
 				call.args?.skipCloudPlaceholders === false &&
 				call.args?.respectGitignore === false &&
 				document.querySelector('.card')?.textContent?.includes('Saved.');

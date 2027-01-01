@@ -102,6 +102,7 @@ mod path_match;
 mod pinyin;
 mod presets;
 mod query;
+mod read_ahead;
 mod reconcile;
 mod roots;
 mod rules;

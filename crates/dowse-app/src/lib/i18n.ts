@@ -310,6 +310,9 @@ interface Strings {
 	rpExtraExtsLabel: string;
 	rpExtraExtsHint: string;
 	rpMaxFileMbLabel: string;
+	rpReadThreadsLabel: string;
+	rpReadThreadsAuto: string;
+	rpReadThreadsHint: string;
 	rpMaxTextFileMbLabel: string;
 	rpMaxTextFileMbHint: string;
 	rpSkipCloudLabel: string;
@@ -661,6 +664,9 @@ const zh: Strings = {
 	rpExtraExtsLabel: '追加文本扩展名',
 	rpExtraExtsHint: '不含点，逗号分隔（如 rst, adoc）。在内建白名单之外追加，不是覆盖。',
 	rpMaxFileMbLabel: '单文件体积上限（MB）',
+	rpReadThreadsLabel: '同时读取的文件数',
+	rpReadThreadsAuto: '自动',
+	rpReadThreadsHint: '越多索引越快，CPU 占用也越高。留空则按 CPU 和硬盘类型自动决定；设为 1 则逐个读取。',
 	rpMaxTextFileMbLabel: '纯文本体积上限（MB）',
 	rpMaxTextFileMbHint: '留空则跟随单文件体积上限；设为 1–2 MB 可挡住临时大 CSV/JSON/日志，不影响大 PDF 或 Office 文档。',
 	rpSkipCloudLabel: '跳过云盘未下载文件',
@@ -1018,6 +1024,10 @@ const en: Strings = {
 	rpExtraExtsLabel: 'Extra text extensions',
 	rpExtraExtsHint: 'No leading dot, comma-separated (e.g. rst, adoc). Adds to the built-in list, does not replace it.',
 	rpMaxFileMbLabel: 'Max file size (MB)',
+	rpReadThreadsLabel: 'Files read at once',
+	rpReadThreadsAuto: 'Auto',
+	rpReadThreadsHint:
+		'More files index faster but use more CPU. Leave empty to choose from your CPU and disk type; set to 1 to read them one by one.',
 	rpMaxTextFileMbLabel: 'Max plain-text size (MB)',
 	rpMaxTextFileMbHint:
 		'Leave empty to inherit the max file size. A smaller cap (e.g. 1–2 MB) skips bulky CSV/JSON/log dumps without affecting large PDFs or Office docs.',

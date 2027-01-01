@@ -42,6 +42,9 @@ const DEFAULT_HEAD_ONLY_TEXT_KB: u64 = 32;
 /// 超限纯文本头部截取的硬上限（4 MB），防止异常配置把头部截取退化成整文件 OOM 读取。
 const MAX_HEAD_ONLY_TEXT_KB: u64 = 4096;
 
+/// 再多只会互相等磁盘和内存。
+pub(crate) const MAX_READ_THREADS: u64 = 64;
+
 /// 可配置的索引规则。三个字段分别对应抽出前散落在两个模块里的三处硬编码，
 /// 默认值逐字节等于原行为（见 [`IndexRules::default`]）。
 ///
@@ -86,6 +89,10 @@ pub struct IndexRules {
     /// `.dowseignore` 始终生效（无论此开关开启与否），且在同目录内优先级高于 `.gitignore`。
     #[serde(default = "default_respect_gitignore")]
     pub respect_gitignore: bool,
+    /// 同时读几个文件、列几个目录。`0` 表示自动：CPU 线程数的四分之一，最多 8 个，
+    /// 机械硬盘最多 2 个。
+    #[serde(default)]
+    pub read_threads: u64,
 }
 
 fn default_exclude_dirs() -> Vec<String> {
@@ -123,6 +130,7 @@ impl Default for IndexRules {
             head_only_text_kb: DEFAULT_HEAD_ONLY_TEXT_KB,
             skip_cloud_placeholders: default_skip_cloud_placeholders(),
             respect_gitignore: default_respect_gitignore(),
+            read_threads: 0,
         }
     }
 }
@@ -165,6 +173,7 @@ impl IndexRules {
         if self.head_only_text_kb > MAX_HEAD_ONLY_TEXT_KB {
             self.head_only_text_kb = MAX_HEAD_ONLY_TEXT_KB;
         }
+        self.read_threads = self.read_threads.min(MAX_READ_THREADS);
     }
 
     /// 单文件体积上限换算成字节。即使用户直接构造 `IndexRules` 未调用 `normalize()`，
@@ -476,6 +485,7 @@ mod tests {
             head_only_text_kb: 16,
             skip_cloud_placeholders: false,
             respect_gitignore: false,
+            read_threads: 3,
         };
         save_rules(&index_dir, &rules).unwrap();
         assert_eq!(load_rules(&index_dir), rules);
@@ -540,8 +550,10 @@ mod tests {
             head_only_text_kb: 32,
             skip_cloud_placeholders: true,
             respect_gitignore: true,
+            read_threads: 1000,
         };
         rules.normalize();
+        assert_eq!(rules.read_threads, MAX_READ_THREADS);
         assert_eq!(rules.exclude_dirs, vec!["node_modules", "dist"]);
         assert_eq!(rules.exclude_exts, vec!["csv", "log"]);
         assert_eq!(rules.ignore_patterns, vec!["*.min.js", "Cargo.lock"]);

@@ -18,10 +18,6 @@ const MAX_WAITING_BATCHES: usize = 256;
 /// 一批最多这么多个文件，免得一个巨大的目录让接收方干等。
 const MAX_BATCH: usize = 1000;
 
-const MAX_THREADS: usize = 8;
-/// 机械硬盘上再多磁头就来回跑，反而更慢。
-const SPINNING_DISK_THREADS: usize = 2;
-
 struct Dir {
     path: PathBuf,
     ignore: DirIgnore,
@@ -41,16 +37,6 @@ struct Shared<F> {
     abandoned: AtomicBool,
     rules: Arc<IndexRules>,
     keep: F,
-}
-
-/// 扫 `root` 用几个线程：CPU 线程数的四分之一。
-fn thread_count(root: &Path) -> usize {
-    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = (cpus / 4).clamp(1, MAX_THREADS);
-    if threads > SPINNING_DISK_THREADS && crate::volume::is_on_spinning_disk(root) {
-        return SPINNING_DISK_THREADS;
-    }
-    threads
 }
 
 /// 正在进行的扫描。每次给出一批文件，目录之间没有固定顺序；空批也会给出，好让调用方
@@ -75,22 +61,7 @@ where
     T: Send + 'static,
     F: Fn(PathBuf) -> Option<T> + Send + Sync + 'static,
 {
-    let threads = thread_count(start);
-    scan_with_threads(threads, start, scope_root, rules, respect_gitignore, keep)
-}
-
-fn scan_with_threads<T, F>(
-    threads: usize,
-    start: &Path,
-    scope_root: &Path,
-    rules: Arc<IndexRules>,
-    respect_gitignore: bool,
-    keep: F,
-) -> Scan<T>
-where
-    T: Send + 'static,
-    F: Fn(PathBuf) -> Option<T> + Send + Sync + 'static,
-{
+    let threads = crate::read_ahead::thread_count(&rules, [start]);
     let (sender, batches) = sync_channel(MAX_WAITING_BATCHES);
     let mut dirs = Vec::new();
     if !crate::cloud::should_skip_path(start, &rules) {
@@ -351,10 +322,12 @@ mod tests {
                 &[(&format!("{}/{}/{i}.txt", i % 7, i % 3), "x")],
             );
         }
-        for threads in [1, 2, 16] {
-            let rules = Arc::new(IndexRules::default());
-            let found = scan_with_threads(threads, dir.path(), dir.path(), rules, false, Some);
-            assert_eq!(found.flatten().count(), 60);
+        for read_threads in [1, 2, 16] {
+            let rules = IndexRules {
+                read_threads,
+                ..IndexRules::default()
+            };
+            assert_eq!(names(dir.path(), dir.path(), rules).len(), 60);
         }
     }
 

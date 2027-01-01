@@ -67,6 +67,8 @@ export interface IndexRules {
 	skip_cloud_placeholders: boolean;
 	/** 是否尊重 .gitignore 规则（.dowseignore 始终生效）。 */
 	respect_gitignore: boolean;
+	/** 同时读几个文件；0 表示自动。 */
+	read_threads: number;
 }
 
 /** 文本建索引期间的细分阶段，跟 Rust 侧 `dowse::IndexStage::as_str()` 一一对应。 */

@@ -5,6 +5,7 @@
 //! 索引同一时刻只能有一个写入端。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -15,11 +16,12 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Term};
 use crate::events::{PendingChange, PendingOp};
 use crate::indexer::PROGRESS_INTERVAL;
 use crate::indexer::{
-    AddOutcome, add_file_document_unchecked_storage, add_file_document_with_options,
-    add_ocr_document_with_content, commit_index_tail, is_transient_writer_killed,
+    AddOutcome, FileRead, add_ocr_document_with_content, commit_index_tail,
+    is_transient_writer_killed, read_file, read_files,
 };
 use crate::ocr::{is_image, is_pdf};
 use crate::ocr_queue::OcrQueue;
+use crate::read_ahead::{ReadAhead, Stopped};
 use crate::{Fields, IndexProgress, IndexStage, build_schema, register_tokenizers};
 
 /// 长驻写入端（`IndexUpdater`）撞上杀软扫描瞬时冲突时的重试参数。判据复用
@@ -60,6 +62,141 @@ impl std::fmt::Display for ApplyCancelledError {
 }
 
 impl std::error::Error for ApplyCancelledError {}
+
+type RootMatcher = (
+    PathBuf,
+    crate::ignore_rules::IgnoreMatcher,
+    crate::meta::RootOptions,
+);
+
+/// 读线程要用到的东西，不碰写入端。
+struct ReadContext {
+    index_dir: PathBuf,
+    rules: Arc<crate::IndexRules>,
+    roots: Vec<(PathBuf, crate::meta::RootOptions)>,
+}
+
+/// 要读的文件。
+enum ReadJob {
+    /// 单文件事件，还没经过排除规则。
+    Event(PathBuf),
+    /// 遍历目录得来的，已经按规则过滤过；附带是否 OCR。
+    File(PathBuf, bool),
+}
+
+impl ReadJob {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Event(path) | Self::File(path, _) => path,
+        }
+    }
+}
+
+/// 读好了、等着写进索引的文件。
+enum Prepared {
+    /// 按规则不该收录，OCR 记录也要清掉。
+    Excluded,
+    /// 云端文件还没下载，从索引里拿掉，但留着识别过的文字。
+    NotDownloaded,
+    File {
+        read: FileRead,
+        ocr_enabled: bool,
+    },
+}
+
+impl ReadContext {
+    fn ignore_matchers(&self) -> Vec<RootMatcher> {
+        self.roots
+            .iter()
+            .map(|(root, opts)| {
+                let matcher = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
+                    root,
+                    opts.effective_respect_gitignore(&self.rules),
+                    &self.rules.ignore_patterns,
+                );
+                (root.clone(), matcher, *opts)
+            })
+            .collect()
+    }
+
+    /// 几个线程提前读 `files`，按顺序返回。每个线程各有一份忽略规则缓存。
+    fn read_ahead<'a, X, I: Iterator<Item = (X, Option<ReadJob>)>>(
+        self: &Arc<Self>,
+        files: I,
+        threads: usize,
+        stop: Option<&'a AtomicBool>,
+    ) -> ReadAhead<'a, X, ReadJob, Prepared, I> {
+        let (cost_context, context) = (self.clone(), self.clone());
+        ReadAhead::new(
+            files,
+            threads,
+            stop,
+            move |job: &ReadJob| crate::read_ahead::memory_cost(job.path(), &cost_context.rules),
+            move || {
+                let context = context.clone();
+                let mut matchers = None;
+                move |job| match job {
+                    ReadJob::Event(path) => {
+                        let matchers = matchers.get_or_insert_with(|| context.ignore_matchers());
+                        context.prepare_event(&path, matchers)
+                    }
+                    ReadJob::File(path, ocr_enabled) => context.prepare(&path, ocr_enabled),
+                }
+            },
+        )
+    }
+
+    fn read_one(self: &Arc<Self>, path: &Path, stop: Option<&AtomicBool>) -> Result<Prepared> {
+        let job = ((), Some(ReadJob::Event(path.to_path_buf())));
+        match self.read_ahead(std::iter::once(job), 1, stop).next() {
+            Some(Ok((_, Some(prepared)))) => Ok(prepared),
+            _ => Err(anyhow::Error::new(ApplyCancelledError)),
+        }
+    }
+
+    fn prepare(&self, path: &Path, ocr_enabled: bool) -> Prepared {
+        if crate::cloud::is_symlink_path(path) || crate::secret_guard::is_sensitive_path(path) {
+            return Prepared::Excluded;
+        }
+        if crate::cloud::should_skip_path(path, &self.rules) {
+            return Prepared::NotDownloaded;
+        }
+        if let Ok(canon) = path.canonicalize()
+            && (crate::secret_guard::is_sensitive_path(&canon)
+                || crate::storage::is_storage_artifact(&canon, &self.index_dir))
+        {
+            return Prepared::Excluded;
+        }
+        let read = if crate::storage::is_storage_artifact(path, &self.index_dir) {
+            FileRead::Skip(AddOutcome::Skipped)
+        } else {
+            read_file(path, &self.index_dir, &self.rules, ocr_enabled)
+        };
+        Prepared::File { read, ocr_enabled }
+    }
+
+    /// notify/对账产生的单文件事件不像目录 walk 那样天然经过排除规则，写入前补齐
+    /// 同一口径（含软链/联接点拒绝与已注册根边界强校验）。若旧版本曾误收录该路径，
+    /// 写入时会先删掉，顺手完成自愈。
+    fn prepare_event(&self, path: &Path, ignore_matchers: &mut [RootMatcher]) -> Prepared {
+        let excluded = crate::storage::is_storage_artifact(path, &self.index_dir)
+            || IndexUpdater::event_path_is_excluded(path, ignore_matchers, &self.rules, false)
+            || crate::cloud::should_skip_path(path, &self.rules)
+            || self.rules.is_path_ext_excluded(path);
+        if excluded {
+            return Prepared::Excluded;
+        }
+        let normalized = crate::meta::best_effort_normalize(path);
+        let ocr_enabled = self
+            .roots
+            .iter()
+            .filter(|(root, _)| crate::meta::path_is_same_or_inside(&normalized, root))
+            .max_by_key(|(root, _)| root.as_os_str().len())
+            .map(|(_, opts)| opts.effective_ocr_enabled())
+            .unwrap_or(true);
+        self.prepare(path, ocr_enabled)
+    }
+}
 
 pub(crate) enum ApplyResult {
     Committed(BatchOutcome),
@@ -236,11 +373,7 @@ impl IndexUpdater {
             }
             let root_opts_map = crate::meta::all_root_options(&this.index_dir).unwrap_or_default();
             let rules = std::sync::Arc::new(crate::rules::load_rules(&this.index_dir));
-            let mut ignore_matchers: Vec<(
-                PathBuf,
-                crate::ignore_rules::IgnoreMatcher,
-                crate::meta::RootOptions,
-            )> = roots
+            let root_opts: Vec<(PathBuf, crate::meta::RootOptions)> = roots
                 .iter()
                 .map(|root| {
                     let opts = root_opts_map
@@ -248,28 +381,45 @@ impl IndexUpdater {
                         .find(|(k, _)| crate::meta::same_root_path(k, root))
                         .map(|(_, v)| *v)
                         .unwrap_or_default();
-                    let matcher = crate::ignore_rules::IgnoreMatcher::with_global_patterns(
-                        root,
-                        opts.effective_respect_gitignore(&rules),
-                        &rules.ignore_patterns,
-                    );
-                    (root.clone(), matcher, opts)
+                    (root.clone(), opts)
                 })
                 .collect();
+            let context = Arc::new(ReadContext {
+                index_dir: this.index_dir.clone(),
+                rules: rules.clone(),
+                roots: root_opts,
+            });
+            let mut ignore_matchers = context.ignore_matchers();
             let mut outcome = BatchOutcome::default();
             let mut touched_ocr_queue = false;
             let mut processed = 0usize;
-            for change in batch {
+            // 实时监听的批次多半只有一两个文件，不值得查硬盘类型。
+            let several = batch.len() > 1 || batch.iter().any(|c| c.op == PendingOp::UpsertTree);
+            let threads = if several {
+                crate::read_ahead::thread_count(&rules, batch.first().map(|c| c.path.as_path()))
+            } else {
+                1
+            };
+            let reads = context.read_ahead(
+                batch.iter().map(|change| {
+                    let wanted = change.op == PendingOp::Upsert;
+                    (change, wanted.then(|| ReadJob::Event(change.path.clone())))
+                }),
+                threads,
+                cancel,
+            );
+            for read in reads {
+                let (change, prepared) =
+                    read.map_err(|Stopped| anyhow::Error::new(ApplyCancelledError))?;
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     return Err(anyhow::Error::new(ApplyCancelledError));
                 }
                 match change.op {
                     PendingOp::Upsert => {
                         Self::tally_upsert(
-                            this.upsert_one_from_event(
+                            this.write_prepared(
                                 &change.path,
-                                &mut ignore_matchers,
-                                &rules,
+                                prepared.expect("上面安排过要读"),
                                 &mut touched_ocr_queue,
                             )?,
                             &mut outcome,
@@ -326,24 +476,24 @@ impl IndexUpdater {
                         // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
                         // `watch.rs::emit_upsert` 的说明。展开后逐个文件走跟普通
                         // `Upsert` 完全一样的先删后加逻辑。
-                        for file in crate::indexer::walk_index_files_under_root_with_ignore(
+                        let index_dir = &context.index_dir;
+                        let files = crate::indexer::walk_index_files_under_root_with_ignore(
                             &change.path,
                             scope_root,
                             rules.clone(),
                             respect_gitignore,
                         )
-                        .filter(|p| !crate::storage::is_storage_artifact(p, &this.index_dir))
-                        {
+                        .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
+                        .map(|file| (file.clone(), Some(ReadJob::File(file, ocr_enabled))));
+                        for read in context.read_ahead(files, threads, cancel) {
+                            let Ok((file, Some(prepared))) = read else {
+                                return Err(anyhow::Error::new(ApplyCancelledError));
+                            };
                             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                                 return Err(anyhow::Error::new(ApplyCancelledError));
                             }
                             Self::tally_upsert(
-                                this.upsert_one_with_ocr(
-                                    &file,
-                                    &rules,
-                                    ocr_enabled,
-                                    &mut touched_ocr_queue,
-                                )?,
+                                this.write_prepared(&file, prepared, &mut touched_ocr_queue)?,
                                 &mut outcome,
                             );
                             processed += 1;
@@ -376,10 +526,9 @@ impl IndexUpdater {
                             touched_ocr_queue = true;
                         }
                         Self::tally_upsert(
-                            this.upsert_one_from_event(
+                            this.write_prepared(
                                 &change.path,
-                                &mut ignore_matchers,
-                                &rules,
+                                context.read_one(&change.path, cancel)?,
                                 &mut touched_ocr_queue,
                             )?,
                             &mut outcome,
@@ -423,104 +572,37 @@ impl IndexUpdater {
 
     /// 单个文件的先删后加，返回建文档结果（收录 / 跳过 / 因体积超限跳过），并在
     /// 遇到图片或 PDF 时把 `touched_ocr_queue` 置位——调用方据此决定要不要把 OCR 队列落盘。
-    /// `PendingOp::Upsert`、展开后的 `PendingOp::UpsertTree`、以及增量补扫单个根
-    /// （[`IndexUpdater::upsert_files_with_progress`]）都走这里，保证几条路径落进
-    /// 索引、判定的逻辑完全一致。**怎么计数**（超限要不要单列）交给各调用方，
-    /// 因为口径不一样：监听/对账的 [`BatchOutcome`] 把超限并进 skip，增量补扫要跟
-    /// 全量重建的 [`crate::IndexStats`] 一样把超限单拎一份明细。
-    fn upsert_one_with_ocr(
+    ///
+    /// 总是先删旧的再加新的，天然幂等：同一 path 无论之前有没有、内容变没变，
+    /// 结果都是"索引里恰好有这一篇的最新版本"。
+    fn write_prepared(
         &self,
         path: &Path,
-        rules: &crate::IndexRules,
-        ocr_enabled: bool,
+        prepared: Prepared,
         touched_ocr_queue: &mut bool,
     ) -> Result<AddOutcome> {
-        // 先删后加，天然幂等：同一 path 无论之前有没有、内容变没变，
-        // 结果都是"索引里恰好有这一篇的最新版本"。
-        let writer = self.writer_ref()?;
         self.delete_exact(path)?;
-        if crate::cloud::is_symlink_path(path) || crate::secret_guard::is_sensitive_path(path) {
-            if OcrQueue::for_index_dir(&self.index_dir).remove_path(path) {
-                *touched_ocr_queue = true;
+        let (read, ocr_enabled) = match prepared {
+            Prepared::Excluded => {
+                if OcrQueue::for_index_dir(&self.index_dir).remove_path(path) {
+                    *touched_ocr_queue = true;
+                }
+                return Ok(AddOutcome::Skipped);
             }
-            return Ok(AddOutcome::Skipped);
-        }
-        if crate::cloud::should_skip_path(path, rules) {
-            return Ok(AddOutcome::Skipped);
-        }
-        if let Ok(canon) = path.canonicalize()
-            && (crate::secret_guard::is_sensitive_path(&canon)
-                || crate::storage::is_storage_artifact(&canon, &self.index_dir))
-        {
-            if OcrQueue::for_index_dir(&self.index_dir).remove_path(path) {
-                *touched_ocr_queue = true;
-            }
-            return Ok(AddOutcome::Skipped);
-        }
+            Prepared::NotDownloaded => return Ok(AddOutcome::Skipped),
+            Prepared::File { read, ocr_enabled } => (read, ocr_enabled),
+        };
         if (is_image(path) || is_pdf(path))
             && (ocr_enabled || OcrQueue::for_index_dir(&self.index_dir).cancel_pending(path))
         {
             *touched_ocr_queue = true;
         }
-        add_file_document_with_options(
-            writer,
-            &self.fields,
-            path,
-            &self.index_dir,
-            rules,
-            ocr_enabled,
-        )
-    }
-
-    /// notify/对账产生的单文件事件不像目录 walk 那样天然经过排除规则，写入前补齐
-    /// 同一口径（含软链/联接点拒绝与已注册根边界强校验）。若旧版本曾误收录该路径，
-    /// 先删掉再返回 skipped，顺手完成自愈。
-    fn upsert_one_from_event(
-        &self,
-        path: &Path,
-        ignore_matchers: &mut [(
-            PathBuf,
-            crate::ignore_rules::IgnoreMatcher,
-            crate::meta::RootOptions,
-        )],
-        rules: &crate::IndexRules,
-        touched_ocr_queue: &mut bool,
-    ) -> Result<AddOutcome> {
-        let skipped_by_guard = crate::cloud::is_symlink_path(path)
-            || crate::secret_guard::is_sensitive_path(path)
-            || crate::storage::is_storage_artifact(path, &self.index_dir)
-            || Self::event_path_is_excluded(path, ignore_matchers, rules, false)
-            || crate::cloud::should_skip_path(path, rules)
-            || rules.is_path_ext_excluded(path)
-            || (!crate::cloud::is_cloud_placeholder_path(path)
-                && path.canonicalize().ok().is_some_and(|canon| {
-                    crate::secret_guard::is_sensitive_path(&canon)
-                        || crate::storage::is_storage_artifact(&canon, &self.index_dir)
-                }));
-        if skipped_by_guard {
-            self.delete_exact(path)?;
-            if OcrQueue::for_index_dir(&self.index_dir).remove_path(path) {
-                *touched_ocr_queue = true;
-            }
-            return Ok(AddOutcome::Skipped);
-        }
-        let normalized = crate::meta::best_effort_normalize(path);
-        let ocr_enabled = ignore_matchers
-            .iter()
-            .filter(|(root, _, _)| crate::meta::path_is_same_or_inside(&normalized, root))
-            .max_by_key(|(root, _, _)| root.as_os_str().len())
-            .map(|(_, _, opts)| opts.effective_ocr_enabled())
-            .unwrap_or(true);
-        self.upsert_one_with_ocr(path, rules, ocr_enabled, touched_ocr_queue)
+        read.write(self.writer_ref()?, &self.fields, path, &self.index_dir)
     }
 
     fn event_path_is_excluded(
         path: &Path,
-        ignore_matchers: &mut [(
-            PathBuf,
-            crate::ignore_rules::IgnoreMatcher,
-            crate::meta::RootOptions,
-        )],
+        ignore_matchers: &mut [RootMatcher],
         rules: &crate::IndexRules,
         path_is_dir: bool,
     ) -> bool {
@@ -602,7 +684,7 @@ impl IndexUpdater {
         mut on_progress: impl FnMut(IndexProgress),
     ) -> Result<(usize, usize, usize)> {
         self.commit_with_retry(|this| {
-            let rules = crate::rules::load_rules(&this.index_dir);
+            let rules = Arc::new(crate::rules::load_rules(&this.index_dir));
             let check_storage = this.storage_filter.overlaps_root(root);
             this.delete_tree(root)?;
             let mut indexed = 0usize;
@@ -616,8 +698,16 @@ impl IndexUpdater {
                 total: Some(total),
                 path: files.first().cloned().unwrap_or_default(),
             });
+            let is_artifact = |path: &Path| check_storage && this.storage_filter.is_artifact(path);
+            let wanted = files
+                .iter()
+                .filter(|path| !is_artifact(path))
+                .map(|path| (path.clone(), ocr_enabled))
+                .collect();
+            let threads = crate::read_ahead::thread_count(&rules, [root]);
+            let mut reads = read_files(wanted, &this.index_dir, &rules, threads);
             for (i, path) in files.iter().enumerate() {
-                if check_storage && this.storage_filter.is_artifact(path) {
+                if is_artifact(path) {
                     skipped += 1;
                 } else {
                     if (is_image(path) || is_pdf(path))
@@ -626,15 +716,10 @@ impl IndexUpdater {
                     {
                         touched_ocr_queue = true;
                     }
-                    let writer = this.writer_ref()?;
-                    match add_file_document_unchecked_storage(
-                        writer,
-                        &this.fields,
-                        path,
-                        &this.index_dir,
-                        &rules,
-                        ocr_enabled,
-                    )? {
+                    let Some(Ok((_, Some(read)))) = reads.next() else {
+                        unreachable!("没有停止信号，每个文件都会读");
+                    };
+                    match read.write(this.writer_ref()?, &this.fields, path, &this.index_dir)? {
                         AddOutcome::Indexed => indexed += 1,
                         AddOutcome::Skipped => skipped += 1,
                         AddOutcome::SkippedOversize => {
@@ -710,11 +795,7 @@ impl IndexUpdater {
                     Some(crate::meta::ensure_schema_version(&this.index_dir)?)
                 }
             };
-            let mut ignore_matchers: Vec<(
-                PathBuf,
-                crate::ignore_rules::IgnoreMatcher,
-                crate::meta::RootOptions,
-            )> = match meta_opt.as_ref() {
+            let mut ignore_matchers: Vec<RootMatcher> = match meta_opt.as_ref() {
                 Some(meta) => meta
                     .roots
                     .iter()
@@ -931,6 +1012,88 @@ mod tests {
             outcome.upserted, 1,
             "重开后的写入端应能正常完成一次增量提交"
         );
+        Ok(())
+    }
+
+    /// 几个线程同时读，写进索引的东西要跟逐个读完全一样。
+    #[test]
+    fn reading_in_parallel_gives_the_same_index() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .prefix("dowse-parallel-")
+            .tempdir()?;
+        for i in 0..200 {
+            let dir = root.path().join(format!("d{}", i % 9));
+            std::fs::create_dir_all(&dir)?;
+            let (name, text) = match i % 10 {
+                7 => (format!("f{i}.exe"), "not indexed".to_string()),
+                8 => (format!("f{i}.txt"), String::new()),
+                _ => (
+                    format!("f{i}.md"),
+                    format!("marker{i} {}", "x ".repeat(i * 50)),
+                ),
+            };
+            std::fs::write(dir.join(name), text)?;
+        }
+        let contents = |index_dir: &Path| -> Result<Vec<String>> {
+            let searcher = crate::Searcher::open(index_dir)?;
+            let mut found = Vec::new();
+            for i in 0..200 {
+                for hit in searcher.search(&format!("marker{i}"), 300)? {
+                    found.push(format!("{i} {} {}", hit.path, hit.snippet));
+                }
+            }
+            found.sort();
+            Ok(found)
+        };
+        let mut results = Vec::new();
+        for read_threads in [1, 8] {
+            let index_dir = tempfile::tempdir()?;
+            let rules = crate::IndexRules {
+                read_threads,
+                ..crate::IndexRules::default()
+            };
+            crate::rules::save_rules(index_dir.path(), &rules)?;
+            let stats = rebuild_index(index_dir.path(), root.path())?;
+            let rebuilt = contents(index_dir.path())?;
+            let outcome = IndexUpdater::open(index_dir.path())?.apply(&[PendingChange {
+                path: root.path().canonicalize()?,
+                op: PendingOp::UpsertTree,
+            }])?;
+            assert_eq!((stats.indexed, outcome.upserted), (160, 160));
+            results.push((
+                stats.skipped,
+                outcome.skipped,
+                rebuilt,
+                contents(index_dir.path())?,
+            ));
+        }
+        assert!(results[0].2.len() >= 160);
+        assert!(results[0] == results[1]);
+        Ok(())
+    }
+
+    /// 放弃一批时，正在读的文件在索引里要留着原来的内容。
+    #[test]
+    fn a_cancelled_batch_keeps_the_old_text() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let root = tempfile::Builder::new().prefix("dowse-cancel-").tempdir()?;
+        let file = root.path().join("note.md");
+        std::fs::write(&file, "oldmarker")?;
+        rebuild_index(index_dir.path(), root.path())?;
+        std::fs::write(&file, "newmarker")?;
+
+        let mut updater = IndexUpdater::open(index_dir.path())?;
+        let change = PendingChange {
+            path: file.canonicalize()?,
+            op: PendingOp::Upsert,
+        };
+        let cancelled = updater.apply_cancelable(&[change], Some(&AtomicBool::new(true)))?;
+        assert!(matches!(cancelled, ApplyResult::Cancelled));
+        updater.writer_mut()?.commit()?;
+
+        let searcher = crate::Searcher::open(index_dir.path())?;
+        assert_eq!(searcher.search("oldmarker", 10)?.len(), 1);
+        assert!(searcher.search("newmarker", 10)?.is_empty());
         Ok(())
     }
 

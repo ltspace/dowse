@@ -378,61 +378,100 @@ pub(crate) fn add_file_document_with(
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
 ) -> Result<AddOutcome> {
-    add_file_document_with_options(writer, fields, path, index_dir, rules, true)
-}
-
-/// 同 [`add_file_document_with`]，额外按根目录的 `ocr_enabled` 控制是否收录图片及
-/// 无原生文本层的扫描件 PDF（带原生文本层的 PDF 照常抽取索引）。
-pub(crate) fn add_file_document_with_options(
-    writer: &IndexWriter,
-    fields: &Fields,
-    path: &Path,
-    index_dir: &Path,
-    rules: &crate::rules::IndexRules,
-    ocr_enabled: bool,
-) -> Result<AddOutcome> {
     if crate::storage::is_storage_artifact(path, index_dir) {
         return Ok(AddOutcome::Skipped);
     }
-    add_file_document_unchecked_storage(writer, fields, path, index_dir, rules, ocr_enabled)
+    read_file(path, index_dir, rules, true).write(writer, fields, path, index_dir)
 }
 
-/// 同 [`add_file_document_with_options`]，但假设调用方已通过 [`crate::storage::StorageFilter`]
-/// 排除当前索引自身的存储产物，避免在数万文件的批量重建/补扫循环中重复执行 `canonicalize()`。
-pub(crate) fn add_file_document_unchecked_storage(
-    writer: &IndexWriter,
-    fields: &Fields,
+/// 建文档前从磁盘上读出来的东西。
+pub(crate) enum FileRead {
+    Skip(AddOutcome),
+    Document {
+        mtime: i64,
+        size: u64,
+        content: String,
+    },
+    /// 图片或扫描件，文字要靠 OCR。
+    NeedsOcr {
+        mtime: i64,
+        size: u64,
+    },
+}
+
+impl FileRead {
+    /// 写进索引（不 commit），需要 OCR 的顺便排队。
+    pub(crate) fn write(
+        self,
+        writer: &IndexWriter,
+        fields: &Fields,
+        path: &Path,
+        index_dir: &Path,
+    ) -> Result<AddOutcome> {
+        match self {
+            Self::Skip(outcome) => Ok(outcome),
+            // 图片：内容来自 OCR，可能是缓存命中的旧识别结果（全量重建索引时最常见），
+            // 也可能是刚发现、还没识别完的占位符（content 为空字符串，文件名先可搜，正文等
+            // 后台 worker 池处理完再回填）。
+            Self::NeedsOcr { mtime, size } => {
+                let queue = OcrQueue::for_index_dir(index_dir);
+                let content = queue.cached_content(path, mtime, size).unwrap_or_else(|| {
+                    queue.enqueue(path.to_path_buf(), mtime, size);
+                    String::new()
+                });
+                add_ocr_document_with_content(writer, fields, path, mtime, size, &content)?;
+                Ok(AddOutcome::Indexed)
+            }
+            Self::Document {
+                mtime,
+                size,
+                content,
+            } => {
+                if ocr::is_pdf(path) {
+                    // 若该路径此前曾作为无文本扫描件排进 OCR 队列、后被覆盖为带原生文本层的 PDF，清掉陈旧待处理项。
+                    OcrQueue::for_index_dir(index_dir).cancel_pending(path);
+                }
+                add_document_with_kind(writer, fields, path, mtime, size, "text", &content)?;
+                Ok(AddOutcome::Indexed)
+            }
+        }
+    }
+}
+
+/// 读一个文件，不碰索引和 OCR 队列，所以可以在任意线程上跑。按根目录的 `ocr_enabled`
+/// 控制是否收录图片及无原生文本层的扫描件 PDF（带原生文本层的 PDF 照常抽取索引）。
+///
+/// 假设调用方已通过 [`crate::storage::StorageFilter`] 排除当前索引自身的存储产物，避免在
+/// 数万文件的批量重建/补扫循环中重复执行 `canonicalize()`。
+pub(crate) fn read_file(
     path: &Path,
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
     ocr_enabled: bool,
-) -> Result<AddOutcome> {
+) -> FileRead {
+    let skip = FileRead::Skip(AddOutcome::Skipped);
     if crate::secret_guard::is_sensitive_path(path) || crate::cloud::is_symlink_path(path) {
-        return Ok(AddOutcome::Skipped);
+        return skip;
     }
     if crate::cloud::should_skip_path(path, rules) {
-        return Ok(AddOutcome::Skipped);
+        return skip;
     }
     if rules.is_path_ext_excluded(path) {
-        return Ok(AddOutcome::Skipped);
+        return skip;
     }
     if let Ok(canon) = path.canonicalize()
         && (crate::secret_guard::is_sensitive_path(&canon)
             || crate::storage::is_storage_artifact(&canon, index_dir))
     {
-        return Ok(AddOutcome::Skipped);
+        return skip;
     }
     if ocr::is_image(path) {
         if !ocr_enabled {
-            return Ok(AddOutcome::Skipped);
+            return skip;
         }
         // 图片走 OCR，体积上限是另一套（ocr::MAX_IMAGE_BYTES），超限按普通跳过
         // 计，不并进文本抽取的"因体积超限跳过"统计。
-        return Ok(if add_image_document(writer, fields, path, index_dir)? {
-            AddOutcome::Indexed
-        } else {
-            AddOutcome::Skipped
-        });
+        return read_image(path);
     }
 
     let Some(content) = extract_text_with(path, rules) else {
@@ -443,115 +482,76 @@ pub(crate) fn add_file_document_unchecked_storage(
             && let Some((_, size)) = file_stat(path)
             && size > crate::extract::max_bytes_for_path(path, rules)
         {
-            return Ok(AddOutcome::SkippedOversize);
+            return FileRead::Skip(AddOutcome::SkippedOversize);
         }
         // 体积未超限但抽不出文本层的 PDF（常见于纯图片扫描件），在启用 OCR 时回落到系统离线 OCR 队列：
         // 先写 `kind = "text"` / `ext = "pdf"` 占位文档保证文件名即刻可搜，正文由后台 OCR 回填。
         if ocr::is_pdf(path) && ocr_enabled {
-            return add_scanned_pdf_document(writer, fields, path, index_dir, rules);
+            return read_scanned_pdf(path, rules);
         }
-        return Ok(AddOutcome::Skipped);
+        return skip;
     };
-    if ocr::is_pdf(path) {
-        // 若该路径此前曾作为无文本扫描件排进 OCR 队列、后被覆盖为带原生文本层的 PDF，清掉陈旧待处理项。
-        OcrQueue::for_index_dir(index_dir).cancel_pending(path);
-    }
     let (mtime, size) = file_stat(path).unwrap_or((0, 0));
-
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-
-    // path_text 是 path 的分词镜像（专供 `path:` 查询），值和 path 完全相同，
-    // 只是走 jieba 分词、不落 STORED；绑一次字符串两处共用，别求两遍。
-    let path_str = path.to_string_lossy().into_owned();
-    writer.add_document(doc!(
-        fields.path => path_str.clone(),
-        fields.name => name.clone(),
-        fields.ext => ext,
-        fields.content => content.clone(),
-        fields.mtime => mtime,
-        fields.size => size,
-        // 文本抽取管线产出 "text"；图片走 add_image_document_with_content，写 "image"。
-        fields.kind => "text",
-        fields.path_text => path_str,
-        fields.name_chars => name.clone(),
-        fields.content_chars => content.clone(),
-        fields.name_prefixes => name,
-        fields.content_prefixes => content,
-    ))?;
-    Ok(AddOutcome::Indexed)
+    FileRead::Document {
+        mtime,
+        size,
+        content,
+    }
 }
 
-/// 图片文档：内容来自 OCR，可能是缓存命中的旧识别结果（全量重建索引时最常见），
-/// 也可能是刚发现、还没识别完的占位符（content 为空字符串，文件名先可搜，正文等
-/// 后台 worker 池处理完再回填）。全量重建和增量更新（watch/reconcile 触发的
-/// upsert）都走这一处，跟文本文档的建文档逻辑是同一层级的姊妹函数。
-///
 /// 单文件超过 OCR 体积上限时整篇跳过（不占位、不入 OCR 队列），跟文本文件超限
 /// 时 `extract_text` 返回 None 被跳过是同一语义。
-fn add_image_document(
-    writer: &IndexWriter,
-    fields: &Fields,
-    path: &Path,
-    index_dir: &Path,
-) -> Result<bool> {
-    let Some((mtime, size)) = file_stat(path) else {
-        return Ok(false);
-    };
-    if size > ocr::MAX_IMAGE_BYTES {
-        return Ok(false);
+fn read_image(path: &Path) -> FileRead {
+    match file_stat(path) {
+        Some((mtime, size)) if size <= ocr::MAX_IMAGE_BYTES => FileRead::NeedsOcr { mtime, size },
+        _ => FileRead::Skip(AddOutcome::Skipped),
     }
-
-    let queue = OcrQueue::for_index_dir(index_dir);
-    let content = match queue.cached_content(path, mtime, size) {
-        Some(cached) => cached,
-        None => {
-            queue.enqueue(path.to_path_buf(), mtime, size);
-            String::new()
-        }
-    };
-
-    add_ocr_document_with_content(writer, fields, path, mtime, size, &content)?;
-    Ok(true)
 }
 
-/// 扫描件 PDF 文档：无原生文本层时走与图片同款的 OCR 缓存查询 + 占位入队逻辑，
+/// 扫描件 PDF：无原生文本层时走与图片同款的 OCR 缓存查询 + 占位入队逻辑，
 /// 但索引里的 `fields.kind` 保持 `"text"`、`fields.ext` 为 `"pdf"`，确保 `ext:pdf`
 /// 和文档类（`doc`）筛选器照常命中它。
-fn add_scanned_pdf_document(
-    writer: &IndexWriter,
-    fields: &Fields,
-    path: &Path,
-    index_dir: &Path,
-    rules: &crate::rules::IndexRules,
-) -> Result<AddOutcome> {
-    let Some((mtime, size)) = file_stat(path) else {
-        return Ok(AddOutcome::Skipped);
-    };
-    if size == 0 {
-        return Ok(AddOutcome::Skipped);
-    }
-    if size > rules.max_file_bytes() {
-        return Ok(AddOutcome::SkippedOversize);
-    }
-
-    let queue = OcrQueue::for_index_dir(index_dir);
-    let content = match queue.cached_content(path, mtime, size) {
-        Some(cached) => cached,
-        None => {
-            queue.enqueue(path.to_path_buf(), mtime, size);
-            String::new()
+fn read_scanned_pdf(path: &Path, rules: &crate::rules::IndexRules) -> FileRead {
+    match file_stat(path) {
+        Some((mtime, size)) if size > 0 => {
+            if size > rules.max_file_bytes() {
+                FileRead::Skip(AddOutcome::SkippedOversize)
+            } else {
+                FileRead::NeedsOcr { mtime, size }
+            }
         }
-    };
+        _ => FileRead::Skip(AddOutcome::Skipped),
+    }
+}
 
-    add_ocr_document_with_content(writer, fields, path, mtime, size, &content)?;
-    Ok(AddOutcome::Indexed)
+/// 扫描件 `.pdf` 记作 `"text"`（保持文档属性一致），其余图片扩展名记作 `"image"`。
+fn ocr_kind(path: &Path) -> &'static str {
+    if ocr::is_pdf(path) { "text" } else { "image" }
+}
+
+/// 多线程读一批 `(文件, 是否 OCR)`，按顺序返回结果。
+pub(crate) fn read_files(
+    files: Vec<(PathBuf, bool)>,
+    index_dir: &Path,
+    rules: &std::sync::Arc<crate::rules::IndexRules>,
+    threads: usize,
+) -> impl Iterator<Item = Result<(PathBuf, Option<FileRead>), crate::read_ahead::Stopped>> + use<> {
+    let index_dir = index_dir.to_path_buf();
+    let (cost_rules, rules) = (rules.clone(), rules.clone());
+    crate::read_ahead::ReadAhead::new(
+        files
+            .into_iter()
+            .map(|(path, ocr_enabled)| (path.clone(), Some((path, ocr_enabled)))),
+        threads,
+        None,
+        move |(path, _): &(PathBuf, bool)| crate::read_ahead::memory_cost(path, &cost_rules),
+        move || {
+            let (index_dir, rules) = (index_dir.clone(), rules.clone());
+            move |(path, ocr_enabled): (PathBuf, bool)| {
+                read_file(&path, &index_dir, &rules, ocr_enabled)
+            }
+        },
+    )
 }
 
 /// 用已知内容（OCR worker 识别完的最终结果，或者上面缓存命中的旧结果）直接建一篇
@@ -566,6 +566,20 @@ pub(crate) fn add_ocr_document_with_content(
     size: u64,
     content: &str,
 ) -> Result<()> {
+    add_document_with_kind(writer, fields, path, mtime, size, ocr_kind(path), content)
+}
+
+/// 写一篇文档，除正文和 `kind` 外的字段都从路径推出。
+#[allow(clippy::too_many_arguments)]
+fn add_document_with_kind(
+    writer: &IndexWriter,
+    fields: &Fields,
+    path: &Path,
+    mtime: i64,
+    size: u64,
+    kind: &str,
+    content: &str,
+) -> Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -574,9 +588,8 @@ pub(crate) fn add_ocr_document_with_content(
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let kind = if ocr::is_pdf(path) { "text" } else { "image" };
 
-    // path_text：path 的分词镜像，值同 path，专供 `path:` 查询（见文本文档那处说明）。
+    // path_text：path 的分词镜像，值同 path，只是走 jieba 分词、不落 STORED，专供 `path:` 查询。
     let path_str = path.to_string_lossy().into_owned();
     writer.add_document(doc!(
         fields.path => path_str.clone(),
@@ -1073,15 +1086,16 @@ fn rebuild_index_attempt(
             .unwrap_or_default(),
     });
 
-    for (path, ocr_enabled) in files {
-        match add_file_document_unchecked_storage(
-            &writer,
-            &fields,
-            &path,
-            index_dir,
-            rules,
-            ocr_enabled,
-        )? {
+    let threads = crate::read_ahead::thread_count(
+        rules,
+        plans.iter().filter(|p| p.online).map(|p| p.path.as_path()),
+    );
+    for read in read_files(files, index_dir, rules, threads) {
+        let (path, read) = read.expect("没有停止信号就不会中断");
+        match read
+            .expect("每个文件都要读")
+            .write(&writer, &fields, &path, index_dir)?
+        {
             AddOutcome::Indexed => indexed += 1,
             // 超限跳过既计入总跳过数，也单独累加一份明细。
             AddOutcome::Skipped => skipped += 1,

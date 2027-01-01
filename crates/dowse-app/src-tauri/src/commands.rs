@@ -874,6 +874,7 @@ pub fn get_rules() -> Result<dowse::IndexRules, String> {
 /// 新规则不会立刻生效（见 `dowse::rules` 模块文档"改规则后需重建索引才
 /// 完全生效"），要不要立刻重建交给用户在面板上点"立即重建"决定。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn set_rules(
     exclude_dirs: Vec<String>,
     exclude_exts: Option<Vec<String>>,
@@ -882,6 +883,7 @@ pub fn set_rules(
     max_text_file_mb: Option<u64>,
     skip_cloud_placeholders: Option<bool>,
     respect_gitignore: Option<bool>,
+    read_threads: Option<u64>,
 ) -> Result<dowse::IndexRules, String> {
     let dir = crate::config::index_dir().map_err(|e| e.to_string())?;
     let existing = dowse::load_rules(&dir);
@@ -896,6 +898,7 @@ pub fn set_rules(
         skip_cloud_placeholders: skip_cloud_placeholders
             .unwrap_or(existing.skip_cloud_placeholders),
         respect_gitignore: respect_gitignore.unwrap_or(existing.respect_gitignore),
+        read_threads: read_threads.unwrap_or(existing.read_threads),
     };
     rules.normalize();
     dowse::save_rules(&dir, &rules).map_err(|e| e.to_string())?;

@@ -188,6 +188,9 @@ enum RulesAction {
         /// 超限纯文本/代码/数据文件仅索引开头多少 KB（默认 32；传 0 关闭头部截取、直接跳过）
         #[arg(long = "head-only-text-kb")]
         head_only_text_kb: Option<u64>,
+        /// 同时读几个文件（默认 0，按 CPU 和硬盘类型自动决定；传 1 逐个读）
+        #[arg(long = "read-threads")]
+        read_threads: Option<u64>,
         /// 是否跳过未下载到本地的云盘占位文件（true/false）
         #[arg(long = "skip-cloud", action = ArgAction::Set)]
         skip_cloud: Option<bool>,
@@ -1289,6 +1292,7 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             max_file_mb,
             max_text_file_mb,
             head_only_text_kb,
+            read_threads,
             skip_cloud,
             respect_gitignore,
         } => {
@@ -1318,6 +1322,9 @@ fn rules_cmd(action: RulesAction) -> Result<()> {
             }
             if let Some(head_only_text_kb) = head_only_text_kb {
                 rules.head_only_text_kb = head_only_text_kb;
+            }
+            if let Some(read_threads) = read_threads {
+                rules.read_threads = read_threads;
             }
             if let Some(skip_cloud) = skip_cloud {
                 rules.skip_cloud_placeholders = skip_cloud;
@@ -1398,6 +1405,7 @@ fn apply_loaded_preset(index_dir: &Path, preset: &RulePreset, merge: bool) -> Re
         merge_rules(&current, &preset.rules)
     } else {
         let mut r = preset.rules.clone();
+        r.read_threads = load_rules(index_dir).read_threads;
         r.normalize();
         r
     };
@@ -1466,6 +1474,11 @@ fn print_rules(rules: &IndexRules) {
             "{}",
             tr!("  超限纯文本处理: 仅索引前 {} KB", rules.head_only_text_kb)
         );
+    }
+    if rules.read_threads == 0 {
+        println!("{}", tr_str("  同时读取文件数: 自动"));
+    } else {
+        println!("{}", tr!("  同时读取文件数: {}", rules.read_threads));
     }
     println!(
         "{}",
