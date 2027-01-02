@@ -16,6 +16,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Faster OCR of small images**: dowse notes which images are being recognized, so that one that crashes it is not retried forever. It waited for the disk each time that note changed, twice per image, while the other OCR threads waited too. It no longer waits: the note still survives a crash of dowse, but may be lost in a power cut. Recognizing 1,500 icons took 8.4 seconds instead of 16.
+- **File type filters no longer change the order of results**: With a filter covering several extensions, such as **Docs** or `--ext md,txt`, files with the rarest extension were moved to the top, however weak the match. The filter now only selects files.
 
 ## [1.6.0] - 2027-01-02
 

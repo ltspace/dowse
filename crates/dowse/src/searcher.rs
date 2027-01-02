@@ -1654,6 +1654,7 @@ impl Searcher {
     }
 
     /// 构造扩展名分组过滤查询（自动裁剪空白、剥除前导 `.` 并转小写；无有效扩展名时返回 `None`）。
+    /// 0 权重过滤，不干扰 BM25 打分。
     pub(crate) fn build_ext_group_query(&self, exts: &[&str]) -> Option<Box<dyn Query>> {
         let ext_should: Vec<(Occur, Box<dyn Query>)> = exts
             .iter()
@@ -1672,7 +1673,10 @@ impl Searcher {
         if ext_should.is_empty() {
             None
         } else {
-            Some(Box::new(BooleanQuery::new(ext_should)))
+            Some(Box::new(BoostQuery::new(
+                Box::new(BooleanQuery::new(ext_should)),
+                0.0,
+            )))
         }
     }
 
@@ -4383,6 +4387,40 @@ mod tests {
             "文档分组应该命中 .md 和 .txt 两篇: {:?}",
             doc_hits.iter().map(|h| &h.path).collect::<Vec<_>>()
         );
+        Ok(())
+    }
+
+    /// 扩展名分组只是过滤条件：组里较少见的扩展名不能因为 IDF 高就排到前面。
+    #[test]
+    fn ext_group_filter_does_not_change_the_ranking() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let target_dir = tempfile::Builder::new().prefix("dowse-test-").tempdir()?;
+        for i in 0..20 {
+            std::fs::write(
+                target_dir.path().join(format!("note{i}.md")),
+                "budget ".repeat(8),
+            )?;
+        }
+        // 唯一的 .txt：正文很长，只提到一次。
+        std::fs::write(
+            target_dir.path().join("long.txt"),
+            format!("budget {}", "filler ".repeat(3000)),
+        )?;
+
+        crate::rebuild_index(index_dir.path(), target_dir.path())?;
+        let searcher = Searcher::open(index_dir.path())?;
+        let search = |exts: Option<&[&str]>| -> Result<Vec<(String, f32)>> {
+            Ok(searcher
+                .search_advanced("budget", 50, exts, SortMode::Relevance)?
+                .into_iter()
+                .map(|hit| (hit.path, hit.score))
+                .collect())
+        };
+
+        let unfiltered = search(None)?;
+        assert_eq!(unfiltered.len(), 21);
+        assert!(unfiltered[20].0.ends_with("long.txt"));
+        assert_eq!(search(Some(&["md", "txt"]))?, unfiltered);
         Ok(())
     }
 
