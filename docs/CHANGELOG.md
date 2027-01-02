@@ -16,6 +16,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Faster OCR of small images**: dowse notes which images are being recognized, so that one that crashes it is not retried forever. It waited for the disk each time that note changed, twice per image, while the other OCR threads waited too. It no longer waits: the note still survives a crash of dowse, but may be lost in a power cut. Recognizing 1,500 icons took 8.4 seconds instead of 16.
+- **Faster indexing and searches**: Splitting text into words looked up the writing system of every character, even in text without Chinese, Japanese or Korean. Indexing source code now takes about 45% less time, and searches that find large files are 3 to 5 times faster. Results are the same.
 
 ## [1.6.0] - 2027-01-02
 
