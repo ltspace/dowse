@@ -76,7 +76,7 @@ pub struct IndexRules {
     /// 单文件体积上限（MB）。超过上限的文件不抽取、跳过。
     #[serde(default = "default_max_file_mb")]
     pub max_file_mb: u64,
-    /// 纯文本/代码/数据类文件的独立体积上限（MB，含内建 `TEXT_EXTS`、无扩展名文本与
+    /// 纯文本/代码/数据类文件的独立体积上限（MB，含内建文本扩展名、无扩展名文本与
     /// `extra_text_exts`）。设为 `None`（或 `0`）表示跟随 `max_file_mb`；设置较小值
     /// （如 `2` MB）可挡住代码仓里巨大的临时 CSV/JSON/HTML/日志，同时不影响大 PDF。
     #[serde(default)]
