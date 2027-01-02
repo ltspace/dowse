@@ -54,6 +54,15 @@ const LANGUAGES: &[(&str, &[&str])] = &[
     ("Julia", &["jl"]),
     ("Fortran", &["f90", "f95", "f03", "f08", "for"]),
     ("Pascal / Delphi", &["pas", "dpr", "lpr"]),
+    // `.srw` / `.srf` 也是三星 / 索尼的 RAW 照片：照片里有 NUL，抽取时会被当成二进制跳过。
+    // `.pbl` 是二进制库，不收。
+    (
+        "PowerBuilder",
+        &[
+            "sra", "srd", "srf", "srj", "srm", "srp", "srq", "srs", "sru", "srw", "srx", "pbt",
+            "pbw", "pbg", "pbr",
+        ],
+    ),
     ("Ada", &["adb", "ads"]),
     ("COBOL", &["cob", "cbl", "cpy"]),
     ("Haskell", &["hs", "lhs"]),
@@ -275,7 +284,7 @@ mod tests {
             }
         }
         // 这些扩展名也用于二进制文件，不能默认收录。
-        for ext in ["vhd", "dfm", "plist", "exe", "bak"] {
+        for ext in ["vhd", "dfm", "plist", "exe", "bak", "pbl"] {
             assert!(!is_text(ext), "{ext}");
         }
     }
