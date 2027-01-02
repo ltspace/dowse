@@ -714,7 +714,9 @@ mod mp4 {
         let runs: Vec<(u64, u64)> = stsc
             .get(8..)
             .unwrap_or_default()
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|r| (be_uint(&r[..4]), be_uint(&r[4..8])))
             .collect();
 
