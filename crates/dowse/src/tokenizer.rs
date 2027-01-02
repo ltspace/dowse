@@ -26,26 +26,32 @@ use crate::fold::{cluster_len, is_combining_accent, is_word_char, push_folded, p
 /// Tantivy 的正则自动机，不让超长 URL/哈希制造二次方级别的索引膨胀。
 pub(crate) const AUTOCOMPLETE_MAX_PREFIX_CHARS: usize = 64;
 
+/// 这个码点之前没有汉字、假名或谚文（谚文字母从 U+1100 开始）。查 script 表是二分查找，
+/// 而切词对每个字符都要判定，先按码点排除西文能省下切词的大部分时间。
+const FIRST_CJK: char = '\u{1100}';
+
 /// autocomplete 使用的 CJK script 判定，对齐 Lucene CJKBigramFilter 覆盖的
 /// Han / Hiragana / Katakana / Hangul，而不是手写几个迟早漏掉的码点区间。
 pub(crate) fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch.script(),
-        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
-    )
+    ch >= FIRST_CJK
+        && matches!(
+            ch.script(),
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
+        )
 }
 
 /// 主相关性字段只有 Han 交给 jieba；日文假名和韩文谚文在 `MixedTokenizer` 中按单字符切分，
 /// 与 `CjkCharTokenizer` 逐字口径保持一致，避免整句假名/谚文黏连成巨型单 token。
 fn is_jieba_han(ch: char) -> bool {
-    ch.script() == Script::Han
+    ch >= FIRST_CJK && ch.script() == Script::Han
 }
 
 fn is_non_han_cjk(ch: char) -> bool {
-    matches!(
-        ch.script(),
-        Script::Hiragana | Script::Katakana | Script::Hangul
-    )
+    ch >= FIRST_CJK
+        && matches!(
+            ch.script(),
+            Script::Hiragana | Script::Katakana | Script::Hangul
+        )
 }
 
 /// 带变音符号的词以哪种写法输出。
@@ -591,6 +597,20 @@ mod tests {
             out.push(stream.token().clone());
         }
         out
+    }
+
+    #[test]
+    fn no_cjk_character_before_the_shortcut() {
+        for ch in '\0'..FIRST_CJK {
+            assert!(
+                !matches!(
+                    ch.script(),
+                    Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
+                ),
+                "{ch:?}"
+            );
+        }
+        assert!(is_cjk(FIRST_CJK));
     }
 
     #[test]
