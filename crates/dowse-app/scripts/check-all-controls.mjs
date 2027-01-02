@@ -781,12 +781,12 @@ await withBrowser(async (client, baseUrl) => {
 	);
 	await evaluate(
 		client,
-		`Array.from(document.querySelector('.root-row').querySelectorAll('button.opt-pill')).find(b => b.textContent.trim() === 'Subtitles').click()`
+		`Array.from(document.querySelector('.root-row').querySelectorAll('button.opt-pill')).find(b => b.textContent.trim() === 'Media').click()`
 	);
 	await waitFor(
 		client,
 		`window.__screenshotCommands.some(c => c.command === 'set_indexed_root_options' && c.args?.mediaTextEnabled === true && c.args?.ocrEnabled === null) && !document.querySelector('button.save').disabled`,
-		'per-root subtitles toggle is off by default and turns on alone'
+		'per-root media text toggle is off by default and turns on alone'
 	);
 
 	// Single-root Rebuild & Remove

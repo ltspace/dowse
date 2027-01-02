@@ -51,7 +51,7 @@ enum Command {
         /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
-        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        /// 是否读取该根目录下视频里的字幕和 MP3 的标签（true/false，默认关闭）
         #[arg(long, action = ArgAction::Set)]
         media_text: Option<bool>,
         /// 确认覆盖已有多根目录全局索引或允许将临时目录写入全局索引
@@ -69,7 +69,7 @@ enum Command {
         /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
-        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        /// 是否读取该根目录下视频里的字幕和 MP3 的标签（true/false，默认关闭）
         #[arg(long, action = ArgAction::Set)]
         media_text: Option<bool>,
     },
@@ -139,7 +139,7 @@ enum Command {
 enum RootsAction {
     /// 列出所有已注册根目录及其当前生效策略
     List,
-    /// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关
+    /// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 媒体文字开关
     Set {
         /// 已注册的根目录路径
         dir: PathBuf,
@@ -149,7 +149,7 @@ enum RootsAction {
         /// 是否启用离线 OCR（true/false）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
-        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        /// 是否读取该根目录下视频里的字幕和 MP3 的标签（true/false，默认关闭）
         #[arg(long, action = ArgAction::Set)]
         media_text: Option<bool>,
         /// 更新策略后立即对该根目录跑一次增量对账（清理被关停的 OCR 图片或补入新放行文件）
@@ -523,7 +523,7 @@ fn main() -> Result<()> {
                 println!(
                     "{}",
                     tr!(
-                        "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}",
+                        "根目录策略: .gitignore={}, 离线 OCR={}, 媒体文字={}",
                         flag_cn(root_opts.effective_respect_gitignore(&rules)),
                         flag_cn(root_opts.effective_ocr_enabled()),
                         flag_cn(root_opts.effective_media_text_enabled())
@@ -687,7 +687,7 @@ fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
         println!(
             "{}",
             tr!(
-                "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}",
+                "根目录策略: .gitignore={}, 离线 OCR={}, 媒体文字={}",
                 flag_cn(opts.effective_respect_gitignore(&rules)),
                 flag_cn(opts.effective_ocr_enabled()),
                 flag_cn(opts.effective_media_text_enabled())
@@ -855,7 +855,7 @@ fn status() -> Result<()> {
                 display_path(&r.to_string_lossy()),
                 flag_cn(opts.effective_respect_gitignore(&status.rules)),
                 flag_cn(opts.effective_ocr_enabled()),
-                tr_str("视频字幕"),
+                tr_str("媒体文字"),
                 flag_cn(opts.effective_media_text_enabled())
             );
         }
@@ -1101,7 +1101,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                     display_path(&r.to_string_lossy()),
                     flag_cn(opts.effective_respect_gitignore(&status.rules)),
                     flag_cn(opts.effective_ocr_enabled()),
-                    tr_str("视频字幕"),
+                    tr_str("媒体文字"),
                     flag_cn(opts.effective_media_text_enabled())
                 );
             }
@@ -1145,7 +1145,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
             println!(
                 "{}",
                 tr!(
-                    "已更新根目录策略: {}  [.gitignore={}, OCR={}, 视频字幕={}]",
+                    "已更新根目录策略: {}  [.gitignore={}, OCR={}, 媒体文字={}]",
                     display_path(&matched.to_string_lossy()),
                     flag_cn(updated.effective_respect_gitignore(&rules)),
                     flag_cn(updated.effective_ocr_enabled()),

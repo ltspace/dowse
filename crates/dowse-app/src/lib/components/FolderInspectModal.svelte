@@ -25,7 +25,7 @@
 	let currentDir = $state('');
 	let respectGitignoreOverride = $state<boolean | null>(null);
 	let ocrEnabledOverride = $state<boolean | null>(null);
-	/// 读视频字幕不影响预检统计，切换时不用重新预检。
+	/// 读媒体文字不影响预检统计，切换时不用重新预检。
 	let mediaTextEnabled = $state(false);
 	let result = $state<InspectFolderResult | null>(null);
 	let loading = $state(true);

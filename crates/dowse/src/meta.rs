@@ -61,7 +61,7 @@ pub struct RootOptions {
     /// `None` 表示默认开启；设为 `Some(false)` 可在纯代码仓完全跳过图片与扫描件 OCR。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_enabled: Option<bool>,
-    /// 是否读取该根目录下视频里的字幕。`None` 表示默认关闭：没有字幕索引的 MKV 要整个扫一遍，
+    /// 是否读取该根目录下视频里的字幕和 MP3 的标签。`None` 表示默认关闭：没有字幕索引的 MKV 要整个扫一遍，
     /// 机械硬盘上很慢。文件名始终可搜，不受这个开关影响。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_text_enabled: Option<bool>,
@@ -78,7 +78,7 @@ impl RootOptions {
         self.ocr_enabled.unwrap_or(true)
     }
 
-    /// 解析该根目录是否读取视频里的字幕（默认关闭）。
+    /// 解析该根目录是否读取视频里的字幕和 MP3 的标签（默认关闭）。
     pub fn effective_media_text_enabled(&self) -> bool {
         self.media_text_enabled.unwrap_or(false)
     }
