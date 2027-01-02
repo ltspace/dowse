@@ -50,9 +50,9 @@ msgstr "Le dossier cible n'existe pas"
 msgid "索引目标: {}"
 msgstr "Dossier à indexer : {}"
 
-#. English: Folder options: .gitignore={}, offline OCR={}, video subtitles={}
-msgid "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}"
-msgstr "Options du dossier : .gitignore={}, OCR hors ligne={}, sous-titres des vidéos={}"
+#. English: Folder options: .gitignore={}, offline OCR={}, media text={}
+msgid "根目录策略: .gitignore={}, 离线 OCR={}, 媒体文字={}"
+msgstr "Options du dossier : .gitignore={}, OCR hors ligne={}, texte des médias={}"
 
 #. English:   Processed {}/{} files…
 msgid "  已处理 {}/{} 个文件…"
@@ -254,9 +254,9 @@ msgstr "Impossible de lire les dossiers enregistrés. Lancez d'abord `dowse inde
 msgid "目录 {} 不是已注册的索引根"
 msgstr "{} n'est pas un dossier enregistré"
 
-#. English: Folder options updated: {}  [.gitignore={}, OCR={}, video subtitles={}]
-msgid "已更新根目录策略: {}  [.gitignore={}, OCR={}, 视频字幕={}]"
-msgstr "Options du dossier mises à jour : {}  [.gitignore={}, OCR={}, sous-titres des vidéos={}]"
+#. English: Folder options updated: {}  [.gitignore={}, OCR={}, media text={}]
+msgid "已更新根目录策略: {}  [.gitignore={}, OCR={}, 媒体文字={}]"
+msgstr "Options du dossier mises à jour : {}  [.gitignore={}, OCR={}, texte des médias={}]"
 
 #. English: Sync done: {} added / {} updated / {} removed
 msgid "对账完成: 新增 {} / 更新 {} / 清理 {}"
@@ -1446,9 +1446,9 @@ msgstr "Voir ou modifier les options des dossiers enregistrés (.gitignore / OCR
 msgid "列出所有已注册根目录及其当前生效策略"
 msgstr "Lister les dossiers enregistrés et leurs options actuelles"
 
-#. English: Change the .gitignore / offline OCR / video subtitles options of a registered folder
-msgid "更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关"
-msgstr "Modifier les options .gitignore / OCR hors ligne / sous-titres des vidéos d'un dossier enregistré"
+#. English: Change the .gitignore / offline OCR / media text options of a registered folder
+msgid "更新指定已注册根目录的 `.gitignore` / 离线 OCR / 媒体文字开关"
+msgstr "Modifier les options .gitignore / OCR hors ligne / texte des médias d'un dossier enregistré"
 
 #. English: Path of the registered folder
 msgid "已注册的根目录路径"
@@ -1762,10 +1762,10 @@ msgstr "Intervalle de sauvegarde pendant la synchronisation des dossiers, en min
 msgid "  视频/音频(仅名称): {} 个 ({})"
 msgstr "  Vidéos/audio (noms seulement) : {} ({})"
 
-#. English: video subtitles
-msgid "视频字幕"
-msgstr "sous-titres des vidéos"
+#. English: media text
+msgid "媒体文字"
+msgstr "texte des médias"
 
-#. English: Read the subtitles inside videos in this folder (true/false, off by default)
-msgid "是否读取该根目录下视频里的字幕（true/false，默认关闭）"
-msgstr "Lire les sous-titres contenus dans les vidéos de ce dossier (true/false, désactivé par défaut)"
+#. English: Read video subtitles and MP3 tags in this folder (true/false, off by default)
+msgid "是否读取该根目录下视频里的字幕和 MP3 的标签（true/false，默认关闭）"
+msgstr "Lire les sous-titres des vidéos et les tags des MP3 de ce dossier (true/false, désactivé par défaut)"

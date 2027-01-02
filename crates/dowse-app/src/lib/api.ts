@@ -113,7 +113,7 @@ export function addRoot(
 	});
 }
 
-/// 更新已注册根目录的 `.gitignore` / OCR / 视频字幕开关并立即做单根增量对账。
+/// 更新已注册根目录的 `.gitignore` / OCR / 媒体文字开关并立即做单根增量对账。
 export function setIndexedRootOptions(
 	dir: string,
 	options: FolderOptions

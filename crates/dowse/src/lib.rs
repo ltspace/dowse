@@ -78,6 +78,7 @@ extern crate self as dowse;
 
 #[macro_use]
 mod tr;
+mod audio_tags;
 mod cloud;
 mod cursor;
 pub mod diag;

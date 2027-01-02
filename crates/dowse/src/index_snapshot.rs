@@ -59,7 +59,7 @@ pub(crate) struct IndexSnapshot {
     searcher: Searcher,
     fields: Fields,
     files: HashMap<PathId, IndexedFile>,
-    /// 读过字幕的视频。
+    /// 读过里面文字的视频和音频。
     media_text_read: HashSet<DocAddress>,
 }
 
@@ -159,7 +159,7 @@ impl IndexSnapshot {
         Ok(paths)
     }
 
-    /// 收录这个视频时读过里面的字幕。
+    /// 收录这个视频或音频时读过里面的文字。
     pub(crate) fn media_text_read(&self, address: DocAddress) -> bool {
         self.media_text_read.contains(&address)
     }

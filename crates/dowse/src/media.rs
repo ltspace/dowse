@@ -47,14 +47,18 @@ pub(crate) fn parent_dirs_text(path: &Path) -> String {
 /// 这个文件的文字该不该读：根目录开启了，而且是支持的格式。
 pub(crate) fn wants_text(path: &Path, opts: RootOptions) -> bool {
     opts.effective_media_text_enabled()
-        && crate::subtitles::may_have_subtitles(path)
+        && (crate::subtitles::may_have_subtitles(path) || crate::audio_tags::may_have_tags(path))
         // 打开云端占位文件会把整个视频下载回来。
         && !crate::cloud::is_cloud_placeholder_path(path)
 }
 
-/// 视频里的字幕；没有就是空串，打不开返回 `None`。
+/// 视频里的字幕或 MP3 的标签；没有就是空串，打不开返回 `None`。
 pub(crate) fn read_text(path: &Path) -> Option<String> {
-    crate::subtitles::extract(path)
+    if crate::audio_tags::may_have_tags(path) {
+        crate::audio_tags::extract(path)
+    } else {
+        crate::subtitles::extract(path)
+    }
 }
 
 #[cfg(test)]

@@ -386,7 +386,7 @@ pub(crate) fn add_file_document_with(
     read_file(path, index_dir, rules, Default::default()).write(writer, fields, path, index_dir)
 }
 
-/// `kind` 字段的第二个值，标记读过字幕的视频。对账靠它找出开关变了之后要重读的文件，
+/// `kind` 字段的第二个值，标记读过里面文字的视频和音频。对账靠它找出开关变了之后要重读的文件，
 /// 不用去解压正文。
 pub(crate) const MEDIA_TEXT_READ: &str = "media-text";
 
@@ -398,7 +398,7 @@ pub(crate) enum FileRead {
         size: u64,
         kind: &'static str,
         content: String,
-        /// 读过视频里的字幕（不管有没有），见 [`MEDIA_TEXT_READ`]。
+        /// 读过视频里的字幕或 MP3 的标签（不管有没有），见 [`MEDIA_TEXT_READ`]。
         media_text_read: bool,
     },
     /// 图片或扫描件，文字要靠 OCR。
@@ -491,7 +491,7 @@ pub(crate) fn read_file(
     }
 
     if let Some(kind) = media_kind(path, rules) {
-        // 最多读出里面的字幕，不整个读进来，所以不受体积上限约束。
+        // 最多读出里面的字幕或标签，不整个读进来，所以不受体积上限约束。
         let Some((mtime, size)) = file_stat(path).filter(|(_, size)| *size > 0) else {
             return skip;
         };

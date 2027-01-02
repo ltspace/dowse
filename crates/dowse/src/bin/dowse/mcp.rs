@@ -202,7 +202,7 @@ pub struct RecentFilesParams {
     #[serde(default, deserialize_with = "deserialize_opt_csv_or_seq")]
     pub ext: Option<String>,
     /// 按索引记录种类过滤：`"image"` 仅看截图与图片（含离线 OCR 文字摘录），`"text"` 仅看文档/代码/PDF/Office，
-    /// `"video"` / `"audio"` 仅看视频 / 音频（索引了文件名、所在目录名，以及开启后的视频字幕），
+    /// `"video"` / `"audio"` 仅看视频 / 音频（索引了文件名、所在目录名，以及开启后的视频字幕和 MP3 标签），
     /// 省略或传 `"all"` 表示全部
     pub kind: Option<String>,
     /// 将结果严格限定在该目录（含子目录）内部，如 `"C:/Users/me/Pictures/Screenshots"`；不需要限定请省略
@@ -422,7 +422,7 @@ pub struct RootConfigOut {
     pub respect_gitignore: bool,
     /// 该根目录是否启用离线 OCR
     pub ocr_enabled: bool,
-    /// 该根目录是否读取视频里的字幕；为 `false` 时视频只能按文件名和目录名搜到
+    /// 该根目录是否读取视频里的字幕和 MP3 的标签；为 `false` 时视频和音频只能按文件名和目录名搜到
     pub media_text_enabled: bool,
 }
 

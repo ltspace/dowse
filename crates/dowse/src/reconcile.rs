@@ -618,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn subtitles_follow_the_folder_option() -> Result<()> {
+    fn media_text_follows_the_folder_option() -> Result<()> {
         let index_dir = tempfile::tempdir()?;
         let index = index_dir.path().join("index");
         let root = tempfile::Builder::new().prefix("dowse-media-").tempdir()?;
@@ -627,7 +627,8 @@ mod tests {
         std::fs::write(root.join("film.mkv"), &clip)?;
         // 没有字幕、也不是真视频：同样只该读一次。
         std::fs::write(root.join("broken.mkv"), "not a video")?;
-        std::fs::write(root.join("song.mp3"), "not audio")?;
+        let song = crate::audio_tags::tests::mp3_with_title("Ballade nocturne");
+        std::fs::write(root.join("song.mp3"), song)?;
         std::fs::write(root.join("notes.md"), "notes")?;
         crate::rebuild_index(&index, &root)?;
 
@@ -648,8 +649,9 @@ mod tests {
 
         set(true)?;
         assert!(crate::meta::needs_resync(&index, &root));
-        assert_eq!(sync()?.modified, 2);
+        assert_eq!(sync()?.modified, 3);
         assert_eq!((hits("film")?, hits("capitaine")?), (1, 1));
+        assert_eq!((hits("song")?, hits("nocturne")?), (1, 1));
         assert_eq!(sync()?, unchanged, "读过的不再重读");
 
         // 全量重建和改盘符都要保留"读过"的标记。
@@ -679,7 +681,7 @@ mod tests {
         crate::meta::move_roots(&index, std::slice::from_ref(&back))?;
 
         set(false)?;
-        assert_eq!(sync()?.modified, 2);
+        assert_eq!(sync()?.modified, 3);
         assert_eq!((hits("film")?, hits("capitaine")?), (1, 0));
         assert_eq!(sync()?, unchanged);
         Ok(())

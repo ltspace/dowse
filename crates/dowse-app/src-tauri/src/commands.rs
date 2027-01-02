@@ -1214,7 +1214,7 @@ pub struct IndexedRootDto {
     pub respect_gitignore: bool,
     /// 该根目录实际生效的离线 OCR 开关。
     pub ocr_enabled: bool,
-    /// 是否读取该根目录下视频里的字幕。
+    /// 是否读取该根目录下视频里的字幕和 MP3 的标签。
     pub media_text_enabled: bool,
 }
 
@@ -1259,7 +1259,7 @@ pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, 
         .collect())
 }
 
-/// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关，并立即执行单根增量对账
+/// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 媒体文字开关，并立即执行单根增量对账
 /// （清理已关闭 OCR 的图片文档/排队项，或补入新启用的文件/图片）。
 #[tauri::command]
 pub async fn set_indexed_root_options(
