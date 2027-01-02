@@ -383,8 +383,12 @@ pub(crate) fn add_file_document_with(
     if crate::storage::is_storage_artifact(path, index_dir) {
         return Ok(AddOutcome::Skipped);
     }
-    read_file(path, index_dir, rules, true).write(writer, fields, path, index_dir)
+    read_file(path, index_dir, rules, Default::default()).write(writer, fields, path, index_dir)
 }
+
+/// `kind` 字段的第二个值，标记读过字幕的视频。对账靠它找出开关变了之后要重读的文件，
+/// 不用去解压正文。
+pub(crate) const MEDIA_TEXT_READ: &str = "media-text";
 
 /// 建文档前从磁盘上读出来的东西。
 pub(crate) enum FileRead {
@@ -394,6 +398,8 @@ pub(crate) enum FileRead {
         size: u64,
         kind: &'static str,
         content: String,
+        /// 读过视频里的字幕（不管有没有），见 [`MEDIA_TEXT_READ`]。
+        media_text_read: bool,
     },
     /// 图片或扫描件，文字要靠 OCR。
     NeedsOcr {
@@ -430,19 +436,24 @@ impl FileRead {
                 size,
                 kind,
                 content,
+                media_text_read,
             } => {
                 if ocr::is_pdf(path) {
                     // 若该路径此前曾作为无文本扫描件排进 OCR 队列、后被覆盖为带原生文本层的 PDF，清掉陈旧待处理项。
                     OcrQueue::for_index_dir(index_dir).cancel_pending(path);
                 }
-                add_document_with_kind(writer, fields, path, mtime, size, kind, &content)?;
+                let mut document = file_document(fields, path, mtime, size, kind, &content);
+                if media_text_read {
+                    document.add_text(fields.kind, MEDIA_TEXT_READ);
+                }
+                writer.add_document(document)?;
                 Ok(AddOutcome::Indexed)
             }
         }
     }
 }
 
-/// 读一个文件，不碰索引和 OCR 队列，所以可以在任意线程上跑。按根目录的 `ocr_enabled`
+/// 读一个文件，不碰索引和 OCR 队列，所以可以在任意线程上跑。按根目录的策略
 /// 控制是否收录图片及无原生文本层的扫描件 PDF（带原生文本层的 PDF 照常抽取索引）。
 ///
 /// 假设调用方已通过 [`crate::storage::StorageFilter`] 排除当前索引自身的存储产物，避免在
@@ -451,8 +462,9 @@ pub(crate) fn read_file(
     path: &Path,
     index_dir: &Path,
     rules: &crate::rules::IndexRules,
-    ocr_enabled: bool,
+    opts: crate::meta::RootOptions,
 ) -> FileRead {
+    let ocr_enabled = opts.effective_ocr_enabled();
     let skip = FileRead::Skip(AddOutcome::Skipped);
     if crate::secret_guard::is_sensitive_path(path) || crate::cloud::is_symlink_path(path) {
         return skip;
@@ -479,15 +491,24 @@ pub(crate) fn read_file(
     }
 
     if let Some(kind) = media_kind(path, rules) {
-        // 视频/音频不读内容，所以不受体积上限约束。
+        // 最多读出里面的字幕，不整个读进来，所以不受体积上限约束。
         let Some((mtime, size)) = file_stat(path).filter(|(_, size)| *size > 0) else {
             return skip;
         };
+        let text = crate::media::wants_text(path, opts)
+            .then(|| crate::media::read_text(path))
+            .flatten();
+        let mut content = parent_dirs_text(path);
+        if let Some(text) = text.as_deref().filter(|text| !text.is_empty()) {
+            content.push('\n');
+            content.push_str(text);
+        }
         return FileRead::Document {
             mtime,
             size,
             kind,
-            content: parent_dirs_text(path),
+            content,
+            media_text_read: text.is_some(),
         };
     }
 
@@ -514,6 +535,7 @@ pub(crate) fn read_file(
         size,
         kind: "text",
         content,
+        media_text_read: false,
     }
 }
 
@@ -547,9 +569,9 @@ fn ocr_kind(path: &Path) -> &'static str {
     if ocr::is_pdf(path) { "text" } else { "image" }
 }
 
-/// 多线程读一批 `(文件, 是否 OCR)`，按顺序返回结果。
+/// 多线程读一批 `(文件, 所在根目录的策略)`，按顺序返回结果。
 pub(crate) fn read_files(
-    files: Vec<(PathBuf, bool)>,
+    files: Vec<(PathBuf, crate::meta::RootOptions)>,
     index_dir: &Path,
     rules: &std::sync::Arc<crate::rules::IndexRules>,
     threads: usize,
@@ -559,14 +581,16 @@ pub(crate) fn read_files(
     crate::read_ahead::ReadAhead::new(
         files
             .into_iter()
-            .map(|(path, ocr_enabled)| (path.clone(), Some((path, ocr_enabled)))),
+            .map(|(path, opts)| (path.clone(), Some((path, opts)))),
         threads,
         None,
-        move |(path, _): &(PathBuf, bool)| crate::read_ahead::memory_cost(path, &cost_rules),
+        move |(path, opts): &(PathBuf, crate::meta::RootOptions)| {
+            crate::read_ahead::memory_cost(path, &cost_rules, *opts)
+        },
         move || {
             let (index_dir, rules) = (index_dir.clone(), rules.clone());
-            move |(path, ocr_enabled): (PathBuf, bool)| {
-                read_file(&path, &index_dir, &rules, ocr_enabled)
+            move |(path, opts): (PathBuf, crate::meta::RootOptions)| {
+                read_file(&path, &index_dir, &rules, opts)
             }
         },
     )
@@ -652,14 +676,18 @@ pub(crate) fn relocated_document(
     };
     let mtime = stored.get_first(fields.mtime).and_then(|v| v.as_i64());
     let size = stored.get_first(fields.size).and_then(|v| v.as_u64());
-    file_document(
+    let mut document = file_document(
         fields,
         path,
         mtime.unwrap_or_default(),
         size.unwrap_or_default(),
         text(fields.kind),
         text(fields.content),
-    )
+    );
+    for extra in stored.get_all(fields.kind).skip(1) {
+        document.add_text(fields.kind, extra.as_str().unwrap_or_default());
+    }
+    document
 }
 
 /// 索引提交尾部的顺序不变量：**先**把 OCR 队列状态落盘，**后**提交 tantivy 的
@@ -1141,7 +1169,7 @@ fn rebuild_index_attempt(
     // 按卷判定走 MFT 快速枚举还是现有的 walkdir 遍历（设计文档第一节）。
     // 快速路径会在枚举前拍下 USN 游标基线，保证重建期间发生的并发文件变更在激活后
     // 能由 USN 回放补齐；慢速路径则由后续 `reconcile` 兜底补齐。
-    let mut files: Vec<(PathBuf, bool)> = Vec::new();
+    let mut files: Vec<(PathBuf, crate::meta::RootOptions)> = Vec::new();
     let mut usn_cursors: HashMap<VolumeKey, UsnCursor> = HashMap::new();
     for plan in plans.iter().filter(|plan| plan.online) {
         let (root_files, root_cursors) = collect_index_files_with_options_and_progress(
@@ -1151,8 +1179,7 @@ fn rebuild_index_attempt(
             plan.opts,
             on_progress,
         );
-        let ocr_enabled = plan.opts.effective_ocr_enabled();
-        files.extend(root_files.into_iter().map(|file| (file, ocr_enabled)));
+        files.extend(root_files.into_iter().map(|file| (file, plan.opts)));
         // 同卷多根保留最早的基线，后续根扫描期间的变更才不会被回放漏掉。
         for (volume, cursor) in root_cursors {
             usn_cursors.entry(volume).or_insert(cursor);
@@ -1653,6 +1680,7 @@ mod tests {
         let opts = crate::RootOptions {
             respect_gitignore: Some(false),
             ocr_enabled: Some(false),
+            ..Default::default()
         };
         rebuild_index(&index_dir, &a)?;
         {
@@ -2020,6 +2048,7 @@ mod tests {
         let opts = crate::meta::RootOptions {
             respect_gitignore: Some(true),
             ocr_enabled: Some(false),
+            ..Default::default()
         };
         let stats =
             rebuild_index_with_options_and_progress(index_dir.path(), root.path(), opts, |_| {})?;

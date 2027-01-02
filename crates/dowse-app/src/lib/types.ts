@@ -173,6 +173,14 @@ export interface IndexedRoot {
 	doc_count: number;
 	respect_gitignore?: boolean;
 	ocr_enabled?: boolean;
+	media_text_enabled?: boolean;
+}
+
+/// 单个文件夹的选项；没给或 `null` 的保持原样。
+export interface FolderOptions {
+	respectGitignore?: boolean | null;
+	ocrEnabled?: boolean | null;
+	mediaTextEnabled?: boolean | null;
 }
 
 /// 预检报告里的子目录统计摘要。

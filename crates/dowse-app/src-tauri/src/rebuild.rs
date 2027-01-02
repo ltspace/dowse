@@ -1018,10 +1018,12 @@ mod tests {
         let opts_a = dowse::RootOptions {
             respect_gitignore: Some(false),
             ocr_enabled: Some(true),
+            ..Default::default()
         };
         let opts_b = dowse::RootOptions {
             respect_gitignore: Some(true),
             ocr_enabled: Some(false),
+            ..Default::default()
         };
 
         dowse::rebuild_index_with_options_and_progress(&index_dir, &root_a, opts_a, |_| {})

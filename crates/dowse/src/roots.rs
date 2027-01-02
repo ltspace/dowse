@@ -208,7 +208,7 @@ pub fn index_root_incremental_with_options_and_progress(
         .upsert_root_files_with_options_and_progress(
             &new_root,
             &files,
-            effective_opts.effective_ocr_enabled(),
+            effective_opts,
             on_progress,
         )?;
 
@@ -599,6 +599,7 @@ mod tests {
         let custom_opts = meta::RootOptions {
             respect_gitignore: Some(false),
             ocr_enabled: Some(true),
+            ..Default::default()
         };
         let mut updater = IndexUpdater::open(index_dir.path())?;
         index_root_incremental_with_options_and_progress(

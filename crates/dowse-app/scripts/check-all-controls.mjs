@@ -69,6 +69,7 @@ function setupControlsMock() {
 			if (target) {
 				if (typeof args.respectGitignore === 'boolean') target.respect_gitignore = args.respectGitignore;
 				if (typeof args.ocrEnabled === 'boolean') target.ocr_enabled = args.ocrEnabled;
+				if (typeof args.mediaTextEnabled === 'boolean') target.media_text_enabled = args.mediaTextEnabled;
 				return { ...target };
 			}
 			return null;
@@ -777,6 +778,15 @@ await withBrowser(async (client, baseUrl) => {
 		client,
 		`window.__screenshotCommands.some(c => c.command === 'set_indexed_root_options' && c.args?.ocrEnabled === false) && !document.querySelector('button.save').disabled`,
 		'per-root OCR toggle invokes set_indexed_root_options'
+	);
+	await evaluate(
+		client,
+		`Array.from(document.querySelector('.root-row').querySelectorAll('button.opt-pill')).find(b => b.textContent.trim() === 'Subtitles').click()`
+	);
+	await waitFor(
+		client,
+		`window.__screenshotCommands.some(c => c.command === 'set_indexed_root_options' && c.args?.mediaTextEnabled === true && c.args?.ocrEnabled === null) && !document.querySelector('button.save').disabled`,
+		'per-root subtitles toggle is off by default and turns on alone'
 	);
 
 	// Single-root Rebuild & Remove

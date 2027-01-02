@@ -184,6 +184,8 @@ interface Strings {
 	fiOptionsHeading: string;
 	fiOptOcrTitle: string;
 	fiOptOcrHint: string;
+	fiOptMediaTextTitle: string;
+	fiOptMediaTextHint: string;
 	fiOptGitignoreTitle: string;
 	fiOptGitignoreHint: string;
 	fiWarnDriveRoot: string;
@@ -213,8 +215,11 @@ interface Strings {
 	formatDurationEstimate: (seconds: number) => string;
 	// 根目录级开关
 	setFolderOcrHint: string;
+	setFolderMediaText: string;
+	setFolderMediaTextHint: string;
 	setFolderGitignoreHint: string;
 	setFolderOptUpdated: string;
+	setFolderOptSyncing: string;
 	mcpBeginnerNote: string;
 	// 搜索历史（空态区域上方，输入框为空时展示）
 	historyTitle: string;
@@ -540,6 +545,8 @@ const zh: Strings = {
 	fiOptionsHeading: '此文件夹选项',
 	fiOptOcrTitle: '识别图片与扫描件文字（OCR）',
 	fiOptOcrHint: '开启后可搜截图、照片与扫描 PDF 里的字；纯代码仓库建议关闭以提速',
+	fiOptMediaTextTitle: '读取视频里的字幕',
+	fiOptMediaTextHint: '开启后可搜视频中的台词；机械硬盘上部分 MKV 可能较慢。文件名始终可搜',
 	fiOptGitignoreTitle: '跳过 .gitignore 忽略文件',
 	fiOptGitignoreHint: '自动忽略 Git 仓库中的构建产物与临时文件',
 	fiWarnDriveRoot: '所选为整个磁盘根目录，会扫描大量系统与临时文件，建议改选具体文件夹。',
@@ -580,8 +587,11 @@ const zh: Strings = {
 		return mins < 60 ? `约 ${mins} 分钟` : `约 ${(seconds / 3600).toFixed(1)} 小时`;
 	},
 	setFolderOcrHint: '切换此文件夹的图片与扫描件 OCR 开关',
+	setFolderMediaText: '视频字幕',
+	setFolderMediaTextHint: '切换是否读取此文件夹中视频的字幕',
 	setFolderGitignoreHint: '切换此文件夹是否遵守 .gitignore',
 	setFolderOptUpdated: '已更新文件夹选项并完成增量对账。',
+	setFolderOptSyncing: '已更新文件夹选项，正在后台同步文件。',
 	mcpBeginnerNote:
 		'连接后，AI 助手可直接检索文档、代码与截图文字，无需手动翻找。',
 	historyTitle: '最近搜索',
@@ -906,6 +916,8 @@ const en: Strings = {
 	fiOptionsHeading: 'Folder options',
 	fiOptOcrTitle: 'Recognize text in images & scans (OCR)',
 	fiOptOcrHint: 'Search text in screenshots and scanned PDFs; turn off for code-only repos.',
+	fiOptMediaTextTitle: 'Read subtitles inside videos',
+	fiOptMediaTextHint: 'Search what is said in videos; some MKV files are slow on hard drives. File names are always searchable.',
 	fiOptGitignoreTitle: 'Respect .gitignore rules',
 	fiOptGitignoreHint: 'Skip build artifacts and temp files ignored by Git.',
 	fiWarnDriveRoot: 'Full drive root — scans system and temp files. Pick a specific folder instead.',
@@ -946,8 +958,11 @@ const en: Strings = {
 		return mins < 60 ? `~${mins} min` : `~${(seconds / 3600).toFixed(1)} hr`;
 	},
 	setFolderOcrHint: 'Toggle image & scanned-PDF OCR for this folder',
+	setFolderMediaText: 'Subtitles',
+	setFolderMediaTextHint: 'Toggle reading the subtitles inside videos in this folder',
 	setFolderGitignoreHint: 'Toggle .gitignore respect for this folder',
 	setFolderOptUpdated: 'Folder options updated and reconciled.',
+	setFolderOptSyncing: 'Folder options updated. Files are syncing in the background.',
 	mcpBeginnerNote:
 		'Once connected, AI assistants can search your docs, code, and screenshots directly.',
 	historyTitle: 'Recent searches',

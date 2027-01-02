@@ -81,8 +81,8 @@ struct ReadContext {
 enum ReadJob {
     /// 单文件事件，还没经过排除规则。
     Event(PathBuf),
-    /// 遍历目录得来的，已经按规则过滤过；附带是否 OCR。
-    File(PathBuf, bool),
+    /// 遍历目录得来的，已经按规则过滤过；附带所在根目录的策略。
+    File(PathBuf, crate::meta::RootOptions),
 }
 
 impl ReadJob {
@@ -134,7 +134,13 @@ impl ReadContext {
             files,
             threads,
             stop,
-            move |job: &ReadJob| crate::read_ahead::memory_cost(job.path(), &cost_context.rules),
+            move |job: &ReadJob| {
+                let opts = match job {
+                    ReadJob::Event(path) => cost_context.root_options(path),
+                    ReadJob::File(_, opts) => *opts,
+                };
+                crate::read_ahead::memory_cost(job.path(), &cost_context.rules, opts)
+            },
             move || {
                 let context = context.clone();
                 let mut matchers = None;
@@ -143,7 +149,7 @@ impl ReadContext {
                         let matchers = matchers.get_or_insert_with(|| context.ignore_matchers());
                         context.prepare_event(&path, matchers)
                     }
-                    ReadJob::File(path, ocr_enabled) => context.prepare(&path, ocr_enabled),
+                    ReadJob::File(path, opts) => context.prepare(&path, opts),
                 }
             },
         )
@@ -157,7 +163,18 @@ impl ReadContext {
         }
     }
 
-    fn prepare(&self, path: &Path, ocr_enabled: bool) -> Prepared {
+    /// 文件所在根目录的策略；根目录嵌套时取最里面的。
+    fn root_options(&self, path: &Path) -> crate::meta::RootOptions {
+        let normalized = crate::meta::best_effort_normalize(path);
+        self.roots
+            .iter()
+            .filter(|(root, _)| crate::meta::path_is_same_or_inside(&normalized, root))
+            .max_by_key(|(root, _)| root.as_os_str().len())
+            .map(|(_, opts)| *opts)
+            .unwrap_or_default()
+    }
+
+    fn prepare(&self, path: &Path, opts: crate::meta::RootOptions) -> Prepared {
         if crate::cloud::is_symlink_path(path) || crate::secret_guard::is_sensitive_path(path) {
             return Prepared::Excluded;
         }
@@ -174,7 +191,7 @@ impl ReadContext {
         let read = if crate::storage::is_storage_artifact(path, &self.index_dir) {
             FileRead::Skip(AddOutcome::Skipped)
         } else {
-            read_file(path, &self.index_dir, &self.rules, ocr_enabled)
+            read_file(path, &self.index_dir, &self.rules, opts)
         };
         let no_text = matches!(read, FileRead::Skip(_))
             .then_some(stat)
@@ -182,7 +199,7 @@ impl ReadContext {
             .filter(|_| crate::no_text::is_readable(path));
         Prepared::File {
             read,
-            ocr_enabled,
+            ocr_enabled: opts.effective_ocr_enabled(),
             no_text,
         }
     }
@@ -198,15 +215,7 @@ impl ReadContext {
         if excluded {
             return Prepared::Excluded;
         }
-        let normalized = crate::meta::best_effort_normalize(path);
-        let ocr_enabled = self
-            .roots
-            .iter()
-            .filter(|(root, _)| crate::meta::path_is_same_or_inside(&normalized, root))
-            .max_by_key(|(root, _)| root.as_os_str().len())
-            .map(|(_, opts)| opts.effective_ocr_enabled())
-            .unwrap_or(true);
-        self.prepare(path, ocr_enabled)
+        self.prepare(path, self.root_options(path))
     }
 }
 
@@ -573,7 +582,6 @@ impl IndexUpdater {
                             let scope_opts =
                                 matched_root.map(|(_, _, opts)| *opts).unwrap_or_default();
                             let respect_gitignore = scope_opts.effective_respect_gitignore(&rules);
-                            let ocr_enabled = scope_opts.effective_ocr_enabled();
                             // 目录整体新建/移入：真正"这个目录下有哪些文件"的完整 walk
                             // 在这里做（消费侧线程），不在 notify 回调线程里做——大目录
                             // 阻塞秒级会让 OS 的目录变更缓冲溢出丢事件，见
@@ -587,7 +595,7 @@ impl IndexUpdater {
                                 respect_gitignore,
                             )
                             .filter(|p| !crate::storage::is_storage_artifact(p, index_dir))
-                            .map(|file| (file.clone(), Some(ReadJob::File(file, ocr_enabled))));
+                            .map(|file| (file.clone(), Some(ReadJob::File(file, scope_opts))));
                             for read in context.read_ahead(files, threads, limits.stop) {
                                 let Ok((file, Some(prepared))) = read else {
                                     return Err(anyhow::Error::new(ApplyCancelledError));
@@ -915,9 +923,10 @@ impl IndexUpdater {
         &mut self,
         root: &Path,
         files: &[PathBuf],
-        ocr_enabled: bool,
+        opts: crate::meta::RootOptions,
         mut on_progress: impl FnMut(IndexProgress),
     ) -> Result<(usize, usize, usize)> {
+        let ocr_enabled = opts.effective_ocr_enabled();
         self.commit_with_retry(|this| {
             let rules = Arc::new(crate::rules::load_rules(&this.index_dir));
             let check_storage = this.storage_filter.overlaps_root(root);
@@ -937,7 +946,7 @@ impl IndexUpdater {
             let wanted = files
                 .iter()
                 .filter(|path| !is_artifact(path))
-                .map(|path| (path.clone(), ocr_enabled))
+                .map(|path| (path.clone(), opts))
                 .collect();
             let threads = crate::read_ahead::thread_count(&rules, [root]);
             let mut reads = read_files(wanted, &this.index_dir, &rules, threads);
@@ -1728,6 +1737,7 @@ mod tests {
             crate::meta::RootOptions {
                 respect_gitignore: None,
                 ocr_enabled: Some(false),
+                ..Default::default()
             },
         )?;
         // 4) outside.png 根本不落在任何已注册根内。

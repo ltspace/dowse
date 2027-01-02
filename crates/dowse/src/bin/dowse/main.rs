@@ -51,6 +51,9 @@ enum Command {
         /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
+        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        #[arg(long, action = ArgAction::Set)]
+        media_text: Option<bool>,
         /// 确认覆盖已有多根目录全局索引或允许将临时目录写入全局索引
         #[arg(long)]
         force: bool,
@@ -66,6 +69,9 @@ enum Command {
         /// 覆写该根目录是否启用图片与扫描件 PDF 离线 OCR（true/false，默认开启）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
+        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        #[arg(long, action = ArgAction::Set)]
+        media_text: Option<bool>,
     },
     /// 干跑体检：只扫目录元数据，不读内容、不跑 OCR，秒级预估即将收录规模与大户目录/文件
     Inspect {
@@ -133,7 +139,7 @@ enum Command {
 enum RootsAction {
     /// 列出所有已注册根目录及其当前生效策略
     List,
-    /// 更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关
+    /// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关
     Set {
         /// 已注册的根目录路径
         dir: PathBuf,
@@ -143,6 +149,9 @@ enum RootsAction {
         /// 是否启用离线 OCR（true/false）
         #[arg(long, action = ArgAction::Set)]
         ocr: Option<bool>,
+        /// 是否读取该根目录下视频里的字幕（true/false，默认关闭）
+        #[arg(long, action = ArgAction::Set)]
+        media_text: Option<bool>,
         /// 更新策略后立即对该根目录跑一次增量对账（清理被关停的 OCR 图片或补入新放行文件）
         #[arg(long)]
         reconcile: bool,
@@ -491,6 +500,7 @@ fn main() -> Result<()> {
             dir,
             gitignore,
             ocr,
+            media_text,
             force,
         } => {
             let dir = dir.canonicalize().context(tr_str("目标目录不存在"))?;
@@ -505,16 +515,18 @@ fn main() -> Result<()> {
             let root_opts = RootOptions {
                 respect_gitignore: gitignore,
                 ocr_enabled: ocr,
+                media_text_enabled: media_text,
             };
             println!("{}", tr!("索引目标: {}", dir.display()));
-            if gitignore.is_some() || ocr.is_some() {
+            if root_opts != RootOptions::default() {
                 let rules = load_rules(&idx_dir);
                 println!(
                     "{}",
                     tr!(
-                        "根目录策略: .gitignore={}, 离线 OCR={}",
+                        "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}",
                         flag_cn(root_opts.effective_respect_gitignore(&rules)),
-                        flag_cn(root_opts.effective_ocr_enabled())
+                        flag_cn(root_opts.effective_ocr_enabled()),
+                        flag_cn(root_opts.effective_media_text_enabled())
                     )
                 );
             }
@@ -630,13 +642,15 @@ fn main() -> Result<()> {
             dir,
             gitignore,
             ocr,
-        } => add_root_cmd(
-            dir,
-            (gitignore.is_some() || ocr.is_some()).then_some(RootOptions {
+            media_text,
+        } => {
+            let opts = RootOptions {
                 respect_gitignore: gitignore,
                 ocr_enabled: ocr,
-            }),
-        )?,
+                media_text_enabled: media_text,
+            };
+            add_root_cmd(dir, (opts != RootOptions::default()).then_some(opts))?
+        }
         Command::Inspect {
             dir,
             gitignore,
@@ -673,9 +687,10 @@ fn add_root_cmd(dir: PathBuf, root_opts: Option<RootOptions>) -> Result<()> {
         println!(
             "{}",
             tr!(
-                "根目录策略: .gitignore={}, 离线 OCR={}",
+                "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}",
                 flag_cn(opts.effective_respect_gitignore(&rules)),
-                flag_cn(opts.effective_ocr_enabled())
+                flag_cn(opts.effective_ocr_enabled()),
+                flag_cn(opts.effective_media_text_enabled())
             )
         );
     }
@@ -836,10 +851,12 @@ fn status() -> Result<()> {
         for r in &status.roots {
             let opts = status.root_options.get(r).copied().unwrap_or_default();
             println!(
-                "  {}  [.gitignore={}, OCR={}]",
+                "  {}  [.gitignore={}, OCR={}, {}={}]",
                 display_path(&r.to_string_lossy()),
                 flag_cn(opts.effective_respect_gitignore(&status.rules)),
-                flag_cn(opts.effective_ocr_enabled())
+                flag_cn(opts.effective_ocr_enabled()),
+                tr_str("视频字幕"),
+                flag_cn(opts.effective_media_text_enabled())
             );
         }
     }
@@ -1080,10 +1097,12 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
             for r in &status.roots {
                 let opts = status.root_options.get(r).copied().unwrap_or_default();
                 println!(
-                    "{}  [.gitignore={}, OCR={}]",
+                    "{}  [.gitignore={}, OCR={}, {}={}]",
                     display_path(&r.to_string_lossy()),
                     flag_cn(opts.effective_respect_gitignore(&status.rules)),
-                    flag_cn(opts.effective_ocr_enabled())
+                    flag_cn(opts.effective_ocr_enabled()),
+                    tr_str("视频字幕"),
+                    flag_cn(opts.effective_media_text_enabled())
                 );
             }
         }
@@ -1091,11 +1110,13 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
             dir: target,
             gitignore,
             ocr,
+            media_text,
             reconcile: run_reconcile,
         } => {
-            if gitignore.is_none() && ocr.is_none() && !run_reconcile {
+            let changed = gitignore.is_some() || ocr.is_some() || media_text.is_some();
+            if !changed && !run_reconcile {
                 anyhow::bail!(tr_str(
-                    "请至少传入 --gitignore <true|false>、--ocr <true|false> 或 --reconcile"
+                    "请至少传入 --gitignore <true|false>、--ocr <true|false>、--media-text <true|false> 或 --reconcile"
                 ));
             }
             let roots = registered_roots(&dir)
@@ -1105,13 +1126,16 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                 .find(|r| dowse::same_root_path(r, &target))
                 .with_context(|| tr!("目录 {} 不是已注册的索引根", target.display()))?;
 
-            if gitignore.is_some() || ocr.is_some() {
+            if changed {
                 let mut opts = root_options_for(&dir, &matched)?;
                 if let Some(g) = gitignore {
                     opts.respect_gitignore = Some(g);
                 }
                 if let Some(o) = ocr {
                     opts.ocr_enabled = Some(o);
+                }
+                if let Some(m) = media_text {
+                    opts.media_text_enabled = Some(m);
                 }
                 set_root_options(&dir, &matched, opts).map_err(annotate_if_writer_lock_busy)?;
             }
@@ -1121,10 +1145,11 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
             println!(
                 "{}",
                 tr!(
-                    "已更新根目录策略: {}  [.gitignore={}, OCR={}]",
+                    "已更新根目录策略: {}  [.gitignore={}, OCR={}, 视频字幕={}]",
                     display_path(&matched.to_string_lossy()),
                     flag_cn(updated.effective_respect_gitignore(&rules)),
-                    flag_cn(updated.effective_ocr_enabled())
+                    flag_cn(updated.effective_ocr_enabled()),
+                    flag_cn(updated.effective_media_text_enabled())
                 )
             );
             if run_reconcile {
@@ -1139,7 +1164,7 @@ fn roots_cmd(action: RootsAction) -> Result<()> {
                         stats.removed
                     )
                 );
-            } else if gitignore.is_some() || ocr.is_some() {
+            } else if changed {
                 println!(
                     "{}",
                     tr!(
