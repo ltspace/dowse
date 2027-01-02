@@ -458,6 +458,16 @@ pub(crate) fn acquire_meta_lock(index_dir: &Path) -> Result<MetaLockGuard> {
 /// 统一供 `meta.json`、`ocr-queue.json` 与 `rules.json` 复用：崩溃发生在任意一行，
 /// 磁盘上要么是旧版完整文件、要么是新版完整文件，绝不产生 0 字节或半截撕裂 JSON。
 pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file(path, bytes, true)
+}
+
+/// 同 [`atomic_write_file`]，但不等数据真正落到磁盘：进程崩溃后内容仍在（系统缓存里），
+/// 只有断电或系统崩溃才可能丢。给写得很频繁、丢了也无妨的小文件用。
+pub(crate) fn atomic_write_file_unsynced(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_file(path, bytes, false)
+}
+
+fn replace_file(path: &Path, bytes: &[u8], sync: bool) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -475,8 +485,10 @@ pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<()> {
             .with_context(|| tr!("创建原子写临时文件失败: {}", tmp.display()))?;
         f.write_all(bytes)
             .with_context(|| tr!("写入原子写临时文件失败: {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| tr!("刷新原子写临时文件失败: {}", tmp.display()))?;
+        if sync {
+            f.sync_all()
+                .with_context(|| tr!("刷新原子写临时文件失败: {}", tmp.display()))?;
+        }
     }
 
     let mut delay = Duration::from_millis(25);
