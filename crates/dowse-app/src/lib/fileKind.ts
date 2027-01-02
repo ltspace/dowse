@@ -30,6 +30,7 @@ const CODE_EXTS = new Set(
 		'jl',
 		'f90 f95 f03 f08 for',
 		'pas dpr lpr',
+		'sra srd srf srj srm srp srq srs sru srw srx pbt pbw pbg pbr',
 		'adb ads',
 		'cob cbl cpy',
 		'hs lhs',
