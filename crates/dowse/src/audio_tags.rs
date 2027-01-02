@@ -179,7 +179,7 @@ fn read_id3v1<R: Read + Seek>(src: &mut R, len: u64, lines: &mut Vec<String>) ->
     src.read_exact(&mut tag)?;
     if &tag[..3] == b"TAG" {
         // 标题、歌手、专辑，各 30 字节，后面补零或空格。
-        for field in tag[3..93].chunks_exact(30) {
+        for field in tag[3..93].as_chunks::<30>().0 {
             let field = field.split(|b| *b == 0).next().unwrap_or_default();
             lines.extend(
                 decode(field, 0)
@@ -194,7 +194,11 @@ fn read_id3v1<R: Read + Seek>(src: &mut R, len: u64, lines: &mut Vec<String>) ->
 /// 去掉第一个以 NUL 结尾的字符串。
 fn after_nul(bytes: &[u8], encoding: u8) -> Option<&[u8]> {
     if matches!(encoding, 1 | 2) {
-        let at = bytes.chunks_exact(2).position(|pair| pair == [0, 0])?;
+        let at = bytes
+            .as_chunks()
+            .0
+            .iter()
+            .position(|pair| *pair == [0, 0])?;
         bytes.get(at * 2 + 2..)
     } else {
         let at = bytes.iter().position(|b| *b == 0)?;
