@@ -1222,7 +1222,7 @@
 
 			<!-- 版本号与发布页检查更新 -->
 			<div class="about-row">
-				<span class="version-label mono">{t.setVersionLabel(mcpInfo?.version ?? '1.5.4')}</span>
+				<span class="version-label mono">{t.setVersionLabel(mcpInfo?.version ?? '1.6.0')}</span>
 				<button type="button" class="mini-btn" onclick={openReleasesPage}>
 					{t.setCheckUpdates}
 				</button>
