@@ -771,7 +771,9 @@ fn sync_inflight_sidecar(index_dir: &Path, state: &QueueState) {
         return;
     }
     if let Ok(bytes) = serde_json::to_vec(&InflightSidecar { entries })
-        && let Err(err) = crate::meta::atomic_write_file(&sidecar_path, &bytes)
+        // 每张图片写两次，而且握着全部 worker 共用的锁：等磁盘会让整个池子排队。这份账本只防
+        // 进程崩溃，不必落盘。
+        && let Err(err) = crate::meta::atomic_write_file_unsynced(&sidecar_path, &bytes)
     {
         crate::diag::log_warn(
             "ocr",
