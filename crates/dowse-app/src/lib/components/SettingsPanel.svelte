@@ -24,6 +24,7 @@
 	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
 	import type {
+		FolderOptions,
 		IndexedRoot,
 		IndexRules,
 		LangOption,
@@ -470,7 +471,7 @@
 
 	async function confirmAddFolder(
 		dir: string,
-		options: { respectGitignore: boolean; ocrEnabled: boolean }
+		options: FolderOptions
 	) {
 		pendingAddDir = null;
 		rootsBusy = true;
@@ -494,18 +495,20 @@
 
 	async function toggleRootOption(
 		root: IndexedRoot,
-		field: 'ocr' | 'gitignore'
+		field: 'ocr' | 'media_text' | 'gitignore'
 	) {
 		if (rootsBusy || storageMigrating) return;
 		rootsBusy = true;
 		rootsMsgKind = 'info';
 		try {
-			const nextOcr = field === 'ocr' ? !(root.ocr_enabled ?? true) : null;
-			const nextGitignore = field === 'gitignore' ? !(root.respect_gitignore ?? true) : null;
-			await api.setIndexedRootOptions(root.path, nextGitignore, nextOcr);
+			await api.setIndexedRootOptions(root.path, {
+				respectGitignore: field === 'gitignore' ? !(root.respect_gitignore ?? true) : null,
+				ocrEnabled: field === 'ocr' ? !(root.ocr_enabled ?? true) : null,
+				mediaTextEnabled: field === 'media_text' ? !(root.media_text_enabled ?? false) : null
+			});
 			await refreshIndexedRoots();
 			void refreshStorageInfo();
-			rootsMsg = t.setFolderOptUpdated;
+			rootsMsg = field === 'media_text' ? t.setFolderOptSyncing : t.setFolderOptUpdated;
 			rootsMsgKind = 'success';
 			onrootschanged?.();
 		} catch (err) {
@@ -1303,6 +1306,16 @@
 										onclick={() => toggleRootOption(root, 'ocr')}
 									>
 										OCR
+									</button>
+									<button
+										type="button"
+										class="opt-pill"
+										class:on={root.media_text_enabled ?? false}
+										title={t.setFolderMediaTextHint}
+										disabled={rootsBusy || saving}
+										onclick={() => toggleRootOption(root, 'media_text')}
+									>
+										{t.setFolderMediaText}
 									</button>
 									<button
 										type="button"
@@ -2317,8 +2330,9 @@
 		text-overflow: ellipsis;
 	}
 
+	/* 空间不够时先缩路径，再缩名称；完整路径在悬停提示里 */
 	.root-row-parent {
-		flex: 1 1 56px;
+		flex: 1 1000 0;
 		min-width: 0;
 		font-family: var(--font-mono);
 		font-size: 10.5px;
@@ -2358,6 +2372,10 @@
 		transition:
 			background 95ms ease-out,
 			color 95ms ease-out;
+	}
+
+	.root-row-actions .ghost-action {
+		padding-inline: 4px;
 	}
 
 	.ghost-action:hover:not(:disabled) {

@@ -9,6 +9,7 @@
 	import * as api from '../lib/api';
 	import type {
 		ExtGroup,
+		FolderOptions,
 		IndexingPhase,
 		IndexingSnapshot,
 		SyncProgress,
@@ -493,7 +494,7 @@
 	/// 后续改动漏改一处。
 	async function rebuildWithDir(
 		dir: string,
-		options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+		options?: FolderOptions
 	) {
 		rebuildState = 'rebuilding';
 		failedAction = null;
@@ -690,7 +691,7 @@
 
 	async function addRootWithDir(
 		dir: string,
-		options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+		options?: FolderOptions
 	) {
 		rebuildState = 'rebuilding';
 		failedAction = null;

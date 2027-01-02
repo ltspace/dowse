@@ -78,6 +78,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
                 ocr_enabled: Some(false),
+                ..Default::default()
             }),
         },
         RulePreset {
@@ -90,6 +91,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(false),
                 ocr_enabled: Some(true),
+                ..Default::default()
             }),
         },
         RulePreset {
@@ -110,6 +112,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
                 ocr_enabled: Some(true),
+                ..Default::default()
             }),
         },
         RulePreset {
@@ -130,6 +133,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             default_root_options: Some(RootOptions {
                 respect_gitignore: Some(true),
                 ocr_enabled: Some(false),
+                ..Default::default()
             }),
         },
     ]
@@ -237,6 +241,7 @@ mod tests {
             Some(RootOptions {
                 respect_gitignore: Some(true),
                 ocr_enabled: Some(false),
+                ..Default::default()
             })
         );
     }

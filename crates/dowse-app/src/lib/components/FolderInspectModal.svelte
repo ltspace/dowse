@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { open } from '@tauri-apps/plugin-dialog';
 	import * as api from '../api';
-	import type { InspectFolderResult } from '../types';
+	import type { FolderOptions, InspectFolderResult } from '../types';
 	import { t } from '../i18n';
 	import { middleEllipsis } from '../pathTruncate';
 	import { scrollFade } from '../scrollFade';
@@ -17,7 +17,7 @@
 	}: {
 		dir: string;
 		mode: 'rebuild' | 'add';
-		onconfirm: (targetDir: string, options: { respectGitignore: boolean; ocrEnabled: boolean }) => void;
+		onconfirm: (targetDir: string, options: FolderOptions) => void;
 		oncancel: () => void;
 		onstoragechanged?: () => void;
 	} = $props();
@@ -25,6 +25,8 @@
 	let currentDir = $state('');
 	let respectGitignoreOverride = $state<boolean | null>(null);
 	let ocrEnabledOverride = $state<boolean | null>(null);
+	/// 读视频字幕不影响预检统计，切换时不用重新预检。
+	let mediaTextEnabled = $state(false);
 	let result = $state<InspectFolderResult | null>(null);
 	let loading = $state(true);
 	let error = $state('');
@@ -126,6 +128,7 @@
 		if (!result) return '';
 		return [
 			ocrActive ? t.fiOcrShortOn : t.fiOcrShortOff,
+			...(mediaTextEnabled ? [t.setFolderMediaText] : []),
 			gitignoreActive ? t.fiGitignoreShortOn : t.fiGitignoreShortOff
 		].join(' · ');
 	});
@@ -269,7 +272,8 @@
 		if (!canConfirm || !result) return;
 		onconfirm(result.path, {
 			respectGitignore: respectGitignoreOverride ?? result.effective_respect_gitignore,
-			ocrEnabled: ocrEnabledOverride ?? result.effective_ocr_enabled
+			ocrEnabled: ocrEnabledOverride ?? result.effective_ocr_enabled,
+			mediaTextEnabled
 		});
 	}
 
@@ -651,6 +655,23 @@
 											<span class="opt-hint">{t.fiOptOcrHint}</span>
 										</span>
 										<span class="switch" class:on={ocrActive} aria-hidden="true">
+											<span class="knob"></span>
+										</span>
+									</button>
+
+									<button
+										type="button"
+										class="opt-row"
+										role="switch"
+										aria-checked={mediaTextEnabled}
+										disabled={loading || migrating}
+										onclick={() => (mediaTextEnabled = !mediaTextEnabled)}
+									>
+										<span class="opt-text">
+											<span class="opt-title">{t.fiOptMediaTextTitle}</span>
+											<span class="opt-hint">{t.fiOptMediaTextHint}</span>
+										</span>
+										<span class="switch" class:on={mediaTextEnabled} aria-hidden="true">
 											<span class="knob"></span>
 										</span>
 									</button>

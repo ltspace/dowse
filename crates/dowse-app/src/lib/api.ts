@@ -5,6 +5,7 @@ import { t } from './i18n';
 import type {
 	AppSettings,
 	ExtGroup,
+	FolderOptions,
 	IndexedRoot,
 	IndexingSnapshot,
 	IndexRules,
@@ -88,12 +89,13 @@ export function inspectFolder(
 
 export function rebuildIndex(
 	dir: string,
-	options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+	options?: FolderOptions
 ): Promise<IndexStats> {
 	return invoke('rebuild_index', {
 		dir,
 		respectGitignore: options?.respectGitignore ?? null,
-		ocrEnabled: options?.ocrEnabled ?? null
+		ocrEnabled: options?.ocrEnabled ?? null,
+		mediaTextEnabled: options?.mediaTextEnabled ?? null
 	});
 }
 
@@ -101,22 +103,27 @@ export function rebuildIndex(
 /// 空态"添加文件夹"链接走这个，跟 rebuildIndex 是姊妹命令，返回同一套统计。
 export function addRoot(
 	dir: string,
-	options?: { respectGitignore?: boolean | null; ocrEnabled?: boolean | null }
+	options?: FolderOptions
 ): Promise<IndexStats> {
 	return invoke('add_root', {
 		dir,
 		respectGitignore: options?.respectGitignore ?? null,
-		ocrEnabled: options?.ocrEnabled ?? null
+		ocrEnabled: options?.ocrEnabled ?? null,
+		mediaTextEnabled: options?.mediaTextEnabled ?? null
 	});
 }
 
-/// 更新已注册根目录的 `.gitignore` / OCR 开关并立即做单根增量对账。
+/// 更新已注册根目录的 `.gitignore` / OCR / 视频字幕开关并立即做单根增量对账。
 export function setIndexedRootOptions(
 	dir: string,
-	respectGitignore: boolean | null = null,
-	ocrEnabled: boolean | null = null
+	options: FolderOptions
 ): Promise<IndexedRoot> {
-	return invoke('set_indexed_root_options', { dir, respectGitignore, ocrEnabled });
+	return invoke('set_indexed_root_options', {
+		dir,
+		respectGitignore: options.respectGitignore ?? null,
+		ocrEnabled: options.ocrEnabled ?? null,
+		mediaTextEnabled: options.mediaTextEnabled ?? null
+	});
 }
 
 /// 当前生效的全局呼出快捷键，`tauri-plugin-global-shortcut` 的原始格式

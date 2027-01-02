@@ -3,8 +3,8 @@
 //! 路径来自词典，mtime/size 来自列式存储。以前要把每篇文档连同正文从存储里解压出来，
 //! 再把完整路径留在内存里，百万文件的索引要读几分钟、占几百 MB。
 
-use std::collections::HashMap;
 use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use anyhow::Result;
 use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::{
     DocAddress, DocSet, Index, ReloadPolicy, Searcher, SegmentReader, TERMINATED, TantivyDocument,
+    Term,
 };
 
 use crate::Fields;
@@ -58,6 +59,8 @@ pub(crate) struct IndexSnapshot {
     searcher: Searcher,
     fields: Fields,
     files: HashMap<PathId, IndexedFile>,
+    /// 读过字幕的视频。
+    media_text_read: HashSet<DocAddress>,
 }
 
 impl IndexSnapshot {
@@ -71,7 +74,16 @@ impl IndexSnapshot {
         roots.dedup();
 
         let mut files: HashMap<PathId, IndexedFile> = HashMap::new();
+        let mut media_text_read = HashSet::new();
+        let marker = Term::from_field_text(fields.kind, crate::indexer::MEDIA_TEXT_READ);
         for (segment, reader) in searcher.segment_readers().iter().enumerate() {
+            let kinds = reader.inverted_index(fields.kind)?;
+            if let Some(mut docs) = kinds.read_postings(&marker, IndexRecordOption::Basic)? {
+                while docs.doc() != TERMINATED {
+                    media_text_read.insert(DocAddress::new(segment as u32, docs.doc()));
+                    docs.advance();
+                }
+            }
             let mtimes = reader.fast_fields().column_opt::<i64>("mtime")?;
             let sizes = reader.fast_fields().column_opt::<u64>("size")?;
             for_each_path_in(reader, fields.path, |path, doc| {
@@ -99,6 +111,7 @@ impl IndexSnapshot {
             searcher,
             fields,
             files,
+            media_text_read,
         })
     }
 
@@ -144,6 +157,11 @@ impl IndexSnapshot {
             }
         }
         Ok(paths)
+    }
+
+    /// 收录这个视频时读过里面的字幕。
+    pub(crate) fn media_text_read(&self, address: DocAddress) -> bool {
+        self.media_text_read.contains(&address)
     }
 
     /// 索引里这篇文档还没有文字。

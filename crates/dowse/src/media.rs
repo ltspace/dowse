@@ -1,4 +1,4 @@
-//! 视频 / 音频文件：只按名字收录，不读内容。
+//! 视频 / 音频文件：按名字收录，根目录开启 `media_text_enabled` 时再加上文件里的文字。
 //!
 //! 正文字段放最近两级父目录名（如 `videos\road-trip`），因为媒体文件常常
 //! 靠目录归类：专辑、歌手、剧集名往往只出现在目录上，文件名里没有。
@@ -6,6 +6,7 @@
 use std::path::{Component, Path};
 
 use crate::ext_groups::{AUDIO, VIDEO};
+use crate::meta::RootOptions;
 use crate::rules::IndexRules;
 
 /// 正文里收录的父目录级数（对应常见的"歌手\专辑"、"剧名\季"两级归类）。
@@ -41,6 +42,19 @@ pub(crate) fn parent_dirs_text(path: &Path) -> String {
         .collect();
     names.reverse();
     names.join(std::path::MAIN_SEPARATOR_STR)
+}
+
+/// 这个文件的文字该不该读：根目录开启了，而且是支持的格式。
+pub(crate) fn wants_text(path: &Path, opts: RootOptions) -> bool {
+    opts.effective_media_text_enabled()
+        && crate::subtitles::may_have_subtitles(path)
+        // 打开云端占位文件会把整个视频下载回来。
+        && !crate::cloud::is_cloud_placeholder_path(path)
+}
+
+/// 视频里的字幕；没有就是空串，打不开返回 `None`。
+pub(crate) fn read_text(path: &Path) -> Option<String> {
+    crate::subtitles::extract(path)
 }
 
 #[cfg(test)]

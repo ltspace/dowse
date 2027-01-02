@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::meta::RootOptions;
 use crate::rules::IndexRules;
 
 /// 隔多久看一次停止信号。
@@ -45,12 +46,19 @@ pub(crate) fn thread_count<'a>(
 }
 
 /// 估算读一个文件要占多少内存。
-pub(crate) fn memory_cost(path: &Path, rules: &IndexRules) -> u64 {
-    // 图片只排队等 OCR，视频和音频只收录名字，都不整个读进来。
-    if crate::ocr::is_image(path) || crate::media::media_kind(path, rules).is_some() {
+pub(crate) fn memory_cost(path: &Path, rules: &IndexRules, opts: RootOptions) -> u64 {
+    // 图片只排队等 OCR，不整个读进来。
+    if crate::ocr::is_image(path) {
+        return 0;
+    }
+    let is_media = crate::media::media_kind(path, rules).is_some();
+    if is_media && !crate::media::wants_text(path, opts) {
         return 0;
     }
     let size = crate::indexer::file_stat(path).map_or(0, |(_, size)| size);
+    if is_media {
+        return size.min(crate::subtitles::MAX_TEXT_BYTES as u64);
+    }
     if crate::extract::is_plain_text_path_with(path, rules) {
         size
     } else {

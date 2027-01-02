@@ -61,6 +61,10 @@ pub struct RootOptions {
     /// `None` 表示默认开启；设为 `Some(false)` 可在纯代码仓完全跳过图片与扫描件 OCR。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_enabled: Option<bool>,
+    /// 是否读取该根目录下视频里的字幕。`None` 表示默认关闭：没有字幕索引的 MKV 要整个扫一遍，
+    /// 机械硬盘上很慢。文件名始终可搜，不受这个开关影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_text_enabled: Option<bool>,
 }
 
 impl RootOptions {
@@ -74,9 +78,14 @@ impl RootOptions {
         self.ocr_enabled.unwrap_or(true)
     }
 
+    /// 解析该根目录是否读取视频里的字幕（默认关闭）。
+    pub fn effective_media_text_enabled(&self) -> bool {
+        self.media_text_enabled.unwrap_or(false)
+    }
+
     /// 是否全部为默认继承态（未配置任何覆写项）。
     pub fn is_default(&self) -> bool {
-        self.respect_gitignore.is_none() && self.ocr_enabled.is_none()
+        *self == Self::default()
     }
 }
 
@@ -159,6 +168,7 @@ impl IndexMeta {
             (
                 opts.effective_respect_gitignore(&rules),
                 opts.effective_ocr_enabled(),
+                opts.effective_media_text_enabled(),
             )
         };
         if effective(self.options_for_root(root)) != effective(opts) && !self.needs_resync(root) {
@@ -1532,6 +1542,7 @@ mod tests {
             let opts = RootOptions {
                 respect_gitignore,
                 ocr_enabled,
+                ..Default::default()
             };
             set_root_options(index_dir.path(), &root, opts).map(|()| opts)
         };
@@ -1880,6 +1891,7 @@ mod tests {
                     RootOptions {
                         respect_gitignore: Some(i % 2 == 0),
                         ocr_enabled: Some(false),
+                        ..Default::default()
                     },
                 )
                 .unwrap();
@@ -1899,6 +1911,7 @@ mod tests {
             RootOptions {
                 respect_gitignore: Some(true),
                 ocr_enabled: Some(false),
+                ..Default::default()
             }
         );
         Ok(())

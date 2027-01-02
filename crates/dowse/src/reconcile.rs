@@ -288,7 +288,18 @@ fn compare(
         if compared.is_multiple_of(SCAN_PROGRESS_INTERVAL) {
             on_progress(scanning(compared, path.clone()));
         }
-        match indexed.compare(&path, mtime, size) {
+        let compared_file = match indexed.compare(&path, mtime, size) {
+            // 开关变了，或者上次没读到：文件没变也要重新收录。
+            Comparison::Same(address)
+                if media_kind(&path, &rules).is_some()
+                    && crate::media::wants_text(&path, root_opts)
+                        != indexed.media_text_read(address) =>
+            {
+                Comparison::Changed
+            }
+            other => other,
+        };
+        match compared_file {
             Comparison::New if no_text.contains(&path, mtime, size) => {}
             Comparison::New => {
                 upsert_batch.push(PendingChange {
@@ -453,6 +464,7 @@ mod tests {
             crate::meta::RootOptions {
                 respect_gitignore: None,
                 ocr_enabled: Some(false),
+                ..Default::default()
             },
         )?;
         assert_eq!(changes()?, 1);
@@ -603,6 +615,74 @@ mod tests {
         let index = Index::open_in_dir(crate::meta::active_tantivy_dir(index_dir)?)?;
         crate::register_tokenizers(&index);
         Ok(index)
+    }
+
+    #[test]
+    fn subtitles_follow_the_folder_option() -> Result<()> {
+        let index_dir = tempfile::tempdir()?;
+        let index = index_dir.path().join("index");
+        let root = tempfile::Builder::new().prefix("dowse-media-").tempdir()?;
+        let root = root.path().canonicalize()?;
+        let clip = crate::subtitles::tests::mkv_with_subtitle("Bonjour capitaine");
+        std::fs::write(root.join("film.mkv"), &clip)?;
+        // 没有字幕、也不是真视频：同样只该读一次。
+        std::fs::write(root.join("broken.mkv"), "not a video")?;
+        std::fs::write(root.join("song.mp3"), "not audio")?;
+        std::fs::write(root.join("notes.md"), "notes")?;
+        crate::rebuild_index(&index, &root)?;
+
+        let hits = |query: &str| -> Result<usize> {
+            Ok(crate::Searcher::open(&index)?.search(query, 10)?.len())
+        };
+        let sync = || reconcile(&root, &mut IndexUpdater::open(&index)?);
+        let set = |on| {
+            let opts = crate::meta::RootOptions {
+                media_text_enabled: Some(on),
+                ..Default::default()
+            };
+            crate::meta::set_root_options(&index, &root, opts)
+        };
+        let unchanged = ReconcileStats::default();
+        assert_eq!((hits("film")?, hits("capitaine")?), (1, 0), "默认不读字幕");
+        assert_eq!(sync()?, unchanged);
+
+        set(true)?;
+        assert!(crate::meta::needs_resync(&index, &root));
+        assert_eq!(sync()?.modified, 2);
+        assert_eq!((hits("film")?, hits("capitaine")?), (1, 1));
+        assert_eq!(sync()?, unchanged, "读过的不再重读");
+
+        // 全量重建和改盘符都要保留"读过"的标记。
+        crate::rebuild_all_roots_with_progress(&index, None, |_| {})?;
+        assert_eq!((hits("capitaine")?, sync()?), (1, unchanged));
+        let moved = root.with_file_name(format!(
+            "{}-moved",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let change = crate::drives::RootMove {
+            from: root.clone(),
+            to: moved.clone(),
+        };
+        IndexUpdater::open(&index)?.move_roots(std::slice::from_ref(&change))?;
+        crate::meta::move_roots(&index, std::slice::from_ref(&change))?;
+        std::fs::rename(&root, &moved)?;
+        assert_eq!(
+            reconcile(&moved, &mut IndexUpdater::open(&index)?)?,
+            unchanged
+        );
+        std::fs::rename(&moved, &root)?;
+        let back = crate::drives::RootMove {
+            from: moved,
+            to: root.clone(),
+        };
+        IndexUpdater::open(&index)?.move_roots(std::slice::from_ref(&back))?;
+        crate::meta::move_roots(&index, std::slice::from_ref(&back))?;
+
+        set(false)?;
+        assert_eq!(sync()?.modified, 2);
+        assert_eq!((hits("film")?, hits("capitaine")?), (1, 0));
+        assert_eq!(sync()?, unchanged);
+        Ok(())
     }
 
     #[test]
@@ -799,6 +879,7 @@ mod tests {
             crate::meta::RootOptions {
                 respect_gitignore: Some(false),
                 ocr_enabled: Some(false),
+                ..Default::default()
             },
         )?;
         let mut updater = IndexUpdater::open(index_dir.path())?;

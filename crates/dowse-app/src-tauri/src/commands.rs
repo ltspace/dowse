@@ -601,11 +601,13 @@ pub async fn rebuild_index(
     dir: String,
     respect_gitignore: Option<bool>,
     ocr_enabled: Option<bool>,
+    media_text_enabled: Option<bool>,
 ) -> Result<IndexStatsDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
     let root_opts = dowse::RootOptions {
         respect_gitignore,
         ocr_enabled,
+        media_text_enabled,
     };
     guard
         .run(move || {
@@ -629,16 +631,15 @@ pub async fn add_root(
     dir: String,
     respect_gitignore: Option<bool>,
     ocr_enabled: Option<bool>,
+    media_text_enabled: Option<bool>,
 ) -> Result<IndexStatsDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
-    let root_opts = if respect_gitignore.is_none() && ocr_enabled.is_none() {
-        None
-    } else {
-        Some(dowse::RootOptions {
-            respect_gitignore,
-            ocr_enabled,
-        })
+    let root_opts = dowse::RootOptions {
+        respect_gitignore,
+        ocr_enabled,
+        media_text_enabled,
     };
+    let root_opts = (!root_opts.is_default()).then_some(root_opts);
     guard
         .run(move || {
             crate::rebuild::perform_add_or_bootstrap_with_options(
@@ -1213,6 +1214,8 @@ pub struct IndexedRootDto {
     pub respect_gitignore: bool,
     /// 该根目录实际生效的离线 OCR 开关。
     pub ocr_enabled: bool,
+    /// 是否读取该根目录下视频里的字幕。
+    pub media_text_enabled: bool,
 }
 
 /// 列出当前已注册的全部索引根目录及其各自文档计数与生效策略。
@@ -1250,12 +1253,13 @@ pub fn list_indexed_roots(app: tauri::AppHandle) -> Result<Vec<IndexedRootDto>, 
                 doc_count,
                 respect_gitignore: opts.effective_respect_gitignore(&rules),
                 ocr_enabled: opts.effective_ocr_enabled(),
+                media_text_enabled: opts.effective_media_text_enabled(),
             }
         })
         .collect())
 }
 
-/// 更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关，并立即执行单根增量对账
+/// 更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关，并立即执行单根增量对账
 /// （清理已关闭 OCR 的图片文档/排队项，或补入新启用的文件/图片）。
 #[tauri::command]
 pub async fn set_indexed_root_options(
@@ -1263,6 +1267,7 @@ pub async fn set_indexed_root_options(
     dir: String,
     respect_gitignore: Option<bool>,
     ocr_enabled: Option<bool>,
+    media_text_enabled: Option<bool>,
 ) -> Result<IndexedRootDto, String> {
     let guard = app.state::<RebuildGuard>().inner().clone();
     guard
@@ -1278,6 +1283,9 @@ pub async fn set_indexed_root_options(
             if let Some(v) = ocr_enabled {
                 next_opts.ocr_enabled = Some(v);
             }
+            if let Some(v) = media_text_enabled {
+                next_opts.media_text_enabled = Some(v);
+            }
 
             app.state::<crate::watcher::WatchController>().stop();
             crate::tray::set_busy(&app, true);
@@ -1287,15 +1295,19 @@ pub async fn set_indexed_root_options(
                 return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
             }
 
-            let mut updater = match dowse::IndexUpdater::open(&index_dir) {
-                Ok(u) => u,
-                Err(err) => return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string()),
-            };
-            if let Err(err) = dowse::reconcile(&root, &mut updater) {
-                drop(updater);
-                return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
+            // 读视频可能要很久：交给重新挂上的监听在后台对账，有进度，也能随时退出。
+            if media_text_enabled.is_none() {
+                let mut updater = match dowse::IndexUpdater::open(&index_dir) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
+                    }
+                };
+                if let Err(err) = dowse::reconcile(&root, &mut updater) {
+                    drop(updater);
+                    return crate::rebuild::fail_root_op(&app, &index_dir, err.to_string());
+                }
             }
-            drop(updater);
 
             let ocr_pending = dowse::OcrQueue::for_index_dir(&index_dir).pending_len();
             let new_searcher = match dowse::Searcher::open(&index_dir) {
@@ -1320,6 +1332,7 @@ pub async fn set_indexed_root_options(
                 doc_count,
                 respect_gitignore: next_opts.effective_respect_gitignore(&rules),
                 ocr_enabled: next_opts.effective_ocr_enabled(),
+                media_text_enabled: next_opts.effective_media_text_enabled(),
             })
         })
         .await

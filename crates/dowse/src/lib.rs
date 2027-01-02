@@ -115,6 +115,7 @@ mod searcher;
 mod secret_guard;
 mod status;
 mod storage;
+mod subtitles;
 mod timeline;
 mod tokenizer;
 mod updater;

@@ -953,6 +953,7 @@ mod tests {
         RootOptions {
             respect_gitignore: None,
             ocr_enabled: Some(enabled),
+            ..Default::default()
         }
     }
 

@@ -39,8 +39,8 @@ msgstr "Target directory does not exist"
 msgid "索引目标: {}"
 msgstr "Indexing: {}"
 
-msgid "根目录策略: .gitignore={}, 离线 OCR={}"
-msgstr "Folder options: .gitignore={}, offline OCR={}"
+msgid "根目录策略: .gitignore={}, 离线 OCR={}, 视频字幕={}"
+msgstr "Folder options: .gitignore={}, offline OCR={}, video subtitles={}"
 
 msgid "  已处理 {}/{} 个文件…"
 msgstr "  Processed {}/{} files…"
@@ -183,8 +183,8 @@ msgstr "\nMain extensions: {}"
 msgid "\n确认无误后可执行: dowse add \"{}\" --gitignore {} --ocr {}"
 msgstr "\nIf this looks right, run: dowse add \"{}\" --gitignore {} --ocr {}"
 
-msgid "请至少传入 --gitignore <true|false>、--ocr <true|false> 或 --reconcile"
-msgstr "Pass at least one of --gitignore <true|false>, --ocr <true|false> or --reconcile"
+msgid "请至少传入 --gitignore <true|false>、--ocr <true|false>、--media-text <true|false> 或 --reconcile"
+msgstr "Pass at least one of --gitignore <true|false>, --ocr <true|false>, --media-text <true|false> or --reconcile"
 
 msgid "读不到已注册的索引根，先跑 `dowse index <目录>` 建一次索引；若是升级后索引版本不符，请跑 `dowse roots rebuild`"
 msgstr "Cannot read the registered folders. Run `dowse index <dir>` first to build an index, or `dowse roots rebuild` if the index version no longer matches after an upgrade"
@@ -192,8 +192,8 @@ msgstr "Cannot read the registered folders. Run `dowse index <dir>` first to bui
 msgid "目录 {} 不是已注册的索引根"
 msgstr "{} is not a registered folder"
 
-msgid "已更新根目录策略: {}  [.gitignore={}, OCR={}]"
-msgstr "Folder options updated: {}  [.gitignore={}, OCR={}]"
+msgid "已更新根目录策略: {}  [.gitignore={}, OCR={}, 视频字幕={}]"
+msgstr "Folder options updated: {}  [.gitignore={}, OCR={}, video subtitles={}]"
 
 msgid "对账完成: 新增 {} / 更新 {} / 清理 {}"
 msgstr "Sync done: {} added / {} updated / {} removed"
@@ -1086,8 +1086,8 @@ msgstr "Show or change the options of registered folders (.gitignore / offline O
 msgid "列出所有已注册根目录及其当前生效策略"
 msgstr "List the registered folders and their current options"
 
-msgid "更新指定已注册根目录的 `.gitignore` / 离线 OCR 开关"
-msgstr "Change the .gitignore / offline OCR options of a registered folder"
+msgid "更新指定已注册根目录的 `.gitignore` / 离线 OCR / 视频字幕开关"
+msgstr "Change the .gitignore / offline OCR / video subtitles options of a registered folder"
 
 msgid "已注册的根目录路径"
 msgstr "Path of the registered folder"
@@ -1322,3 +1322,9 @@ msgstr "How often to save progress while syncing folders, in minutes (default 5,
 
 msgid "  视频/音频(仅名称): {} 个 ({})"
 msgstr "  Videos/audio (names only): {} ({})"
+
+msgid "视频字幕"
+msgstr "video subtitles"
+
+msgid "是否读取该根目录下视频里的字幕（true/false，默认关闭）"
+msgstr "Read the subtitles inside videos in this folder (true/false, off by default)"
