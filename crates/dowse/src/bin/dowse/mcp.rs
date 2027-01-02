@@ -2965,9 +2965,11 @@ mod tests {
             .unwrap();
         assert_eq!(o_inc.total_hits, 1);
 
-        let ptr_after_inc = {
+        // 弱引用占住旧实例的内存地址：旧实例先释放、后打开新实例，否则新实例可能分到同一地址
+        let (ptr_after_inc, _keep_address) = {
             let guard = server.searcher_cache.lock().unwrap();
-            Arc::as_ptr(&guard.as_ref().unwrap().searcher) as usize
+            let searcher = &guard.as_ref().unwrap().searcher;
+            (Arc::as_ptr(searcher) as usize, Arc::downgrade(searcher))
         };
         assert_eq!(
             ptr_before, ptr_after_inc,
