@@ -6,6 +6,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **More programming languages**: Source files in Perl (`pl`, `pm`, `t`, `pod`, `xs`), Pascal, Visual Basic, F#, Haskell, OCaml, Elixir, Erlang, Clojure, Lisp, Julia, Fortran, Ada, COBOL, Tcl, assembly, Verilog and others are now indexed, along with more extensions for C++, Python, Ruby, PHP, shells, templates and project files. They appear under the **Code** filter. Folders already indexed are completed by the next full sync, which the app runs at startup; run `dowse roots reconcile` if dowse runs as administrator. To leave a language out, add its extensions to the excluded extensions.
+
 ## [1.6.0] - 2027-01-02
 
 ### Added

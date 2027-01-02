@@ -4359,7 +4359,7 @@ mod tests {
         let code_hits = searcher.search_advanced(
             "限流",
             10,
-            Some(crate::ext_groups::CODE),
+            Some(&crate::ext_groups::CODE),
             SortMode::Relevance,
         )?;
         assert_eq!(

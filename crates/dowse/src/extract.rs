@@ -8,6 +8,7 @@ use std::path::Path;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
+use crate::ext_groups;
 use crate::rules::IndexRules;
 
 std::thread_local! {
@@ -63,88 +64,6 @@ where
         .ok()
         .flatten()
 }
-
-/// 按扩展名白名单认定的纯文本文件。
-/// 注意：刻意不包含 `env`（`.env`），避免把本地密钥配置默认收进全文索引。
-const TEXT_EXTS: &[&str] = &[
-    "txt",
-    "md",
-    "markdown",
-    "log",
-    "csv",
-    "tsv",
-    "json",
-    "toml",
-    "yaml",
-    "yml",
-    "ini",
-    "cfg",
-    "conf",
-    "xml",
-    "html",
-    "htm",
-    "sql",
-    "sh",
-    "ps1",
-    "psm1",
-    "psd1",
-    "bat",
-    "cmd",
-    "rs",
-    "py",
-    "go",
-    "java",
-    "kt",
-    "kts",
-    "swift",
-    "dart",
-    "zig",
-    "scala",
-    "r",
-    "js",
-    "mjs",
-    "cjs",
-    "ts",
-    "mts",
-    "cts",
-    "jsx",
-    "tsx",
-    "c",
-    "h",
-    "cpp",
-    "hpp",
-    "cs",
-    "rb",
-    "php",
-    "lua",
-    "vue",
-    "svelte",
-    "astro",
-    "css",
-    "scss",
-    "sass",
-    "less",
-    "graphql",
-    "gql",
-    "proto",
-    "tf",
-    "tfvars",
-    "hcl",
-    "nix",
-    "cmake",
-    "gradle",
-    "properties",
-    "gitignore",
-    "dockerignore",
-    "editorconfig",
-    "rst",
-    "adoc",
-    "tex",
-    "org",
-    "glsl",
-    "wgsl",
-    "hlsl",
-];
 
 /// 无扩展名（或 Rust `Path::extension()` 视为无扩展名的前导点配置文件）但属于常见开发纯文本的文件名（全小写匹配）。
 /// 刻意不包含 `.env`。
@@ -225,12 +144,12 @@ pub(crate) fn is_extractable_with(path: &Path, rules: &IndexRules) -> bool {
     let ext = ext.to_ascii_lowercase();
     ext == "pdf"
         || ext == "ipynb"
-        || TEXT_EXTS.contains(&ext.as_str())
+        || ext_groups::is_text(&ext)
         || OFFICE_EXTS.contains(&ext.as_str())
         || rules.is_extra_text_ext(&ext)
 }
 
-/// 判断路径是否按纯文本（内建 `TEXT_EXTS`、无扩展名开发文件、安全 `.env.*` 模板或
+/// 判断路径是否按纯文本（内建文本扩展名、无扩展名开发文件、安全 `.env.*` 模板或
 /// `extra_text_exts`）抽取，用以决定是受限于 `max_text_file_mb` 还是 `max_file_mb`。
 pub(crate) fn is_plain_text_path_with(path: &Path, rules: &IndexRules) -> bool {
     if crate::secret_guard::is_safe_dotenv_template(path) {
@@ -240,7 +159,7 @@ pub(crate) fn is_plain_text_path_with(path: &Path, rules: &IndexRules) -> bool {
         return is_extensionless_text_file(path);
     };
     let ext = ext.to_ascii_lowercase();
-    TEXT_EXTS.contains(&ext.as_str()) || rules.is_extra_text_ext(&ext)
+    ext_groups::is_text(&ext) || rules.is_extra_text_ext(&ext)
 }
 
 /// 返回该路径在当前规则下适用的单文件体积上限（字节）：
@@ -335,7 +254,7 @@ pub(crate) fn extract_text_with(path: &Path, rules: &IndexRules) -> Option<Strin
         Some("xlsx") => extract_xlsx(path),
         Some("pptx") => extract_pptx(path),
         Some("ipynb") => extract_ipynb(path, max_bytes),
-        Some(e) if TEXT_EXTS.contains(&e) => read_text_smart(path),
+        Some(e) if ext_groups::is_text(e) => read_text_smart(path),
         // 追加白名单里的扩展名当纯文本读（自动探测编码），跟内建文本类型同路。
         Some(e) if rules.is_extra_text_ext(e) => read_text_smart(path),
         None => read_text_smart(path),
